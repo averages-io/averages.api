@@ -1027,8 +1027,11 @@ export function adaptRecentGrades(grades: Raw[], assignmentsBySection: Record<st
   return out.slice(0, 10).map((x) => x.grade);
 }
 
-function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined): { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean } {
-  const out: { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean } = {};
+function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined): { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } {
+  const out: { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } = {};
+  // a graded discussion is listed with the assignments; its page on Schoology is a discussion's, not /assignment/{id}
+  const kind = assignment ? TYPE_MAP[String(assignment.type ?? "").toLowerCase()] : undefined;
+  if (kind === "discussion" || kind === "assessment") out.type = kind;
   const at = graded ? schoologyTime(graded.timestamp) : null;
   if (at) out.gradedAt = at;
   const due = assignment ? schoologyTime(assignment.due) : null;

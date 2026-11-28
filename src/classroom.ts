@@ -579,6 +579,8 @@ export interface GradebookCategory {
     comment?: string;
     /** and Schoology's "missing" mark (exception 3). */
     missing?: boolean;
+    /** a graded discussion or a test, so its link goes to the right Schoology page (plain assignments leave it out) */
+    type?: "discussion" | "assessment";
   })[];
 }
 interface GradebookRow {

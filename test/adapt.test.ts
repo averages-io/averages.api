@@ -364,5 +364,15 @@ console.log("\ndiscussions, new quizzes and Updated (2026-11-06)");
   check("excused and missing are told apart", rows, [["Excused one", true, false], ["Missing one", false, true]]);
 }
 
+{
+  // a graded discussion or test keeps its type, so the app links to its own Schoology page (not /assignment/{id}/info)
+  const gb3 = adaptSchoologyGradebook({ categories: null, gradeEntry: undefined, assignments: [
+    { id: "901", title: "Discuss", type: "discussion", max_points: "10" },
+    { id: "902", title: "Essay", type: "assignment", max_points: "10" },
+    { id: "903", title: "Quiz", type: "assessment", max_points: "10" },
+  ] });
+  check("graded discussions and tests keep their type", gb3.categories[0].assignments.map((a: any) => [a.title, a.type ?? null]), [["Discuss", "discussion"], ["Essay", null], ["Quiz", "assessment"]]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);
