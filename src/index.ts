@@ -1989,7 +1989,7 @@ export function fullscreenTester(session: SessionData | null, extra = ""): boole
   const testers = ["app.schoology.com", "www.schoology.com", "schoology.com", ...String(extra).split(",").map((d) => d.trim().toLowerCase()).filter(Boolean)];
   return testers.includes(session.sd.toLowerCase());
 }
-/** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search"): on = every student; off = only the Averages.io school (fullscreenTester). */
+/** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "windowed-themes"): on = every student; off = only the Averages.io school (fullscreenTester). */
 export function schoolFeature(env: any, key: FeatureKey, session: SessionData | null): boolean {
   return featureOn(env, key) || fullscreenTester(session, env.FULLSCREEN_SCHOOLS ?? "");
 }
@@ -2009,7 +2009,7 @@ app.get("/config/features", async (c) => {
   const downList = featureOn(c.env, "maintenance-banner") ? [] : downNow(await readHealth(c.env as any, isLocalRequest(c.req.url)), Date.now());
   // Fullscreen only for testers until FULLSCREEN_PUBLIC is "1": then the answer depends on who's asking.
   const fsPerStudent = !fullscreenPublic(c.env) && features.fullscreen;
-  // Server translation and A.I. search while their switch is off: only the Averages.io school.
+  // Server translation, A.I. search and Windowed themes while their switch is off: only the Averages.io school.
   const schoolKeys = SCHOOL_WHEN_OFF.filter((k) => !features[k]);
   const trPerStudent = schoolKeys.length > 0;
   const perStudent = fsPerStudent || trPerStudent;

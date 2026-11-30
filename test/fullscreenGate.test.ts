@@ -71,9 +71,20 @@ async function ai(env: any, session?: any) {
 }
 const a1 = await ai(PUB, school("10", "exampleusd.schoology.com")), a2 = await ai(PUB, school("11", "app.schoology.com"));
 check("ai-search off: another school no, the Averages.io school yes", [a1.on, a2.on], [false, true]);
-const a3 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search" }, school("12", "exampleusd.schoology.com"));
-console.log("  (both on reads as", JSON.stringify(a3), ")");
-if (a3.on) check("both on: every school, cached publicly", [a3.on, a3.cache], [true, "public, max-age=30"]);
+const a3 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search,windowed-themes" }, school("12", "exampleusd.schoology.com"));
+console.log("  (all three on reads as", JSON.stringify(a3), ")");
+if (a3.on) check("all three on: every school, cached publicly", [a3.on, a3.cache], [true, "public, max-age=30"]);
+const a4 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search" }, school("13", "exampleusd.schoology.com"));
+check("Windowed themes still off: still per browser", a4.cache, "private, max-age=30");
+// windowed-themes: the same rule
+async function wt(env: any, session?: any) {
+  const headers = new Headers({ Origin: "https://app.averages.io" });
+  if (session) headers.set("Cookie", `${SESSION_COOKIE}=${await sealSession(session, SECRET)}`);
+  const res = await worker.fetch(new Request("https://api.averages.io/config/features", { headers }), env, CTX);
+  return (await res.json() as any).features["windowed-themes"];
+}
+check("windowed-themes off: another school no, the Averages.io school yes", [await wt(PUB, school("14", "exampleusd.schoology.com")), await wt(PUB, school("15", "app.schoology.com"))], [false, true]);
+check("windowed-themes on: every school", await wt({ ...PUB, FEATURES_ON: "windowed-themes" }, school("16", "exampleusd.schoology.com")), true);
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);

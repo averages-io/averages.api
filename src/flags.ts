@@ -26,10 +26,14 @@ export const DEFAULTS = {
   // school sees it (same list as server-translate); on = every student. Nothing is sent to us or anyone: the model
   // runs in the browser. Turn on in Flagship, or with FEATURES_ON="ai-search".
   "ai-search": false,
+  // Windowed's themes (Glass, Compact, Bubbly, Aero, Desktop) in place of its background and accent pickers.
+  // Off = only the Averages.io school sees them (same list as server-translate); on = every student.
+  // Turn on in Flagship, or with FEATURES_ON="windowed-themes".
+  "windowed-themes": false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
-export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search"];
+export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "windowed-themes"];
 
 export type FeatureKey = keyof typeof DEFAULTS;
 export type Features = Record<FeatureKey, boolean>;
