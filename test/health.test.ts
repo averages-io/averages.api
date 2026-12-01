@@ -17,14 +17,23 @@ const boom = async () => { throw new Error("no connection"); };
 console.log("one service");
 check("401 (please sign in) is up", await reachable("https://x.example", answer(401)), "ok");
 check("200 is up", await reachable("https://x.example", answer(200)), "ok");
-check("503 is down", await reachable("https://x.example", answer(503)), "down");
-check("no connection is down", await reachable("https://x.example", boom as any), "down");
+check("503 twice is down", await reachable("https://x.example", answer(503), {}, 0), "down");
+check("no connection twice is down", await reachable("https://x.example", boom as any, {}, 0), "down");
+{
+  let n = 0;
+  const blip = async () => new Response("x", { status: n++ ? 401 : 503 });
+  check("one 503, then an answer: up", await reachable("https://x.example", blip as any, {}, 0), "ok");
+  check("...asked twice", n, 2);
+  let m = 0;
+  const slow = async () => { if (m++ === 0) throw new Error("timeout"); return new Response("x", { status: 200 }); };
+  check("one timeout, then an answer: up", await reachable("https://x.example", slow as any, {}, 0), "ok");
+}
 
 console.log("\none round");
 {
   const byHost: Record<string, number> = { "api.schoology.com": 401, "api.canva.com": 502, "www.googleapis.com": 401, "graph.microsoft.com": 401 };
   const f = async (url: string) => new Response("", { status: byHost[new URL(url).hostname] ?? 200 });
-  const got = await runChecks({ fetcher: f as any, signin: async () => "ok", sync: async () => null, notifications: async () => { throw new Error("x"); }, calendar: null, pictures: async () => ({}), canva: true, gdrive: true, onedrive: false });
+  const got = await runChecks({ fetcher: f as any, retryMs: 0, signin: async () => "ok", sync: async () => null, notifications: async () => { throw new Error("x"); }, calendar: null, pictures: async () => ({}), canva: true, gdrive: true, onedrive: false });
   check("each part answered", got, { "schoology-signin": "ok", schoology: "ok", canva: "down", gdrive: "ok", onedrive: "off", sync: "ok", notifications: "down", calendar: "off", pictures: "ok", "ai-search": "off" });
 }
 
@@ -49,11 +58,18 @@ console.log("\nthe record");
 {
   const t = 1_000_000_000;
   const a = nextRecord(null, { canva: "down", schoology: "ok" }, t);
-  check("down since now", a.since, { canva: t });
+  check("first failed round: checking, not down", a.services.canva, "checking");
+  check("...failing since now", a.since, { canva: t });
+  check("...no banner yet", downNow(a, t), []);
   const b = nextRecord(a, { canva: "down" }, t + 900_000);
-  check("still down: same since", b.since.canva, t);
+  check("second failed round: down", b.services.canva, "down");
+  check("...since the first failure", b.since.canva, t);
+  const b2 = nextRecord(b, { canva: "down" }, t + 1_800_000);
+  check("still down: same since", b2.since.canva, t);
   const c = nextRecord(b, { canva: "ok" }, t + 1_800_000);
   check("back up: since cleared", c.since, {});
+  const d = nextRecord(nextRecord(a, { canva: "ok" }, t + 900_000), { canva: "down" }, t + 1_800_000);
+  check("failed, answered, failed: only checking", d.services.canva, "checking");
   check("what's down", downNow(b, t + 900_000), ["canva"]);
   check("too old to trust: nothing", downNow(b, t + 900_000 + HEALTH_STALE_MS + 1), []);
   check("no record: nothing", downNow(null, t), []);
@@ -72,8 +88,14 @@ console.log("\nthe Worker");
   const HEALTH = { idFromName: (n: string) => n, get: () => ({ read: async () => saved, write: async (r: HealthRecord) => { saved = r; } }) };
   const env: any = { SESSION_SECRET: "health-test-secret-0123456789", HEALTH, FEATURES_ON: "canva-integration", CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback" };
   const f = async (url: string) => new Response("", { status: new URL(url).hostname === "api.canva.com" ? 503 : 401 });
-  await checkHealth(env, f as any);
-  check("the check saved its record", [!!saved, saved && (saved as HealthRecord).services.canva, saved && (saved as HealthRecord).services.schoology], [true, "down", "ok"]);
+  await checkHealth(env, f as any, 0);
+  check("first failed round: saved as checking", [!!saved, saved && (saved as HealthRecord).services.canva, saved && (saved as HealthRecord).services.schoology], [true, "checking", "ok"]);
+  resetHealthCache();
+  const CTX0: any = { waitUntil() {}, passThroughOnException() {} };
+  const st0 = await (await worker.fetch(new Request("https://api.averages.io/status"), env, CTX0)).json() as any;
+  check("/status after one failed round: no outage yet", [st0.status, st0.health.canva], ["ok", "checking"]);
+  await checkHealth(env, f as any, 0);
+  check("second failed round: down", saved && (saved as HealthRecord).services.canva, "down");
   resetHealthCache();
   const CTX: any = { waitUntil() {}, passThroughOnException() {} };
   const feat = await (await worker.fetch(new Request("https://api.averages.io/config/features", { headers: { Origin: "https://app.averages.io" } }), env, CTX)).json() as any;
@@ -93,7 +115,8 @@ console.log("\nthe Worker");
   resetHealthCache();
   const envA: any = { ...env, FEATURES_ON: "", AI_FILES: { head: async (k: string) => (k.includes("q8-r17") ? null : { size: 1 }) } };
   saved = null;
-  await checkHealth(envA, (async () => new Response("", { status: 401 })) as any);
+  await checkHealth(envA, (async () => new Response("", { status: 401 })) as any, 0);
+  await checkHealth(envA, (async () => new Response("", { status: 401 })) as any, 0);
   check("the check: ai-search down", saved && (saved as HealthRecord).services["ai-search"], "down");
   resetHealthCache();
   const stA = await (await worker.fetch(new Request("https://api.averages.io/status"), envA, CTX)).json() as any;

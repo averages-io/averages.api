@@ -3,7 +3,8 @@
 // Every 15 minutes (a Cron Trigger, wrangler.jsonc) the API checks each part of Averages.io once and keeps the answer
 // in one small record (HealthStore, US):
 //  - outside services: each one's API is asked something harmless with no sign-in. Any real answer (even "please
-//    sign in") means it's up; an error on their side (5xx), a timeout or no connection means it's down.
+//    sign in") means it's up; an error on their side (5xx), a timeout or no connection means it failed. A failed
+//    ask is tried once more a few seconds later before it counts.
 //    Schoology sign-in asks Schoology for a sign-in request token with our own app key, the first step every
 //    "Sign in with Schoology" takes, so a broken key shows too.
 //  - our own pieces: Sync, notifications and calendar sync each read their own test record; profile pictures list
@@ -11,7 +12,8 @@
 //  - A.I. search: the files every browser downloads to run it (both models and the ONNX Runtime) must
 //    be in the R2 bucket averages-ai (the API's read-only AI_FILES binding, asked for their size only). Without the
 //    binding, they're asked for from app.averages.io/ai/ (HEAD). A missing file is down too: the download fails there.
-// While anything is down, the pages' banner says what (unless the maintenance switch is on: its message wins), and
+// A part only counts as down after failing two rounds in a row: one failed round is "checking" (shown on /status,
+// no banner), so a single slow answer never puts up an outage notice. While anything is down, the pages' banner says what (unless the maintenance switch is on: its message wins), and
 // api.averages.io/status shows each part. No student data is touched: the test records hold nothing.
 
 export const HEALTH_SERVICES = [
@@ -33,7 +35,10 @@ export const HEALTH_EVERY_MS = 15 * 60_000;
 export const HEALTH_STALE_MS = 2 * HEALTH_EVERY_MS + 5 * 60_000;
 export const HEALTH_TIMEOUT_MS = 8000;
 
-export type HealthAnswer = "ok" | "down" | "off";
+/** "checking": failed one round, not yet down (only in the saved record; a round itself answers ok, down or off). */
+export type HealthAnswer = "ok" | "down" | "off" | "checking";
+/** How long a failed ask waits before its second try. */
+export const HEALTH_RETRY_MS = 3000;
 
 /** What A.I. search downloads (app.averages.io/ai/, R2 bucket averages-ai). Keep in step with VARIANTS in the app's
  *  public/js/averages-ai.js (a new model gets a new folder name). The big files: if those are there, the rest are. */
@@ -47,7 +52,7 @@ export interface HealthRecord {
   /** When the check ran (epoch ms). */
   checked: number;
   services: Partial<Record<HealthService, HealthAnswer>>;
-  /** When each part went down (epoch ms), while it's down. */
+  /** When each part first failed (epoch ms), while it's checking or down. */
   since: Partial<Record<HealthService, number>>;
 }
 
@@ -60,10 +65,20 @@ export function upstreamTrouble(status: number): boolean {
   return status >= 500 && status !== 501;
 }
 
-/** The new record from one round of checks: when each part went down carries over while it stays down. */
-export function nextRecord(prev: HealthRecord | null, services: Partial<Record<HealthService, HealthAnswer>>, now: number): HealthRecord {
+/**
+ * The new record from one round of checks. A part that failed this round is "checking" the first time and "down"
+ * once it fails the next round too; when it first failed carries over while it keeps failing.
+ */
+export function nextRecord(prev: HealthRecord | null, round: Partial<Record<HealthService, HealthAnswer>>, now: number): HealthRecord {
+  const services: Partial<Record<HealthService, HealthAnswer>> = { ...round };
   const since: Partial<Record<HealthService, number>> = {};
-  for (const s of HEALTH_SERVICES) if (services[s] === "down") since[s] = prev?.since?.[s] && prev.services?.[s] === "down" ? prev.since[s]! : now;
+  for (const s of HEALTH_SERVICES) {
+    if (round[s] !== "down" && round[s] !== "checking") continue;
+    const before = prev?.services?.[s];
+    const failedBefore = (before === "down" || before === "checking") && !!prev?.since?.[s];
+    services[s] = failedBefore ? "down" : "checking";
+    since[s] = failedBefore ? prev!.since[s]! : now;
+  }
   return { checked: now, services, since };
 }
 
@@ -114,15 +129,26 @@ export function healthMessage(down: HealthService[]): string {
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** An outside API, asked without signing in: any answer but a server error means it's up. */
-export async function reachable(url: string, f: Fetcher = fetch, init: RequestInit = {}): Promise<HealthAnswer> {
+/** One ask: "" when it answered (any answer but a server error), else why not (logged with the result). */
+async function askOnce(url: string, f: Fetcher, init: RequestInit): Promise<string> {
   try {
     const res = await f(url, { method: "GET", redirect: "manual", ...init, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
     await res.body?.cancel().catch(() => {});
-    return upstreamTrouble(res.status) ? "down" : "ok";
-  } catch {
-    return "down";
+    return upstreamTrouble(res.status) ? `status ${res.status}` : "";
+  } catch (err) {
+    return err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 120) : "error";
   }
+}
+
+/** An outside API, asked without signing in: up when it answers, tried a second time before it counts as failed. */
+export async function reachable(url: string, f: Fetcher = fetch, init: RequestInit = {}, retryMs = HEALTH_RETRY_MS): Promise<HealthAnswer> {
+  const first = await askOnce(url, f, init);
+  if (!first) return "ok";
+  await new Promise((r) => setTimeout(r, retryMs));
+  const second = await askOnce(url, f, init);
+  if (!second) return "ok";
+  console.error("health_fail", new URL(url).hostname, first, "|", second);
+  return "down";
 }
 
 /** Files that must be there: every one answers 2xx to a HEAD (a 404 counts: nothing to download). */
@@ -161,6 +187,8 @@ export interface HealthChecks {
   /** Schoology sign-in: the first step of "Sign in with Schoology"; null when sign-in with Schoology isn't set up. */
   signin: (() => Promise<HealthAnswer>) | null;
   fetcher?: Fetcher;
+  /** How long a failed outside ask waits for its second try (tests pass 0). */
+  retryMs?: number;
   /** Our own pieces: null when not set up here (their answer is "off"). */
   sync: (() => Promise<unknown>) | null;
   notifications: (() => Promise<unknown>) | null;
@@ -180,10 +208,10 @@ export async function runChecks(c: HealthChecks): Promise<Partial<Record<HealthS
   const own = (run: (() => Promise<unknown>) | null) => (run ? works(run) : Promise.resolve<HealthAnswer>("off"));
   const [signin, schoology, canva, gdrive, onedrive, sync, notifications, calendar, pictures, aiSearch] = await Promise.all([
     c.signin ? c.signin().catch((): HealthAnswer => "down") : Promise.resolve<HealthAnswer>("off"),
-    reachable("https://api.schoology.com/v1/users/me", f),
-    c.canva ? reachable("https://api.canva.com/rest/v1/users/me", f) : Promise.resolve<HealthAnswer>("off"),
-    c.gdrive ? reachable("https://www.googleapis.com/drive/v3/about?fields=user", f) : Promise.resolve<HealthAnswer>("off"),
-    c.onedrive ? reachable("https://graph.microsoft.com/v1.0/me", f) : Promise.resolve<HealthAnswer>("off"),
+    reachable("https://api.schoology.com/v1/users/me", f, {}, c.retryMs),
+    c.canva ? reachable("https://api.canva.com/rest/v1/users/me", f, {}, c.retryMs) : Promise.resolve<HealthAnswer>("off"),
+    c.gdrive ? reachable("https://www.googleapis.com/drive/v3/about?fields=user", f, {}, c.retryMs) : Promise.resolve<HealthAnswer>("off"),
+    c.onedrive ? reachable("https://graph.microsoft.com/v1.0/me", f, {}, c.retryMs) : Promise.resolve<HealthAnswer>("off"),
     own(c.sync),
     own(c.notifications),
     own(c.calendar),

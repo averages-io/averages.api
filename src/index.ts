@@ -2877,7 +2877,7 @@ export default {
 };
 
 /** One round of the outage check, kept in HealthStore. Never throws. */
-export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: RequestInit) => Promise<Response>): Promise<void> {
+export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: RequestInit) => Promise<Response>, retryMs?: number): Promise<void> {
   try {
     const on = (k: FeatureKey) => featureOn(env, k);
     const us = (ns: any) => { try { return typeof ns?.jurisdiction === "function" ? ns.jurisdiction("us") : ns; } catch { return ns; } };
@@ -2886,6 +2886,7 @@ export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: 
     const cloud = cloudConfig(env);
     const services = await runChecks({
       fetcher,
+      retryMs,
       signin: consumer && on("schoology-oauth") && !isSandboxConsumer(consumer)
         ? () => requestToken(consumer, fetcher ?? fetch).then((): HealthAnswer => "ok", (): HealthAnswer => "down")
         : null,
@@ -2905,8 +2906,8 @@ export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: 
     const prev = await store.read().catch(() => null);
     const rec = nextRecord(prev, services, Date.now());
     await store.write(rec);
-    const down = Object.entries(services).filter(([, v]) => v === "down").map(([k]) => k);
-    if (down.length) console.error("health_down", down.join(","));
+    const failed = Object.entries(rec.services).filter(([, v]) => v === "down" || v === "checking").map(([k, v]) => `${k}:${v}`);
+    if (failed.length) console.error("health_failed", failed.join(","));
   } catch (err) {
     console.error("health_check_failed", err instanceof Error ? err.message : String(err));
   }
