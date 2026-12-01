@@ -101,8 +101,21 @@ check("Schoology sign-in off doesn't stop the reviewer", (await signIn(OFF("scho
   const b = await withFlags(env, 400, t + 5_000);
   const c = await withFlags(env, 400, t + FLAG_KEEP_MS + 1);
   check("Flagship answer kept for FLAG_KEEP_MS, then asked again", [n1 > 0, asks === n1 * 2, a.FEATURES["drive-integration"], b.FEATURES["drive-integration"], c.FEATURES["drive-integration"]], [true, true, true, true, false]);
+  // a lookup isn't shared while it's going (a promise belongs to the request that made it): each asks, then the answer is kept
   await Promise.all([withFlags(env, 400, t + 3 * FLAG_KEEP_MS), withFlags(env, 400, t + 3 * FLAG_KEEP_MS)]);
-  check("requests arriving together share one lookup", asks, n1 * 3);
+  check("requests arriving together each ask (no promise shared between requests)", asks, n1 * 4);
+  await withFlags(env, 400, t + 3 * FLAG_KEEP_MS + 1000);
+  check("the finished answer is kept for the next request", asks, n1 * 4);
+  {
+    // the request that started a lookup ends before it finishes: the next request must not wait on that lookup
+    let hang: (v: boolean) => void = () => {};
+    const H = { getBooleanValue: (_k: string, d: boolean) => new Promise<boolean>((r) => { hang = r; void d; }), getStringValue: async () => "" };
+    const envH = { FLAGS: H };
+    void withFlags(envH, 50, t);   // never awaited, like a request that went away
+    const next = await withFlags(envH, 50, t + 10);
+    check("a later request gets its own answer (the defaults, after the wait), not the first request's promise", next.FEATURES["drive-integration"], true);
+    hang(true);
+  }
   const other = await withFlags({ FLAGS: { getBooleanValue: async (_k: string, d: boolean) => d } }, 400, t + 1);
   check("a different Flagship binding isn't given another's answer", other.FEATURES["drive-integration"], true);
 }

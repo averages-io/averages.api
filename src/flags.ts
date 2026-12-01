@@ -117,23 +117,28 @@ export async function readEarly(env: object, ms = FLAG_WAIT_MS): Promise<Feature
  * How long one Flagship answer is used for. Every request used to wait on Flagship (15 lookups, up to 400 ms) before
  * it started; now a Worker asks at most every 15 seconds and the requests in between start straight away. A switch
  * flipped in Flagship takes effect within 15 seconds.
+ *
+ * Only a finished answer is kept, never the lookup itself: a promise belongs to the request that made it, so when
+ * that request ended first (the browser left the page), every other request waiting on it failed with "This promise
+ * was created by a request that has since ended" and the Worker answered 500. Requests that arrive while a lookup
+ * is still going each ask for themselves.
  */
 export const FLAG_KEEP_MS = 15_000;
-const kept = new WeakMap<object, { at: number; answer: Promise<[Features, FeatureKey[]]> }>();
+const kept = new WeakMap<object, { at: number; answer: [Features, FeatureKey[]] }>();
 
 /** env plus FEATURES (the answers for this request) and EARLY (the early-access keys). */
 export async function withFlags<E extends object>(env: E, ms = FLAG_WAIT_MS, now = Date.now(), info?: { kept: boolean }): Promise<E & { FEATURES: Features; EARLY: FeatureKey[] }> {
   const flags = (env as any).FLAGS;
-  let answer: Promise<[Features, FeatureKey[]]>;
   const hit = flags && typeof flags === "object" ? kept.get(flags) : undefined;
-  if (info) info.kept = !!(hit && now - hit.at >= 0 && now - hit.at < FLAG_KEEP_MS);
-  if (hit && now - hit.at >= 0 && now - hit.at < FLAG_KEEP_MS) answer = hit.answer;
+  const fresh = !!(hit && now - hit.at >= 0 && now - hit.at < FLAG_KEEP_MS);
+  if (info) info.kept = fresh;
+  let answer: [Features, FeatureKey[]];
+  if (fresh) answer = hit!.answer;
   else {
-    // requests arriving together share one lookup
-    answer = Promise.all([readFeatures(env, ms), readEarly(env, ms)]);
+    answer = await Promise.all([readFeatures(env, ms), readEarly(env, ms)]);
     if (flags && typeof flags === "object") kept.set(flags, { at: now, answer });
   }
-  const [FEATURES, EARLY] = await answer;
+  const [FEATURES, EARLY] = answer;
   return { ...env, FEATURES, EARLY };
 }
 
