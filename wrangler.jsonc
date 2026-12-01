@@ -7,6 +7,8 @@
   "observability": {
     "enabled": true
   },
+  // Runs near Schoology instead of near the student: each request makes several calls to it
+  "placement": { "mode": "smart" },
   "keep_vars": true,
   "vars": {
     "GOOGLE_CLIENT_ID": "362414855541-vfn2l907f3b8sm3h81nhja0ehr9pln29.apps.googleusercontent.com",
