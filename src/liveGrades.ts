@@ -1,6 +1,7 @@
 // Live grades. While a signed-in page is open and on screen, the app asks GET /data/grades every few minutes.
 
 import { adaptCourses } from "./adapt.ts";
+import type { Term } from "./terms.ts";
 
 export const LIVE_EVERY_S = 300;
 export const LIVE_EVERY_PLUS_S = 120;
@@ -23,12 +24,12 @@ export interface LiveCourse {
  * A class with no grades entry isn't listed, which the app reads as "no
  * change" (never as "the grade went away").
  */
-export function liveCourses(grades: unknown[]): LiveCourse[] {
+export function liveCourses(grades: unknown[], terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" }): LiveCourse[] {
   const list = Array.isArray(grades) ? grades : [];
   const sections = list
     .map((g: any) => ({ id: String(g?.section_id ?? g?.id ?? "") }))
     .filter((s) => s.id);
-  const { COURSES } = adaptCourses(sections, list as any[]);
+  const { COURSES } = adaptCourses(sections, list as any[], { terms: terms.TERMS, term: terms.TERM });
   return COURSES.map((c) => ({
     id: c.id,
     grade: c.grade,

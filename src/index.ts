@@ -1,5 +1,6 @@
 // api.averages.io — Averages.io's Schoology proxy.
 
+import { adaptTerms, periodIdsOf, periodInfo, type Term } from "./terms.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -1336,6 +1337,8 @@ app.get("/data/bundle", requireSession, async (c) => {
     // the zone Schoology's due times are in (the student's account), asked alongside everything else
     const shownIn = studentTimeZone(c), zoneP = schoologyZone(session, shownIn);
     const sectionsP = getSections(session.uid, session);
+    // the grading terms' dates (kept a while), asked as soon as the classes say which terms they're in
+    const periodsP = sectionsP.then((list) => { const ids = periodIdsOf(list, []); return ids.length > 1 ? periodInfo(ids, session) : new Map<string, any>(); }).catch(() => new Map<string, any>());
     const assignmentsP = sectionsP.then((list) =>
       Promise.all(
         sectionIds(list).slice(0, 12).map(async (id) => {
@@ -1360,7 +1363,17 @@ app.get("/data/bundle", requireSession, async (c) => {
       getRecipients(session).catch(() => null),
     ]);
 
-    const { COURSES, HISTORY } = adaptCourses(sections, grades);
+    // more than one grading term: which one it is now, and every class's grade in each (src/terms.ts)
+    let terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" };
+    try {
+      await periodsP;
+      const ids = periodIdsOf(sections, grades);
+      const info = ids.length > 1 ? await periodInfo(ids, session) : new Map<string, any>();
+      terms = adaptTerms(grades, info, Date.now(), await zoneP);   // today, where the student is
+    } catch (error) {
+      console.error("bundle_terms_failed", error instanceof Error ? error.message : String(error));
+    }
+    const { COURSES, HISTORY } = adaptCourses(sections, grades, { terms: terms.TERMS, term: terms.TERM });
     await assignmentsP;
 
     const srcZone = await zoneP;
@@ -1377,7 +1390,7 @@ app.get("/data/bundle", requireSession, async (c) => {
     }
     // Names for the trend chart's points, from the lists just fetched (no extra calls).
     try {
-      addHistoryTitles(HISTORY, assignmentsBySection);
+      addHistoryTitles(HISTORY, assignmentsBySection, COURSES);
     } catch (error) {
       console.error("bundle_history_titles_failed", error instanceof Error ? error.message : String(error));
     }
@@ -1417,6 +1430,8 @@ app.get("/data/bundle", requireSession, async (c) => {
       MESSAGES,
       RECENT_GRADES,
       GRADEBOOK,
+      TERMS: terms.TERMS,
+      TERM: terms.TERM,
       projectedGPA: computeProjectedGPA(COURSES),
     });
   } catch (error) {
@@ -1442,7 +1457,14 @@ app.get("/data/grades", requireSession, async (c) => {
   }
   try {
     const grades = await getGrades(session.uid, session);
-    return c.json({ generatedAt: new Date().toISOString(), next: liveEvery(plus), COURSES: liveCourses(grades) });
+    // the same current term as the bundle's, so a live check never swaps the class grade for another term's
+    let terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" };
+    const periodIds = periodIdsOf([], grades);
+    // only with more than one term: a school with one costs nothing extra here
+    if (periodIds.length > 1) {
+      try { terms = adaptTerms(grades, await periodInfo(periodIds, session), Date.now(), await schoologyZone(session, studentTimeZone(c))); } catch { /* one term, as before */ }
+    }
+    return c.json({ generatedAt: new Date().toISOString(), next: liveEvery(plus), COURSES: liveCourses(grades, terms) });
   } catch (error) {
     if (error instanceof SchoologyError) {
       return c.json({ error: "schoology_error", status: error.status, next: liveEvery(plus) }, 502);

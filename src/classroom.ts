@@ -581,6 +581,8 @@ export interface GradebookCategory {
     missing?: boolean;
     /** a graded discussion or a test, so its link goes to the right Schoology page (plain assignments leave it out) */
     type?: "discussion" | "assessment";
+    /** Schoology: the grading term it's in ("p<period id>", as the grades payload names it). */
+    gp?: string;
   })[];
 }
 interface GradebookRow {

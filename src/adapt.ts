@@ -16,6 +16,7 @@
  */
 
 import type { GradebookCategory } from "./classroom.ts";
+import { periodNumber, termScope, type Term } from "./terms.ts";
 
 /**
  * The muted per-course palette the app already uses (see home.html/courses.html).
@@ -296,6 +297,21 @@ export interface AdaptedCourse {
   section: string;
   /** Always "" in the bundle; the app fills it from GET /data/people. */
   teacher: string;
+  /** With more than one grading term (TERMS): this class in each term, by term id. The fields above are the current term's. */
+  terms?: Record<string, TermGrade>;
+}
+
+/** One class in one grading term. */
+export interface TermGrade {
+  grade: string;
+  pct: number;
+  predicted: string;
+  predictedPct: number;
+  trend: "up" | "down" | "flat";
+  /** No grade in this term (the class isn't in it, or nothing's graded yet). */
+  none?: boolean;
+  /** The chart's last few scores in this term (titles added with the bundle's). */
+  history: HistorySeries;
 }
 
 const PERIOD_RE = /\b(?:period|per|pd|p)\.?\s*0?(\d{1,2})(?![0-9])|\b0?(\d{1,2})(?:st|nd|rd|th)\s+(?:period|per\b|pd\b)/i;
@@ -340,9 +356,10 @@ export interface AdaptedBundle {
  * Pulls the last few graded assignments for one section out of a grades
  * payload and turns them into the percentage series the prediction chart draws.
  */
-function historyForSection(gradeEntry: Raw): HistorySeries {
+function historyForSection(gradeEntry: Raw, only: Set<string> | null = null): HistorySeries {
   const buckets: Raw[] = [];
   for (const period of asArray(gradeEntry?.period)) {
+    if (only && !only.has(String(period?.period_id ?? ""))) continue;
     for (const assignment of asArray(period?.assignment)) {
       buckets.push(assignment);
     }
@@ -374,8 +391,14 @@ function historyForSection(gradeEntry: Raw): HistorySeries {
   };
 }
 
-export function addHistoryTitles(history: Record<string, HistorySeries>, assignmentsBySection: Record<string, Raw[]>): void {
-  for (const [sectionId, series] of Object.entries(history)) {
+export function addHistoryTitles(history: Record<string, HistorySeries>, assignmentsBySection: Record<string, Raw[]>, courses: AdaptedCourse[] = []): void {
+  // each term's own chart too (COURSES[].terms)
+  const all: [string, HistorySeries][] = Object.entries(history);
+  for (const c of courses) for (const t of Object.values(c.terms ?? {})) all.push([c.id, t.history]);
+  const done = new Set<HistorySeries>();
+  for (const [sectionId, series] of all) {
+    if (done.has(series)) continue;
+    done.add(series);
     const ids = series.ids ?? [];
     delete series.ids;
     const byId = new Map<string, Raw>();
@@ -435,8 +458,12 @@ export function freshenUpdated(courses: { id: string; updated: string }[], grade
 
 export function adaptCourses(
   sections: Raw[],
-  grades: Raw[]
+  grades: Raw[],
+  opts: { terms?: Term[]; term?: string } = {}
 ): { COURSES: AdaptedCourse[]; HISTORY: AdaptedBundle["HISTORY"] } {
+  // more than one grading term: the class's numbers are the current term's (TERM), and each term's are under `terms`
+  const terms = opts.terms ?? [];
+  const termNow = terms.length ? opts.term ?? "" : "";
   const gradesBySection = new Map<string, Raw>();
   for (const entry of grades) {
     const id = String(entry?.section_id ?? entry?.id ?? "");
@@ -451,23 +478,8 @@ export function adaptCourses(
     if (!id) continue;
 
     const gradeEntry = gradesBySection.get(id) ?? {};
-    const history = historyForSection(gradeEntry);
-    HISTORY[id] = history;
-
-    // Prefer the section's own reported final grade; fall back to averaging
-    // the graded assignments we could see.
-    const finalGrade = asArray(gradeEntry?.final_grade)[0];
-    const reportedPct = num(finalGrade?.grade);
-    const fallbackPct = history.points.length
-      ? Math.round(
-          history.points.reduce((a, b) => a + b, 0) / history.points.length
-        )
-      : null;
-    const pct = reportedPct ?? fallbackPct ?? 0;
-    const none = history.points.length === 0 && !(reportedPct !== null && reportedPct > 0);
-
-    const better = projectGrade({ gradeEntry, assignments: undefined, reportedPct });
-    const { predictedPct, trend } = better ?? predict(history.points, reportedPct ?? undefined);
+    const main = termGrade(gradeEntry, termNow, terms, true);
+    HISTORY[id] = main.history;
     const name =
       section?.course_title ||
       section?.section_title ||
@@ -476,24 +488,60 @@ export function adaptCourses(
     const period = parsePeriod(section?.section_title);
     const titleLabel = sectionLabel(section?.section_title, String(name));
 
-    COURSES.push({
+    const course: AdaptedCourse = {
       id,
       name,
       color: colorForCourse(id),
-      grade: none ? "—" : letterFromPct(pct),
-      pct,
-      predicted: none ? "—" : letterFromPct(predictedPct || pct),
-      predictedPct: predictedPct || pct,
-      trend,
+      grade: main.grade,
+      pct: main.pct,
+      predicted: main.predicted,
+      predictedPct: main.predictedPct,
+      trend: main.trend,
       updated: relativeTime(latestGradeTime(gradeEntry) ?? gradeEntry?.timestamp ?? section?.last_updated),
       code: toPlainText(section?.course_code ?? "").slice(0, 40),
       period: period === "" ? parsePeriod(section?.section_code) : period,
       section: titleLabel || (section?.section_title ? "" : sectionLabel(section?.section_code, String(name))),
       teacher: "",
-    });
+    };
+    // the term that's on now and the whole course get a projection; a past term's grade is where it ended
+    if (terms.length) course.terms = Object.fromEntries(terms.map((t) => [t.id, t.id === termNow ? main : termGrade(gradeEntry, t.id, terms, t.id === "final")]));
+    COURSES.push(course);
   }
 
   return { COURSES, HISTORY };
+}
+
+/**
+ * One class's grade in one grading term: Schoology's own grade for that term (final_grade), else the average of
+ * its last few scores. "" is the class's grade with no terms to pick from (Schoology's first reported grade).
+ */
+function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean): TermGrade {
+  const only = tid ? termScope(terms, tid) : null;
+  const history = historyForSection(gradeEntry, only);
+  const finals = asArray(gradeEntry?.final_grade);
+  const finalGrade = tid ? finals.find((f) => String(f?.period_id ?? "") === tid) : finals[0];
+  // Prefer the section's own reported final grade; fall back to averaging
+  // the graded assignments we could see.
+  const reportedPct = num(finalGrade?.grade);
+  const fallbackPct = history.points.length
+    ? Math.round(history.points.reduce((a, b) => a + b, 0) / history.points.length)
+    : null;
+  const pct = reportedPct ?? fallbackPct ?? 0;
+  const none = history.points.length === 0 && !(reportedPct !== null && reportedPct > 0);
+  let predictedPct = pct, trend: "up" | "down" | "flat" = "flat";
+  if (project) {
+    const better = projectGrade({ gradeEntry, assignments: undefined, reportedPct, ...(tid ? { only } : {}) });
+    ({ predictedPct, trend } = better ?? predict(history.points, reportedPct ?? undefined));
+  }
+  return {
+    grade: none ? "—" : letterFromPct(pct),
+    pct,
+    predicted: none ? "—" : letterFromPct(predictedPct || pct),
+    predictedPct: predictedPct || pct,
+    trend,
+    ...(none ? { none: true } : {}),
+    history,
+  };
 }
 
 /**
@@ -515,12 +563,15 @@ export function adaptCourses(
  */
 /** The share of the term's points that counts as "lately" (the most recent third). */
 export const PREDICT_RECENT_SHARE = 1 / 3;
-export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: Raw[] | undefined; reportedPct: number | null }): { predictedPct: number; trend: "up" | "down" | "flat" } | null {
+export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: Raw[] | undefined; reportedPct: number | null; only?: Set<string> | null }): { predictedPct: number; trend: "up" | "down" | "flat" } | null {
   const entry = input.gradeEntry ?? {};
-  // the grading period Schoology's reported grade is for, when it says; else every period's work
+  // the grading term(s) asked for (null: the whole course); else the period Schoology's reported grade is for,
+  // when it says; else every period's work
   const periodId = String(asArray(entry?.final_grade)[0]?.period_id ?? "");
   const periods = asArray(entry?.period);
-  const usePeriods = periodId && periods.some((p) => String(p?.period_id ?? p?.id ?? "") === periodId) ? periods.filter((p) => String(p?.period_id ?? p?.id ?? "") === periodId) : periods;
+  const only = input.only;
+  const usePeriods = only !== undefined ? (only ? periods.filter((p) => only.has(String(p?.period_id ?? p?.id ?? ""))) : periods)
+    : periodId && periods.some((p) => String(p?.period_id ?? p?.id ?? "") === periodId) ? periods.filter((p) => String(p?.period_id ?? p?.id ?? "") === periodId) : periods;
   type G = { e: number; p: number; at: number; cat: string };
   const graded: G[] = [];
   const gradedIds = new Set<string>();
@@ -956,6 +1007,20 @@ function gradeRows(entry: Raw | undefined): Raw[] {
   for (const period of asArray(entry?.period)) rows.push(...asArray(period?.assignment));
   return rows;
 }
+/** Each graded assignment's grading term ("p<period id>"), by assignment id. */
+function termsOfRows(entry: Raw | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const period of asArray(entry?.period)) {
+    const n = periodNumber(period?.period_id);
+    if (n) for (const row of asArray(period?.assignment)) { const id = String(row?.assignment_id ?? ""); if (id) out.set(id, "p" + n); }
+  }
+  return out;
+}
+/** An assignment's grading term: where its grade sits, else the term the assignment was posted in. */
+function termOf(id: string, rowTerms: Map<string, string>, assignment?: Raw): string {
+  const n = periodNumber(assignment?.grading_period);
+  return rowTerms.get(id) ?? (n && n !== "0" ? "p" + n : "");
+}
 
 /** A row's score, when it has a real one: a number, points possible, and not excused/incomplete. */
 function scoreOf(row: Raw | undefined): { earned: number; possible: number } | null {
@@ -988,6 +1053,8 @@ export interface RecentGrade {
   when: string;
   isNew: boolean;
   id: string;
+  /** The grading term it's in ("p<period id>"), when Schoology says. */
+  gp?: string;
 }
 
 /**
@@ -1004,6 +1071,7 @@ export function adaptRecentGrades(grades: Raw[], assignmentsBySection: Record<st
     const courseId = String(entry?.section_id ?? entry?.id ?? "");
     if (!courseId || !Object.prototype.hasOwnProperty.call(assignmentsBySection, courseId)) continue;
     const titles = titlesOf(assignmentsBySection[courseId]);
+    const rowTerms = termsOfRows(entry);
     for (const row of gradeRows(entry)) {
       const id = String(row?.assignment_id ?? "");
       const title = titles.get(id);
@@ -1022,6 +1090,7 @@ export function adaptRecentGrades(grades: Raw[], assignmentsBySection: Record<st
           when: at ? relativeTime(String(Math.floor(at / 1000)), now) : "",
           isNew: at > now - 2 * DAY_MS,
           id,
+          ...(rowTerms.get(id) ? { gp: rowTerms.get(id) } : {}),
         },
       });
     }
@@ -1065,6 +1134,7 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
  */
 export function adaptSchoologyGradebook(input: { categories: Raw[] | null; gradeEntry: Raw | undefined; assignments: Raw[]; tz?: string }): { categories: GradebookCategory[] } {
   const scores = new Map<string, Raw>();
+  const rowTerms = termsOfRows(input.gradeEntry);
   for (const row of gradeRows(input.gradeEntry)) {
     const id = String(row?.assignment_id ?? "");
     if (/^\d{1,20}$/.test(id)) scores.set(id, row);
@@ -1085,8 +1155,9 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
     if (points === null || points <= 0) continue;
     const title = toPlainText(a?.title ?? "").slice(0, 200) || "Untitled";
     const score = scoreOf(graded);
+    const gp = termOf(graded ? String(graded.assignment_id ?? id) : id, rowTerms, a);
     rows.push({
-      row: { ...(score ? { title, score: score.earned, points, graded: true, id } : { title, points, graded: false, id }), ...gradeExtras(graded, a, input.tz) },
+      row: { ...(score ? { title, score: score.earned, points, graded: true, id } : { title, points, graded: false, id }), ...gradeExtras(graded, a, input.tz), ...(gp ? { gp } : {}) },
       category: String(a?.grading_category ?? graded?.category_id ?? ""),
       at: schoologyTime(a?.due) ?? schoologyTime(graded?.timestamp) ?? Number.MAX_SAFE_INTEGER,
     });
@@ -1098,7 +1169,7 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
     const score = scoreOf(row);
     if (!score) continue;
     rows.push({
-      row: { title: "Assignment", score: score.earned, points: score.possible, graded: true, id, ...gradeExtras(row, undefined, input.tz) },
+      row: { title: "Assignment", score: score.earned, points: score.possible, graded: true, id, ...gradeExtras(row, undefined, input.tz), ...(rowTerms.get(id) ? { gp: rowTerms.get(id) } : {}) },
       category: String(row?.category_id ?? ""),
       at: schoologyTime(row?.timestamp) ?? Number.MAX_SAFE_INTEGER,
     });
