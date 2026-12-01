@@ -6,6 +6,7 @@ import { isDemoSession, isGoogleSession, isIncognitoSession, openValue, sealValu
 import { getAssignments, getSections, SchoologyError } from "./schoology.ts";
 import { schoologyLocalMs, timeLabel } from "./adapt.ts";
 import { CALL_BUDGET, CallBudget, dueMs as classroomDueMs, fetchClassroomBundle, safeTimeZone } from "./classroom.ts";
+import { schoologyZone } from "./sourceZone.ts";
 import { googleConfig, refreshAccessToken, type GoogleEnv } from "./google.ts";
 import { hasPlusNow, plusRequired, type PlusEnv, type PlusStoreFor } from "./plus.ts";
 import { featureOn } from "./flags.ts";
@@ -203,7 +204,7 @@ export function buildIcs(items: DueItem[], opts: { now: number; tz: string; noti
 
 /** Schoology: every class's assignments (12 classes at most, 3 at a time). */
 export async function schoologyDueItems(session: SessionData, tz: string, now: number): Promise<DueItem[]> {
-  const sections = (await getSections(session.uid, session)) as any[];
+  const [sections, src] = await Promise.all([getSections(session.uid, session) as Promise<any[]>, schoologyZone(session, tz)]);   // src: the zone Schoology's due times are in
   const list = (Array.isArray(sections) ? sections : []).slice(0, MAX_SECTIONS);
   const from = now - PAST_DAYS * 86400000;
   const to = now + AHEAD_DAYS * 86400000;
@@ -223,7 +224,7 @@ export async function schoologyDueItems(session: SessionData, tz: string, now: n
         continue;
       }
       for (const a of Array.isArray(rows) ? rows : []) {
-        const due = schoologyLocalMs(a?.due, tz);
+        const due = schoologyLocalMs(a?.due, src);
         if (due === null || due < from || due > to) continue;
         const aid = String(a?.id ?? "");
         if (!/^\d{1,20}$/.test(aid)) continue;

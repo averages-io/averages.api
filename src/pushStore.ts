@@ -5,6 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 import { isGoogleSession, openValue, type SessionData } from "./session.ts";
 import { getAssignments, getGrades, getMessages, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
 import { CALL_BUDGET, CallBudget, ClassroomError, fetchClassroomBundle } from "./classroom.ts";
+import { schoologyZone } from "./sourceZone.ts";
 import { googleConfig, GoogleError, hasRequiredScopes, refreshAccessToken, type GoogleEnv } from "./google.ts";
 import { readFeatures } from "./flags.ts";
 import { isValidSubscription, sendWebPush, type PushSubscriptionLike, type VapidConfig } from "./webpush.ts";
@@ -467,7 +468,7 @@ export class PushStore extends DurableObject<PushEnv> {
       try {
         observed = isGoogleSession(session)
           ? await readClassroom(session, enabled, this.env, hash, now)
-          : schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, meta.tz ?? "UTC");
+          : schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, enabled.due ? await schoologyZone(session, meta.tz ?? "UTC") : meta.tz ?? "UTC");   // due reminders: due times are in the student's Schoology zone
       } catch (err) {
         if (err instanceof StopForGood) {
           console.log("push_stopped", err.message);

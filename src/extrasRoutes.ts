@@ -3,6 +3,7 @@
 import { answerUnlessSame } from "./fingerprint.ts";
 import { Hono } from "hono";
 import { CALL_BUDGET, CallBudget, CLASSROOM_ID_RE } from "./classroom.ts";
+import { schoologyZone } from "./sourceZone.ts";
 import {
   fetchClassroomClassmates,
   fetchClassroomEvents,
@@ -208,7 +209,7 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
     }
     if (!SCHOOLOGY_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
     try {
-      return c.json(await fetchSchoologyGradebook(session.uid, course, session));
+      return c.json(await fetchSchoologyGradebook(session.uid, course, session, await schoologyZone(session, deps.studentTimeZone(c))));
     } catch (error) {
       if (error instanceof SchoologyError && error.status === 404) return c.json({ error: "not_found" }, 404);
       return schoologyFailure(c, error);

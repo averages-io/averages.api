@@ -374,5 +374,17 @@ console.log("\ndiscussions, new quizzes and Updated (2026-11-06)");
   check("graded discussions and tests keep their type", gb3.categories[0].assignments.map((a: any) => [a.title, a.type ?? null]), [["Discuss", "discussion"], ["Essay", null], ["Quiz", "assessment"]]);
 }
 
+// Schoology's due times are clock times in the student's account zone; each device shows them in its own zone
+{
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const r = adaptAssignments({ "101": [{ id: 801, title: "Lab report", due: "2026-12-04 23:59:00" }] }, "Asia/Tokyo", now, "America/Los_Angeles");
+  check("due time read in the account's zone (11:59 PM Los Angeles)", r.UPCOMING[0].dueAt, "2026-12-05T07:59:00.000Z");
+  check("...and shown in this device's zone (4:59 PM Tokyo)", r.UPCOMING[0].time, "4:59 PM");
+  const same = adaptAssignments({ "101": [{ id: 801, title: "Lab report", due: "2026-12-04 23:59:00" }] }, "America/Los_Angeles", now);
+  check("no account zone: read in the device's zone, as before", same.UPCOMING[0].dueAt, "2026-12-05T07:59:00.000Z");
+  const gb = adaptSchoologyGradebook({ categories: null, gradeEntry: undefined, assignments: [{ id: 802, title: "Essay", max_points: 10, due: "2026-11-20 23:59:00" }], tz: "America/Los_Angeles" });
+  check("gradebook due dates use the account's zone too, not UTC", gb.categories[0].assignments[0].due, Date.parse("2026-11-21T07:59:00Z"));
+}
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);

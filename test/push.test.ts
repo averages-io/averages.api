@@ -485,6 +485,8 @@ globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
       const path = url.pathname.replace(/^\/v1/, "");
       const forced = world.schoologyStatus[path];
       if (forced) return json({ error: "forced" }, forced);
+      // the account's own time zone: UTC, the zone these tests write due times in
+      if (path === "/users/me") return json({ uid: 1001, tz_name: "UTC" });
       if (path === "/users/1001/sections") return json({ section: world.sections });
       if (path === "/users/1001/grades") {
         if (world.duringGrades) await world.duringGrades();
@@ -604,7 +606,8 @@ section("PushStore: Schoology checks");
 
   const t0 = Date.now();
   await quiet(() => store.alarm());
-  check("baseline: read everything, sent nothing", [world.sent.length, world.calls.filter((u) => u.hostname === "api.schoology.com").length], [0, 7]);
+  // 7 reads, plus /users/me once for the zone Schoology's due times are in (kept after that)
+  check("baseline: read everything, sent nothing", [world.sent.length, world.calls.filter((u) => u.hostname === "api.schoology.com").length], [0, 8]);
   check("snapshot saved", Object.keys((storage.data.get("snap") as Snapshot).sets).sort(), ["announcements", "assignments", "due", "grades", "messages"]);
   check("next check in 20 to 24 minutes", storage.alarm! >= t0 + CHECK_EVERY_MS && storage.alarm! <= Date.now() + CHECK_EVERY_MS + JITTER_MS, true);
   check("at most 3 Schoology calls at once", world.maxInFlight <= 3, true);

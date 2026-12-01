@@ -162,6 +162,7 @@ import {
   plain,
   safeTimeZone,
 } from "./classroom.ts";
+import { schoologyZone } from "./sourceZone.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1332,6 +1333,8 @@ app.get("/data/bundle", requireSession, async (c) => {
     // list is in, without waiting for grades, the inbox and the names
     // (the same first 12 classes adaptCourses keeps, in Schoology's order).
     const assignmentsBySection: Record<string, any[]> = {};
+    // the zone Schoology's due times are in (the student's account), asked alongside everything else
+    const shownIn = studentTimeZone(c), zoneP = schoologyZone(session, shownIn);
     const sectionsP = getSections(session.uid, session);
     const assignmentsP = sectionsP.then((list) =>
       Promise.all(
@@ -1360,7 +1363,8 @@ app.get("/data/bundle", requireSession, async (c) => {
     const { COURSES, HISTORY } = adaptCourses(sections, grades);
     await assignmentsP;
 
-    const { OVERDUE, UPCOMING, TODAY } = adaptAssignments(assignmentsBySection, studentTimeZone(c));
+    const srcZone = await zoneP;
+    const { OVERDUE, UPCOMING, TODAY } = adaptAssignments(assignmentsBySection, shownIn, Date.now(), srcZone);
     try {
       freshenUpdated(COURSES, grades, assignmentsBySection);
     } catch {
@@ -1396,7 +1400,7 @@ app.get("/data/bundle", requireSession, async (c) => {
       RECENT_GRADES = adaptRecentGrades(grades, assignmentsBySection, now);
       const gradesBySection = new Map(grades.map((g: any) => [String(g?.section_id ?? g?.id ?? ""), g]));
       for (const [courseId, assignments] of Object.entries(assignmentsBySection)) {
-        GRADEBOOK[courseId] = adaptSchoologyGradebook({ categories: null, gradeEntry: gradesBySection.get(courseId), assignments });
+        GRADEBOOK[courseId] = adaptSchoologyGradebook({ categories: null, gradeEntry: gradesBySection.get(courseId), assignments, tz: srcZone });
       }
     } catch (error) {
       console.error("bundle_grades_failed", error instanceof Error ? error.message : String(error));
@@ -1627,9 +1631,11 @@ app.get("/data/assignment", requireSession, async (c) => {
   }
   try {
     const discussion = c.req.query("type") === "discussion";
-    const [raw, gradeSections] = await Promise.all([
+    const shownIn = studentTimeZone(c);
+    const [raw, gradeSections, srcZone] = await Promise.all([
       discussion ? getDiscussion(section, id, session).then((d) => discussionsAsWork([d])[0] ?? { ...d, type: "discussion" }) : getAssignment(section, id, session),
       getSectionGrades(session.uid, section, session).catch(() => null),
+      schoologyZone(session, shownIn),
     ]);
     c.header("Cache-Control", "private, no-store");
     let score: { earned: number; possible: number } | null = null;
@@ -1638,7 +1644,7 @@ app.get("/data/assignment", requireSession, async (c) => {
     } catch {
       score = null;
     }
-    return c.json({ ...adaptAssignmentDetail(raw, section, studentTimeZone(c)), score });
+    return c.json({ ...adaptAssignmentDetail(raw, section, shownIn, srcZone), score });
   } catch (error) {
     if (error instanceof SchoologyError) {
       return c.json({ error: "schoology_error", status: error.status }, error.status === 404 ? 404 : 502);

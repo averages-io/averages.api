@@ -862,7 +862,7 @@ export async function getSectionGrades(uid: string, sectionId: string, creds: Cr
  * grades payload's own list is used, and without the grades nothing shows a
  * score (both make the answer partial unless Schoology refused them).
  */
-export async function fetchSchoologyGradebook(uid: string, sectionId: string, creds: Credentials): Promise<{ GRADEBOOK: Record<string, { categories: GradebookCategory[] }>; partial: boolean }> {
+export async function fetchSchoologyGradebook(uid: string, sectionId: string, creds: Credentials, tz?: string): Promise<{ GRADEBOOK: Record<string, { categories: GradebookCategory[] }>; partial: boolean }> {
   let partial = false;
   const soft = <T>(p: Promise<T>): Promise<T | null> =>
     p.catch((error) => {
@@ -878,7 +878,7 @@ export async function fetchSchoologyGradebook(uid: string, sectionId: string, cr
   const assignments = list.concat(discussionsAsWork(discussions));
   const gradeEntry = (grades ?? []).find((g) => String(g?.section_id ?? g?.id ?? "") === sectionId);
   return {
-    GRADEBOOK: { [sectionId]: adaptSchoologyGradebook({ categories: categories && categories.length ? categories : null, gradeEntry, assignments }) },
+    GRADEBOOK: { [sectionId]: adaptSchoologyGradebook({ categories: categories && categories.length ? categories : null, gradeEntry, assignments, tz }) },
     partial: partial || list.length >= 200,
   };
 }

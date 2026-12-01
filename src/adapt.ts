@@ -246,8 +246,9 @@ export function timeLabel(ms: number, tz: string): string {
 }
 
 /** dueAt (ISO) and time ("11:59 PM") for a Schoology due date, or nothing when it has none. */
-function dueParts(value: unknown, tz: string): { dueAt?: string; time?: string } {
-  const ms = schoologyLocalMs(value, tz);
+/** `src`: the zone Schoology's clock time is in (the student's account, sourceZone.ts); `tz`: the zone it's shown in. */
+function dueParts(value: unknown, tz: string, src = tz): { dueAt?: string; time?: string } {
+  const ms = schoologyLocalMs(value, src);
   return ms === null ? {} : { dueAt: new Date(ms).toISOString(), time: timeLabel(ms, tz) };
 }
 
@@ -652,7 +653,9 @@ export function discussionsAsWork(list: Raw[] | null | undefined): Raw[] {
 export function adaptAssignments(
   assignmentsBySection: Record<string, Raw[]>,
   tz = "UTC",
-  now = Date.now()
+  now = Date.now(),
+  /** The zone Schoology's due times are in (the student's account); defaults to `tz`. */
+  src = tz
 ): { OVERDUE: Raw[]; UPCOMING: Raw[]; TODAY: Raw[] } {
   const today = dayIn(now, tz);
 
@@ -662,7 +665,7 @@ export function adaptAssignments(
 
   for (const [courseId, assignments] of Object.entries(assignmentsBySection)) {
     for (const assignment of assignments) {
-      const dueMs = schoologyLocalMs(assignment?.due, tz);
+      const dueMs = schoologyLocalMs(assignment?.due, src);
       if (dueMs === null) continue; // undated work belongs in neither bucket
 
       const item = {
@@ -792,7 +795,7 @@ function extOf(name: string): string {
  * are deliberately NOT included: the browser only ever gets a file's id, and
  * the Worker looks the real path up again when a file is opened in Canva.
  */
-export function adaptAssignmentDetail(raw: Raw, sectionId: string, tz = "UTC"): AssignmentDetail {
+export function adaptAssignmentDetail(raw: Raw, sectionId: string, tz = "UTC", src = tz): AssignmentDetail {
   const attachments = raw?.attachments ?? {};
   const files = nestedList(attachments?.files, "file")
     .map((f) => {
@@ -811,7 +814,7 @@ export function adaptAssignmentDetail(raw: Raw, sectionId: string, tz = "UTC"): 
     title: toPlainText(raw?.title ?? "Untitled"),
     description: toPlainText(raw?.description ?? ""),
     due: formatDue(raw?.due),
-    ...dueParts(raw?.due, tz),
+    ...dueParts(raw?.due, tz, src),
     type: TYPE_MAP[String(raw?.type ?? "").toLowerCase()] ?? "assignment",
     maxPoints: pointsOf(raw?.max_points),
     files,
@@ -1027,14 +1030,15 @@ export function adaptRecentGrades(grades: Raw[], assignmentsBySection: Record<st
   return out.slice(0, 10).map((x) => x.grade);
 }
 
-function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined): { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } {
+function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?: string): { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } {
   const out: { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } = {};
   // a graded discussion is listed with the assignments; its page on Schoology is a discussion's, not /assignment/{id}
   const kind = assignment ? TYPE_MAP[String(assignment.type ?? "").toLowerCase()] : undefined;
   if (kind === "discussion" || kind === "assessment") out.type = kind;
   const at = graded ? schoologyTime(graded.timestamp) : null;
   if (at) out.gradedAt = at;
-  const due = assignment ? schoologyTime(assignment.due) : null;
+  // the due time is a clock time in the student's Schoology zone (`src`); without one it was read as UTC, as before
+  const due = assignment ? (src ? schoologyLocalMs(assignment.due, src) : schoologyTime(assignment.due)) : null;
   if (due) out.due = due;
   const comment = graded && String(graded.comment_status ?? "1") !== "0" ? clip(toPlainText(graded.comment ?? ""), 400).trim() : "";
   if (comment) out.comment = comment;
@@ -1059,7 +1063,7 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined): { gr
  * Unpublished work and work that doesn't count toward the grade are left
  * out; a score is shown only when it's a real one (not excused/incomplete).
  */
-export function adaptSchoologyGradebook(input: { categories: Raw[] | null; gradeEntry: Raw | undefined; assignments: Raw[] }): { categories: GradebookCategory[] } {
+export function adaptSchoologyGradebook(input: { categories: Raw[] | null; gradeEntry: Raw | undefined; assignments: Raw[]; tz?: string }): { categories: GradebookCategory[] } {
   const scores = new Map<string, Raw>();
   for (const row of gradeRows(input.gradeEntry)) {
     const id = String(row?.assignment_id ?? "");
@@ -1082,7 +1086,7 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
     const title = toPlainText(a?.title ?? "").slice(0, 200) || "Untitled";
     const score = scoreOf(graded);
     rows.push({
-      row: { ...(score ? { title, score: score.earned, points, graded: true, id } : { title, points, graded: false, id }), ...gradeExtras(graded, a) },
+      row: { ...(score ? { title, score: score.earned, points, graded: true, id } : { title, points, graded: false, id }), ...gradeExtras(graded, a, input.tz) },
       category: String(a?.grading_category ?? graded?.category_id ?? ""),
       at: schoologyTime(a?.due) ?? schoologyTime(graded?.timestamp) ?? Number.MAX_SAFE_INTEGER,
     });
@@ -1094,7 +1098,7 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
     const score = scoreOf(row);
     if (!score) continue;
     rows.push({
-      row: { title: "Assignment", score: score.earned, points: score.possible, graded: true, id, ...gradeExtras(row, undefined) },
+      row: { title: "Assignment", score: score.earned, points: score.possible, graded: true, id, ...gradeExtras(row, undefined, input.tz) },
       category: String(row?.category_id ?? ""),
       at: schoologyTime(row?.timestamp) ?? Number.MAX_SAFE_INTEGER,
     });
