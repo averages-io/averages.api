@@ -1,5 +1,5 @@
 // Grading terms (src/terms.ts) and each class's grade in each term (src/adapt.ts adaptCourses).
-import { adaptTerms, currentTerm, periodIdsOf, periodSummary, termScope, type Term } from "../src/terms.ts";
+import { adaptTerms, currentTerm, periodIdsOf, periodSummary, periodTitleIn, termScope, type Term } from "../src/terms.ts";
 import { adaptCourses, adaptRecentGrades, adaptSchoologyGradebook, addHistoryTitles } from "../src/adapt.ts";
 
 let passed = 0, failed = 0;
@@ -113,6 +113,11 @@ console.log("an assignment's grading period");
   check("no dates: the name alone", periodSummary({ title: "Q2" }), { title: "Q2", start: "", end: "" });
   check("no name: nothing", [periodSummary({ start: "2026-08-24" }), periodSummary(undefined)], [null, null]);
   check("a long name is cut", periodSummary({ title: "x".repeat(90) })!.title.length, 60);
+  const gs = [{ section_id: "1", period: [{ period_id: "p11", period_title: " HS-Fall: 2026-08-17 - 2026-12-18 ", assignment: [] }] }, { section_id: "2", period: { period_id: 12, period_title: "Q2" } }];
+  check("the name from the class's grades", periodTitleIn(gs, "1", "11"), "HS-Fall: 2026-08-17 - 2026-12-18");
+  check("one period as a bare object, numeric id", periodTitleIn(gs, "2", "12"), "Q2");
+  check("another class's period isn't used", periodTitleIn(gs, "2", "11"), "");
+  check("no grades: nothing", [periodTitleIn(null, "1", "11"), periodTitleIn([], "1", "11")], ["", ""]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

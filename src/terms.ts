@@ -78,6 +78,17 @@ export function periodSummary(v: Raw | undefined): { title: string; start: strin
   return title ? { title, start: day(v?.start), end: day(v?.end) } : null;
 }
 
+/** A grading period's name as a class's grades already list it (period_title), or "" when they don't name it. */
+export function periodTitleIn(gradeSections: Raw[] | null | undefined, sectionId: string, periodId: string): string {
+  for (const entry of gradeSections ?? []) {
+    if (String(entry?.section_id ?? entry?.id ?? "") !== sectionId) continue;
+    for (const p of asArray(entry?.period)) {
+      if (periodNumber(p?.period_id) === periodId) return String(p?.period_title ?? "").trim().slice(0, 60);
+    }
+  }
+  return "";
+}
+
 /** For tests: forget every kept period. */
 export function forgetPeriods(): void {
   INFO.clear();

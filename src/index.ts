@@ -1,6 +1,6 @@
 // api.averages.io — Averages.io's Schoology proxy.
 
-import { adaptTerms, periodIdsOf, periodInfo, periodNumber, periodSummary, type Term } from "./terms.ts";
+import { adaptTerms, periodIdsOf, periodInfo, periodNumber, periodSummary, periodTitleIn, type Term } from "./terms.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -1630,6 +1630,8 @@ app.get("/data/assignment/locate", requireSession, async (c) => {
   }
 });
 
+/** The longest an assignment's page waits on its grading period's name when the grades didn't have it. */
+const PERIOD_WAIT_MS = 500;
 app.get("/data/assignment", requireSession, async (c) => {
   const session = c.get("session");
   if (isDemo(session)) {
@@ -1666,9 +1668,19 @@ app.get("/data/assignment", requireSession, async (c) => {
     } catch {
       score = null;
     }
-    // the assignment's own grading period, by name (periodInfo keeps it a while); null when it has none or the lookup fails
+    // the assignment's own grading period, by name: from the grades just fetched (no extra call); else the kept
+    // /gradingperiods lookup, waited on for at most PERIOD_WAIT_MS (it still finishes and is kept for the next load)
     const gp = periodNumber(raw?.grading_period);
-    const gradingPeriod = gp && gp !== "0" ? await periodInfo([gp], session).then((m) => periodSummary(m.get(gp))).catch(() => null) : null;
+    let gradingPeriod: { title: string; start: string; end: string } | null = null;
+    if (gp && gp !== "0") {
+      const fromGrades = periodTitleIn(gradeSections, section, gp);
+      if (fromGrades) gradingPeriod = { title: fromGrades, start: "", end: "" };
+      else {
+        const lookup = periodInfo([gp], session).then((m) => periodSummary(m.get(gp))).catch(() => null);
+        try { c.executionCtx.waitUntil(lookup); } catch { /* no execution context */ }
+        gradingPeriod = await Promise.race([lookup, new Promise<null>((done) => setTimeout(() => done(null), PERIOD_WAIT_MS))]);
+      }
+    }
     return c.json({ ...adaptAssignmentDetail(raw, section, shownIn, srcZone), score, gradingPeriod });
   } catch (error) {
     if (error instanceof SchoologyError) {
