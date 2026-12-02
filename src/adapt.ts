@@ -816,6 +816,8 @@ export interface AssignmentDetail {
   maxPoints: number | null;
   /** The student's score once graded, from their grades (the route adds it); null when not graded. */
   score?: { earned: number; possible: number } | null;
+  /** The assignment's grading period (the route adds it); null when it has none or Schoology didn't name it. */
+  gradingPeriod?: { title: string; start: string; end: string } | null;
   files: AttachmentFile[];
   links: { title: string; url: string }[];
   outside: boolean;

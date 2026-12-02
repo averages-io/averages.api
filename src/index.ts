@@ -1,6 +1,6 @@
 // api.averages.io — Averages.io's Schoology proxy.
 
-import { adaptTerms, periodIdsOf, periodInfo, type Term } from "./terms.ts";
+import { adaptTerms, periodIdsOf, periodInfo, periodNumber, periodSummary, type Term } from "./terms.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -1666,7 +1666,10 @@ app.get("/data/assignment", requireSession, async (c) => {
     } catch {
       score = null;
     }
-    return c.json({ ...adaptAssignmentDetail(raw, section, shownIn, srcZone), score });
+    // the assignment's own grading period, by name (periodInfo keeps it a while); null when it has none or the lookup fails
+    const gp = periodNumber(raw?.grading_period);
+    const gradingPeriod = gp && gp !== "0" ? await periodInfo([gp], session).then((m) => periodSummary(m.get(gp))).catch(() => null) : null;
+    return c.json({ ...adaptAssignmentDetail(raw, section, shownIn, srcZone), score, gradingPeriod });
   } catch (error) {
     if (error instanceof SchoologyError) {
       return c.json({ error: "schoology_error", status: error.status }, error.status === 404 ? 404 : 502);

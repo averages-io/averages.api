@@ -72,6 +72,12 @@ export async function periodInfo(ids: string[], creds: Credentials, now = Date.n
   return out;
 }
 
+/** A grading period's name and dates ("YYYY-MM-DD", "" when missing), from Schoology's /gradingperiods/{id}; null without a name. */
+export function periodSummary(v: Raw | undefined): { title: string; start: string; end: string } | null {
+  const title = String(v?.title ?? "").trim().slice(0, 60);
+  return title ? { title, start: day(v?.start), end: day(v?.end) } : null;
+}
+
 /** For tests: forget every kept period. */
 export function forgetPeriods(): void {
   INFO.clear();

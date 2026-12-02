@@ -1,5 +1,5 @@
 // Grading terms (src/terms.ts) and each class's grade in each term (src/adapt.ts adaptCourses).
-import { adaptTerms, currentTerm, periodIdsOf, termScope, type Term } from "../src/terms.ts";
+import { adaptTerms, currentTerm, periodIdsOf, periodSummary, termScope, type Term } from "../src/terms.ts";
 import { adaptCourses, adaptRecentGrades, adaptSchoologyGradebook, addHistoryTitles } from "../src/adapt.ts";
 
 let passed = 0, failed = 0;
@@ -105,6 +105,14 @@ console.log("a semester and its quarters");
   const c = adaptCourses([{ id: "1" }], g, { terms: T.TERMS, term: T.TERM }).COURSES[0];
   check("semester grade and chart", [c.terms!.p10.pct, c.terms!.p10.history.points], [80, [90, 70]]);
   check("Q2's", [c.pct, c.terms!.p12.history.points], [70, [70]]);
+}
+
+console.log("an assignment's grading period");
+{
+  check("name and dates", periodSummary({ id: 61209901, title: " Fall Semester 2026 ", start: "2026-08-24 00:00:00", end: "2026-12-19" }), { title: "Fall Semester 2026", start: "2026-08-24", end: "2026-12-19" });
+  check("no dates: the name alone", periodSummary({ title: "Q2" }), { title: "Q2", start: "", end: "" });
+  check("no name: nothing", [periodSummary({ start: "2026-08-24" }), periodSummary(undefined)], [null, null]);
+  check("a long name is cut", periodSummary({ title: "x".repeat(90) })!.title.length, 60);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
