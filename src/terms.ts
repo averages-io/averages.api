@@ -89,6 +89,91 @@ export function periodTitleIn(gradeSections: Raw[] | null | undefined, sectionId
   return "";
 }
 
+/** Every term's name as the grades list it, by term id ("p123" → "Fall"): what an assignment's gp is called, with one term or many. */
+export function periodNames(grades: Raw[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const g of grades ?? []) for (const p of asArray(g?.period)) {
+    const n = periodNumber(p?.period_id), t = String(p?.period_title ?? "").trim().slice(0, 60);
+    if (n && t && !out["p" + n]) out["p" + n] = t;
+  }
+  return out;
+}
+
+/* ── One term per set of days ──────────────────────────────────────────── */
+// Teachers can each keep their own copy of a term (the same days under its own id). Copies with the same start and
+// end day are one term; with no dates from Schoology, the same name is. Every copy becomes the lowest id, so a term
+// picked in the app keeps its id from one load to the next.
+
+const lowerId = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+
+/** plain id → the id it's one term with (only copies are listed; an id missing here is its own term). */
+export function termAliases(grades: Raw[], info: Map<string, Raw>, sections: Raw[] = []): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const g of grades ?? []) for (const p of asArray(g?.period)) {
+    const n = periodNumber(p?.period_id), t = String(p?.period_title ?? "").trim();
+    if (n && t && !titles.has(n)) titles.set(n, t);
+  }
+  const groups = new Map<string, string[]>();
+  for (const n of new Set([...periodIdsOf(sections, grades), ...info.keys()])) {
+    const i = info.get(n), start = day(i?.start), end = day(i?.end);
+    const name = String(i?.title ?? titles.get(n) ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const key = start && end ? `d:${start}|${end}` : name ? `t:${name}` : "";
+    if (!key) continue;
+    const list = groups.get(key) ?? [];
+    list.push(n);
+    groups.set(key, list);
+  }
+  const out = new Map<string, string>();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const keep = [...list].sort(lowerId)[0];
+    for (const n of list) if (n !== keep) out.set(n, keep);
+  }
+  return out;
+}
+
+/** An id ("p123", "123" or 123) as the term it's one with, in the same form it came in. */
+function aliased(id: unknown, alias: Map<string, string>): unknown {
+  const n = periodNumber(id), to = n ? alias.get(n) : undefined;
+  if (!to) return id;
+  return typeof id === "string" && id.startsWith("p") ? "p" + to : typeof id === "number" ? Number(to) : to;
+}
+
+/**
+ * The grades and period details with every copy of a term made one: period ids rewritten, a class's entries for the
+ * same term joined, and parents (a semester's quarters) pointed at the kept id. Unchanged when there are no copies.
+ */
+export function mergeTerms(grades: Raw[], info: Map<string, Raw>, sections: Raw[] = []): { grades: Raw[]; info: Map<string, Raw>; alias: Map<string, string> } {
+  const alias = termAliases(grades, info, sections);
+  if (!alias.size) return { grades, info, alias };
+  const outGrades = (grades ?? []).map((g) => {
+    if (!g || typeof g !== "object") return g;
+    const periods: Raw[] = [];
+    for (const p of asArray(g.period)) {
+      const id = aliased(p?.period_id, alias);
+      const same = periods.find((q) => periodNumber(q.period_id) === periodNumber(id));
+      if (same) same.assignment = [...asArray(same.assignment), ...asArray(p?.assignment)];
+      else periods.push({ ...p, period_id: id, assignment: asArray(p?.assignment) });
+    }
+    const finals: Raw[] = [];
+    for (const f of asArray(g.final_grade)) {
+      const id = aliased(f?.period_id, alias);
+      if (String(id) !== "final" && finals.some((x) => periodNumber(x.period_id) === periodNumber(id))) continue;
+      finals.push({ ...f, period_id: id });
+    }
+    return { ...g, period: periods, final_grade: finals };
+  });
+  const outInfo = new Map<string, Raw>();
+  for (const [n, v] of info) if (!alias.has(n)) outInfo.set(n, v && typeof v === "object" ? { ...v, parent: aliased(v.parent, alias) } : v);
+  return { grades: outGrades, info: outInfo, alias };
+}
+
+/** A class's work with each assignment's grading_period pointed at the term it's one with. */
+export function aliasWork<T extends Raw>(list: T[], alias: Map<string, string>): T[] {
+  if (!alias.size) return list;
+  return (list ?? []).map((a) => (a && periodNumber(a.grading_period) && alias.has(periodNumber(a.grading_period)) ? { ...a, grading_period: aliased(a.grading_period, alias) } : a));
+}
+
 /** For tests: forget every kept period. */
 export function forgetPeriods(): void {
   INFO.clear();

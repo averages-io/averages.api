@@ -1,6 +1,6 @@
 // api.averages.io — Averages.io's Schoology proxy.
 
-import { adaptTerms, periodIdsOf, periodInfo, periodNumber, periodSummary, periodTitleIn, type Term } from "./terms.ts";
+import { adaptTerms, aliasWork, mergeTerms, periodIdsOf, periodInfo, periodNames, periodNumber, periodSummary, periodTitleIn, type Term } from "./terms.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -1356,25 +1356,32 @@ app.get("/data/bundle", requireSession, async (c) => {
       )
     );
     assignmentsP.catch(() => {});
-    const [sections, grades, inbox, recipients] = await Promise.all([
+    const [sections, gradesRaw, inbox, recipients] = await Promise.all([
       sectionsP,
       getGrades(session.uid, session),
       getMessages("inbox", session).catch(() => null),
       getRecipients(session).catch(() => null),
     ]);
 
-    // more than one grading term: which one it is now, and every class's grade in each (src/terms.ts)
+    // more than one grading term: which one it is now, and every class's grade in each (src/terms.ts). Teachers'
+    // own copies of a term (the same days) are made one first, so every class files its work under the same term.
     let terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" };
+    let grades = gradesRaw;
+    let termAlias = new Map<string, string>();
     try {
       await periodsP;
       const ids = periodIdsOf(sections, grades);
       const info = ids.length > 1 ? await periodInfo(ids, session) : new Map<string, any>();
-      terms = adaptTerms(grades, info, Date.now(), await zoneP);   // today, where the student is
+      const merged = mergeTerms(gradesRaw, info, sections);
+      grades = merged.grades;
+      termAlias = merged.alias;
+      terms = adaptTerms(grades, merged.info, Date.now(), await zoneP);   // today, where the student is
     } catch (error) {
       console.error("bundle_terms_failed", error instanceof Error ? error.message : String(error));
     }
     const { COURSES, HISTORY } = adaptCourses(sections, grades, { terms: terms.TERMS, term: terms.TERM });
     await assignmentsP;
+    if (termAlias.size) for (const id of Object.keys(assignmentsBySection)) assignmentsBySection[id] = aliasWork(assignmentsBySection[id], termAlias);
 
     const srcZone = await zoneP;
     const { OVERDUE, UPCOMING, TODAY } = adaptAssignments(assignmentsBySection, shownIn, Date.now(), srcZone);
@@ -1432,6 +1439,7 @@ app.get("/data/bundle", requireSession, async (c) => {
       GRADEBOOK,
       TERMS: terms.TERMS,
       TERM: terms.TERM,
+      PERIOD_NAMES: periodNames(grades),
       projectedGPA: computeProjectedGPA(COURSES),
     });
   } catch (error) {
@@ -1460,11 +1468,16 @@ app.get("/data/grades", requireSession, async (c) => {
     // the same current term as the bundle's, so a live check never swaps the class grade for another term's
     let terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" };
     const periodIds = periodIdsOf([], grades);
-    // only with more than one term: a school with one costs nothing extra here
+    let termGrades = grades;
+    // only with more than one term: a school with one costs nothing extra here (teachers' copies made one, as in the bundle)
     if (periodIds.length > 1) {
-      try { terms = adaptTerms(grades, await periodInfo(periodIds, session), Date.now(), await schoologyZone(session, studentTimeZone(c))); } catch { /* one term, as before */ }
+      try {
+        const merged = mergeTerms(grades, await periodInfo(periodIds, session));
+        terms = adaptTerms(merged.grades, merged.info, Date.now(), await schoologyZone(session, studentTimeZone(c)));
+        termGrades = merged.grades;
+      } catch { /* one term, as before */ }
     }
-    return c.json({ generatedAt: new Date().toISOString(), next: liveEvery(plus), COURSES: liveCourses(grades, terms) });
+    return c.json({ generatedAt: new Date().toISOString(), next: liveEvery(plus), COURSES: liveCourses(termGrades, terms) });
   } catch (error) {
     if (error instanceof SchoologyError) {
       return c.json({ error: "schoology_error", status: error.status, next: liveEvery(plus) }, 502);

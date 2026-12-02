@@ -1,5 +1,5 @@
 // Grading terms (src/terms.ts) and each class's grade in each term (src/adapt.ts adaptCourses).
-import { adaptTerms, currentTerm, periodIdsOf, periodSummary, periodTitleIn, termScope, type Term } from "../src/terms.ts";
+import { adaptTerms, aliasWork, currentTerm, mergeTerms, periodIdsOf, periodNames, periodSummary, periodTitleIn, termAliases, termScope, type Term } from "../src/terms.ts";
 import { adaptCourses, adaptRecentGrades, adaptSchoologyGradebook, addHistoryTitles } from "../src/adapt.ts";
 
 let passed = 0, failed = 0;
@@ -118,6 +118,39 @@ console.log("an assignment's grading period");
   check("one period as a bare object, numeric id", periodTitleIn(gs, "2", "12"), "Q2");
   check("another class's period isn't used", periodTitleIn(gs, "2", "11"), "");
   check("no grades: nothing", [periodTitleIn(null, "1", "11"), periodTitleIn([], "1", "11")], ["", ""]);
+}
+
+console.log("teachers' own copies of a term");
+{
+  // Biology uses the school's Q1/Q2 (21, 22); Chinese its teacher's copies (31, 32), same days; the semester is 20
+  const info = new Map<string, any>([
+    ["20", { title: "Fall Semester", start: "2026-08-24", end: "2026-12-19", parent: "0" }],
+    ["21", { title: "Q1", start: "2026-08-24", end: "2026-10-23", parent: "20" }],
+    ["22", { title: "Q2", start: "2026-10-26", end: "2026-12-19", parent: "20" }],
+    ["31", { title: "Quarter 1", start: "2026-08-24 00:00:00", end: "2026-10-23", parent: "20" }],
+    ["32", { title: "Quarter 2", start: "2026-10-26", end: "2026-12-19", parent: 20 }],
+  ]);
+  const g = [
+    { section_id: "1", period: [{ period_id: "p21", period_title: "Q1", assignment: [row(1, 9, 10, 1790000000)] }, { period_id: "p22", period_title: "Q2", assignment: [row(2, 8, 10, 1795000000)] }], final_grade: [{ period_id: "p21", grade: 90 }, { period_id: "p22", grade: 80 }, { period_id: "final", grade: 85 }] },
+    { section_id: "2", period: [{ period_id: "p31", period_title: "Quarter 1", assignment: [row(3, 7, 10, 1790000000)] }, { period_id: "p32", period_title: "Quarter 2", assignment: [row(4, 10, 10, 1795000000)] }], final_grade: [{ period_id: "p31", grade: 70 }, { period_id: "p32", grade: 100 }, { period_id: "final", grade: 85 }] },
+  ];
+  check("same days: one term (the lower id kept)", [...termAliases(g, info).entries()], [["31", "21"], ["32", "22"]]);
+  const m = mergeTerms(g, info);
+  check("Chinese's grades filed under the kept ids", m.grades[1].period.map((p: any) => [p.period_id, p.assignment.length]), [["p21", 1], ["p22", 1]]);
+  check("and its term grades", m.grades[1].final_grade.map((f: any) => [f.period_id, f.grade]), [["p21", 70], ["p22", 100], ["final", 85]]);
+  check("the copies' details are dropped", [...m.info.keys()], ["20", "21", "22"]);
+  const T = adaptTerms(m.grades, m.info, at("2026-12-01"));
+  check("the menu: each quarter once", T.TERMS.map((t) => [t.id, t.title]), [["p20", "Fall Semester"], ["p21", "Q1"], ["p22", "Q2"], ["final", "Whole course"]]);
+  check("current: Q2", T.TERM, "p22");
+  const c = adaptCourses([{ id: "1" }, { id: "2" }], m.grades, { terms: T.TERMS, term: T.TERM }).COURSES;
+  check("both classes have a Q2 grade", c.map((x: any) => [x.pct, x.terms.p22.pct, x.terms.p21.pct]), [[80, 80, 90], [100, 100, 70]]);
+  check("assignments follow", aliasWork([{ id: "a", grading_period: "32" }, { id: "b", grading_period: "22" }, { id: "c" }], m.alias), [{ id: "a", grading_period: "22" }, { id: "b", grading_period: "22" }, { id: "c" }]);
+  check("no copies: unchanged", mergeTerms(g.slice(0, 1), new Map([...info].slice(0, 3))).grades === g.slice(0, 1) || mergeTerms(g.slice(0, 1), new Map([...info].slice(0, 3))).alias.size === 0, true);
+  // no dates from Schoology: the same name is one term; different names stay apart
+  const named = [{ section_id: "1", period: [{ period_id: "p41", period_title: "Q1", assignment: [] }] }, { section_id: "2", period: [{ period_id: "p51", period_title: " q1 ", assignment: [] }, { period_id: "p52", period_title: "Q2", assignment: [] }] }];
+  check("no dates: by name", [...termAliases(named, new Map()).entries()], [["51", "41"]]);
+  check("ids compared as numbers", [...termAliases([{ period: [{ period_id: "p100", period_title: "Q1" }, { period_id: "p99", period_title: "Q1" }] }], new Map()).entries()], [["100", "99"]]);
+  check("names by term id", periodNames(m.grades), { p21: "Q1", p22: "Q2" });
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
