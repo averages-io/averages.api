@@ -182,7 +182,6 @@ import { forgetPlus, hasPlusNow, plusRequired } from "./plus.ts";
 import { checkTurnstile, turnstileHosts, turnstileOn } from "./turnstile.ts";
 import { liveCourses, liveEvery } from "./liveGrades.ts";
 import { billingRoutes, stripeWebhookRoutes, type BillingRouteEnv, type BillingStoreApi } from "./billingRoutes.ts";
-import { customerEmail } from "./billing.ts";
 import type { PushStore } from "./pushStore.ts";
 import { pushConfigured } from "./pushStore.ts";
 import { forgetPush, pushRoutes } from "./push.ts";
@@ -2761,21 +2760,6 @@ app.post("/email/check", requireSession, async (c) => {
   if (!email) return c.json({ error: "bad_email" }, 400);
   const problem = await addressProblem(email, { force: body?.force === true });
   return problem ? c.json(problem, 400) : c.json({ ok: true });
-});
-
-/** The email on the student's Averages Plus account (Stripe), to fill in for them; they can change it. */
-app.get("/email/suggested", requireSession, async (c) => {
-  const session = c.get("session");
-  c.header("Cache-Control", "private, no-store");
-  if (isDemo(session) || session.inc) return c.json({ email: null });
-  try {
-    if (!(c.env as any).BILLING) return c.json({ email: null });
-    const id = await (billingStore(c.env as any, session.uid, c.req.url) as any).customerId();
-    const email = id ? cleanEmail(await customerEmail(c.env as any, id)) : null;
-    return c.json(email ? { email, from: "plus" } : { email: null });
-  } catch {
-    return c.json({ email: null });
-  }
 });
 
 app.post("/email/verify", requireSession, async (c) => {

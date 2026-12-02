@@ -84,7 +84,7 @@ console.log("\n2. every signed-in route counts against a rate limit");
   const PUBLIC = new Set(["GET /", "GET /status", "GET /config/schools", "GET /config/cloud", "GET /config/features", "GET /push/config", "GET /auth/schoology/status", "GET /auth/schoology/sandbox-authorize", "DELETE /auth/session", "POST /stripe/webhook", "GET /.well-known/security.txt"]);
   const none = routes.filter(([m, p]) => !ruleFor(m, fill(p)) && !PUBLIC.has(`${m} ${p}`)).map(([m, p]) => `${m} ${p}`);
   ok("none left out", none.length === 0, none.join(", "));
-  ok("the ones that call other services have their own: links, Stripe's suggested email, the DNS email check", [ruleFor("GET", "/links/preview")?.name, ruleFor("GET", "/links/image")?.name, ruleFor("GET", "/email/suggested")?.name, ruleFor("POST", "/email/check")?.name].join() === "links,links,billing,data");
+  ok("the ones that call other services have their own: links, the DNS email check", [ruleFor("GET", "/links/preview")?.name, ruleFor("GET", "/links/image")?.name, ruleFor("POST", "/email/check")?.name].join() === "links,links,data");
 }
 
 console.log("\n3. the email code (onboarding / Settings verify popup)");

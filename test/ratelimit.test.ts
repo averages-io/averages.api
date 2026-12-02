@@ -58,7 +58,7 @@ check("school applications per IP; the same list as sign-in", [name("POST", "/sc
 check("verify-email codes have their own rules", [name("POST", "/schools/apply/code"), name("POST", "/schools/apply/verify")], ["applyCode", "applyVerify"]);
 check("onboarding's email codes too (2026-11-06)", [name("POST", "/email/code"), name("POST", "/email/verify")], ["emailCode", "emailVerify"]);
 check("Advanced translation's server fallback has its own limit", name("POST", "/translate"), "translate");
-check("2026-11-23 sweep: link previews, the email check and the suggested (Stripe) email are limited", [name("GET", "/links/preview"), name("GET", "/links/image"), name("POST", "/email/check"), name("GET", "/email/suggested")], ["links", "links", "data", "billing"]);
+check("2026-11-23 sweep: link previews and the email check are limited", [name("GET", "/links/preview"), name("GET", "/links/image"), name("POST", "/email/check")], ["links", "links", "data"]);
 
 console.log("\nsliding window");
 {

@@ -55,11 +55,10 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "POST" && path === "/schools/apply/verify") return RATE_RULES.applyVerify;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;
-  // The email check looks the domain up (DNS); the suggested email asks Stripe
+  // The email check looks the domain up (DNS)
   if (method === "POST" && path === "/email/check") return RATE_RULES.data;
   if (method === "POST" && path === "/auth/signout-everywhere") return RATE_RULES.send;
   if (method === "POST" && path === "/csp-report") return RATE_RULES.csp;
-  if (path === "/email/suggested") return RATE_RULES.billing;
   if (under(path, "/links")) return RATE_RULES.links;
   if (path === "/schools/applications") return RATE_RULES.signin;
   if (path === "/auth/me" || under(path, "/sync")) return RATE_RULES.data;
