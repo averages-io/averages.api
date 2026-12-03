@@ -49,7 +49,7 @@ function under(path: string, prefix: string): boolean {
 /** Which rule a request counts against, or null for one that's never limited. */
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
-  if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/google/start" || path === "/auth/google/callback" || path === "/auth/schoology/start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
+  if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/google/start" || path === "/auth/google/callback" || path === "/auth/schoology/start" || path === "/auth/schoology/admin-start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
   if (method === "POST" && path === "/schools/apply") return RATE_RULES.apply;
   if (method === "POST" && path === "/schools/apply/code") return RATE_RULES.applyCode;
   if (method === "POST" && path === "/schools/apply/verify") return RATE_RULES.applyVerify;
@@ -62,6 +62,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (under(path, "/links")) return RATE_RULES.links;
   if (path === "/schools/applications") return RATE_RULES.signin;
   if (path === "/auth/me" || under(path, "/sync")) return RATE_RULES.data;
+  if (under(path, "/admin") || under(path, "/branding")) return RATE_RULES.data;
   if (under(path, "/messages")) return method === "POST" ? RATE_RULES.send : RATE_RULES.data;
   if (method === "POST" && path === "/data/join") return RATE_RULES.send;
   if (under(path, "/data")) return RATE_RULES.data;
