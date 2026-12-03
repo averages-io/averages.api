@@ -1994,7 +1994,8 @@ app.get("/data/submission-file", async (c) => {
 app.get("/config/schools", (c) => {
   const schools = schoolsFor(c.req.query("lms"));
   if (!schools) return c.json({ error: "bad_request" }, 400);
-  c.header("Cache-Control", "public, max-age=3600");
+  // Short, so a newly added school shows up within minutes.
+  c.header("Cache-Control", "public, max-age=300");
   return c.json({ schools });
 });
 

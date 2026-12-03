@@ -22,7 +22,7 @@ check("anything else: null", [schoolsFor("google"), schoolsFor(undefined), schoo
 for (const lms of ["schoology"]) {
   const r = await call(`/config/schools?lms=${lms}`);
   check(`${lms}: 200 with a list`, [r.status, Array.isArray(((await r.json()) as any).schools)], [200, true]);
-  check(`${lms}: cached an hour, public`, r.headers.get("Cache-Control"), "public, max-age=3600");
+  check(`${lms}: cached 5 minutes, public`, r.headers.get("Cache-Control"), "public, max-age=300");
   check(`${lms}: CORS for the app`, r.headers.get("Access-Control-Allow-Origin"), "https://app.averages.io");
 }
 const bad = await call("/config/schools?lms=blackboard");
