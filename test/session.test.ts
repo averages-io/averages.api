@@ -155,7 +155,7 @@ checkTrue("__Host- cookie (2026-11-23): this host only, no Domain, Path=/", cook
 checkTrue("clearing sets Max-Age=0, also without a Domain", clearSessionCookie(".averages.io").includes("Max-Age=0") && !clearSessionCookie(".averages.io").includes("Domain="));
 const all = sessionCookies("abc.def", ".averages.io");
 checkTrue("a new session also sets the front door's hint (no token in it) and clears the old names", all[1].startsWith("averages_signed_in=1;") && all[1].includes("Domain=.averages.io") && all.slice(2).every((c) => /^(averages|schoolagy)_session=;.*Domain=\.averages\.io.*Max-Age=0/.test(c)));
-checkTrue("ending one clears all five (the home hint too)", clearSessionCookies(".averages.io").length === 5 && clearSessionCookies(".averages.io").every((c) => c.includes("Max-Age=0")));
+checkTrue("ending one clears all four", clearSessionCookies(".averages.io").length === 4 && clearSessionCookies(".averages.io").every((c) => c.includes("Max-Age=0")));
 
 console.log("\ncookie parsing");
 check(
