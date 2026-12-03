@@ -26,7 +26,7 @@ import {
 import type { AdminStoreApi, DistrictState } from "./adminStore.ts";
 import { OAuthError, OAUTH_TTL_SECONDS, accessToken, authorizeUrl, consumerFrom, requestToken, sameToken, schoolDomain, type Consumer } from "./schoologySignin.ts";
 import { getMe, schoologyGet, SchoologyError, type SchoologyUser } from "./schoology.ts";
-import { openValue, readCookie, sealValue, type SessionData } from "./session.ts";
+import { homeCookie, openValue, readCookie, sealValue, type SessionData } from "./session.ts";
 import { featureOn } from "./flags.ts";
 
 export const ADMIN_ORIGIN = "https://admin.averages.io";
@@ -38,6 +38,8 @@ export interface AdminDeps {
   store(env: any, url: string): AdminStoreApi | null;
   /** The student's session (for /branding/mine), or null. */
   studentSession(c: any): Promise<SessionData | null>;
+  /** Where the home hint cookie is set (".averages.io"); none under wrangler dev. */
+  cookieDomain?: string;
   /** Tests: the clock (ms). */
   now?: () => number;
   /** Tests: stand-ins for Schoology. */
@@ -148,6 +150,21 @@ async function readLimited(req: Request, max: number): Promise<string | null> {
   let o = 0;
   for (const p of parts) { all.set(p, o); o += p.byteLength; }
   return new TextDecoder().decode(all);
+}
+
+/** The district's sub-domain for a Schoology school id, or null. Never throws. */
+export async function homeOf(deps: AdminDeps, env: any, url: string, school: unknown): Promise<string | null> {
+  const id = String(school ?? "");
+  if (!/^\d{1,20}$/.test(id)) return null;
+  const store = deps.store(env, url);
+  if (!store) return null;
+  try { return (await store.state(id)).domain || null; } catch { return null; }
+}
+
+/** Sets (or clears) the student's home hint: their district's sub-domain. Not under wrangler dev (no averages.io there). */
+export function setHome(c: any, deps: AdminDeps, name: string | null): void {
+  if (!deps.cookieDomain || deps.isLocal(c.req.url)) return;
+  c.header("Set-Cookie", homeCookie(deps.cookieDomain, name), { append: true });
 }
 
 const nowOf = (deps: AdminDeps) => (deps.now ? deps.now() : Date.now());
@@ -279,7 +296,7 @@ export function adminRoutes(deps: AdminDeps) {
     if (!store) return c.json({ error: "not_configured" }, 503);
     const session = await deps.studentSession(c);
     if (!session) return c.json({ error: "not_authenticated" }, 401);
-    if (!session.key || !session.secret) return c.json({ look: null }); // demo / Google sessions: no Schoology school
+    if (!session.key || !session.secret) { setHome(c, deps, null); return c.json({ look: null }); } // demo / Google sessions: no Schoology school
     let school = "";
     try {
       const me = (await (deps.schoology?.get ? deps.schoology.get<SchoologyUser>("/users/me", session) : getMe(session))) as SchoologyUser & { school_id?: unknown };
@@ -287,8 +304,9 @@ export function adminRoutes(deps: AdminDeps) {
     } catch {
       return c.json({ look: null });
     }
-    if (!/^\d{1,20}$/.test(school)) return c.json({ look: null });
+    if (!/^\d{1,20}$/.test(school)) { setHome(c, deps, null); return c.json({ look: null }); }
     const st = await store.state(school);
+    setHome(c, deps, st.domain || null);
     return c.json({ look: st.domain ? publicLook(origin(c), school, st) : null });
   });
 

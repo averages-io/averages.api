@@ -252,5 +252,30 @@ console.log("\nadmin origin");
   check("but not students' data", await acao("/data/grades"), "https://app.averages.io");
 }
 
+/* ── Students: sent to their district's own address ── */
+console.log("\nstudent home");
+{
+  role = { id: 900, title: "Student", faculty: 0, role_type: 1 };
+  token++;
+  const start = await call(`/auth/schoology/start?domain=lincolnusd.schoology.com`);
+  const pending = cookieValue(start, "averages_sgy_oauth");
+  const back = await call(`/auth/schoology/callback?oauth_token=REQ${token}`, { cookie: `averages_sgy_oauth=${pending}` });
+  const home = setCookies(back).find((c) => c.startsWith("averages_home="));
+  check("student sign-in lands on the app", (back.headers.get("Location") ?? "").startsWith("https://app.averages.io/"), true);
+  check("and gets their district's address as the home hint", home?.split(";")[0], "averages_home=lincolnusd");
+  check("home hint is for all of averages.io", !!home?.includes("Domain=.averages.io"), true);
+  const student = `__Host-averages_session=${cookieValue(back, "__Host-averages_session")}`;
+  let r = await call("/branding/mine", { cookie: student });
+  check("/branding/mine renews the hint", [r.status, setCookies(r).find((c) => c.startsWith("averages_home="))?.split(";")[0]], [200, "averages_home=lincolnusd"]);
+  const acao = async (origin: string) => (await call("/branding/mine", { cookie: student, origin })).headers.get("Access-Control-Allow-Origin");
+  check("the district's claimed address is let in", await acao("https://lincolnusd.averages.io"), "https://lincolnusd.averages.io");
+  check("an unclaimed one isn't", await acao("https://nobody.averages.io"), "https://app.averages.io");
+  role = { id: 900, title: "System Admin", faculty: 1, role_type: 1 };
+  r = await call("/admin/subdomain", { cookie: (await signIn()).cookie, method: "DELETE", origin: PANEL });
+  r = await call("/branding/mine", { cookie: student });
+  check("district reverts: the hint is cleared", setCookies(r).some((c) => c.startsWith("averages_home=;") && c.includes("Max-Age=0")), true);
+  role = { id: 900, title: "System Admin", faculty: 1, role_type: 1 };
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

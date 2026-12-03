@@ -10,7 +10,7 @@
 <style>
 /* VOICE work: a calm admin settings window
    IDEA one settings window over the page: a nav on the left, rows of settings, popups for each change
-   PICTURE the In-app customization panel and its popups (logo, display name, accent color, sub-domain)
+   PICTURE the district look panel and its popups (logo, display name, accent color, sub-domain)
    COLOUR light grey ground, white window and panels, grey edges, blue Save, red Delete
    TYPE Inter, as in the design
    LAYOUT laptop: window inset from the edges with a 268px nav; phone: full screen, nav as a dropdown */
@@ -249,32 +249,32 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 
     <div class="page" id="p-branding">
       <div class="ph"><div><h1>Branding</h1>
-      <p class="lead">Manage how Averages looks for your students in Fullscreen.</p><p class="brnote" id="brNote" hidden>District-wide settings override all settings previously set at each school.</p></div>
+      <p class="lead">Choose how Averages.io looks for students in your district. They see it on your district’s own address, and each student can turn it off with “Use School Branding”.</p><p class="brnote" id="brNote" hidden>District-wide settings override all settings previously set at each school.</p></div>
       <a class="btn pv" id="bPrev" href="preview.html" target="_blank" rel="noopener">Preview<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a></div>
       <section class="sec" aria-labelledby="hC">
-        <h2 id="hC">In-app customization</h2>
-        <div class="lockn" id="custLock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Create a sub-domain to customize the app.</span><button type="button" class="btn" id="bLockDom">Create sub-domain</button></div>
+        <h2 id="hC">Your district’s look</h2>
+        <div class="lockn" id="custLock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Students see your look only on your district’s own address. Create one first.</span><button type="button" class="btn" id="bLockDom">Create address</button></div>
         <div class="box" id="custBox">
           <div class="r">
-            <div class="t"><b>Logo</b><p>Replaces the Averages logo in the top-left corner.</p></div>
+            <div class="t"><b>Logo</b><p>Shown instead of the Averages.io logo in the top-left corner of Fullscreen.</p></div>
             <div class="ctl"><span class="val" id="lgInh" hidden></span><a class="file" id="lgRow" target="_blank" rel="noopener" hidden></a><button class="btn" id="bLogo">Upload</button><button class="btn del" id="bLogoDel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button></div>
           </div>
           <div class="r">
-            <div class="t"><b>Display name</b><p>Replaces “Averages.io” in the top-left corner.</p></div>
+            <div class="t"><b>Display name</b><p>Shown instead of “Averages.io” next to the logo in Fullscreen.</p></div>
             <div class="ctl"><span class="val" id="nmVal"></span><button class="btn" id="bName">Edit</button><button class="btn del" id="bNameDel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Reset</button></div>
           </div>
           <div class="r">
-            <div class="t"><b>Accent color</b><p>Replaces the accent color students pick in Settings.</p></div>
+            <div class="t"><b>Accent color</b><p>Colors buttons, links and highlights, in place of the color each student picked.</p></div>
             <div class="ctl"><span class="val" id="acVal"></span><button class="btn" id="bColor">Edit</button><button class="btn del" id="bDel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button></div>
           </div>
         </div>
       </section>
       <section class="sec" aria-labelledby="hD">
-        <h2 id="hD">Domain</h2>
+        <h2 id="hD">Your district’s address</h2>
         <div class="box">
           <div class="r">
-            <div class="t"><b>Sub-domain</b><p id="domDesc">Create your district’s own address for Averages.</p></div>
-            <div class="ctl"><span class="val dom" id="domVal" hidden></span><button class="btn" id="bDom">Create</button><button class="btn del" id="bDomDel" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>Revert</button></div>
+            <div class="t"><b>Address</b><p id="domDesc">Students in your district are sent here automatically when they open Averages.io.</p></div>
+            <div class="ctl"><span class="val dom" id="domVal" hidden></span><button class="btn" id="bDom">Create</button><button class="btn del" id="bDomDel" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>Remove</button></div>
           </div>
         </div>
       </section>
@@ -286,7 +286,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <dialog id="dLogo" aria-labelledby="tLogo">
   <div class="dl">
     <h2 id="tLogo">Upload a logo</h2>
-    <label class="drop" id="drop" for="file"><span><b>Choose a file or drop it here</b><small>PNG, JPEG or WebP, up to 1 MB.</small></span></label>
+    <label class="drop" id="drop" for="file"><span><b>Choose a file or drop it here</b><small>PNG, JPEG or WebP, up to 1 MB and 4096 pixels wide.</small></span></label>
     <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
     <p class="msg" id="lgMsg"></p>
   </div>
@@ -336,7 +336,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <dialog id="dLogoDel" aria-labelledby="tLogoDel">
   <div class="dl">
     <h2 id="tLogoDel">Delete logo?</h2>
-    <p class="hint">Students using your look see the Averages logo again.</p>
+    <p class="hint">Students see the Averages.io logo instead.</p>
   </div>
   <div class="df"><button class="lnk" data-close>Cancel</button><button class="save danger" id="sLogoDel">Delete</button></div>
 </dialog>
@@ -344,7 +344,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <dialog id="dNameDel" aria-labelledby="tNameDel">
   <div class="dl">
     <h2 id="tNameDel">Reset display name?</h2>
-    <p class="hint">Students using your look see Averages.io again.</p>
+    <p class="hint">Students see “Averages.io” instead.</p>
   </div>
   <div class="df"><button class="lnk" data-close>Cancel</button><button class="save danger" id="sNameDel">Reset</button></div>
 </dialog>
@@ -352,15 +352,15 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <dialog id="dDel" aria-labelledby="tDel">
   <div class="dl">
     <h2 id="tDel">Delete accent color?</h2>
-    <p class="hint">Students using your look go back to the color they picked themselves.</p>
+    <p class="hint">Students see the color they picked themselves.</p>
   </div>
   <div class="df"><button class="lnk" data-close>Cancel</button><button class="save danger" id="sDel">Delete</button></div>
 </dialog>
 
 <dialog id="dDom" aria-labelledby="tDom">
   <div class="dl">
-    <h2 id="tDom">Create a sub-domain</h2>
-    <div class="f"><label for="sd">Sub-domain</label><div class="sdr"><input class="in" id="sd" placeholder="yourdistrict" maxlength="30" autocomplete="off" spellcheck="false" aria-describedby="sdMsg"><span>.averages.io</span></div></div>
+    <h2 id="tDom">Create your district’s address</h2>
+    <div class="f"><label for="sd">Address</label><div class="sdr"><input class="in" id="sd" placeholder="yourdistrict" maxlength="30" autocomplete="off" spellcheck="false" aria-describedby="sdMsg"><span>.averages.io</span></div></div>
     <p class="msg" id="sdMsg"></p>
   </div>
   <div class="df"><button class="lnk" data-close>Cancel</button><button class="save" id="sDom" disabled>Save</button></div>
@@ -376,10 +376,10 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 
 <dialog id="dDomDel" aria-labelledby="tDomDel">
   <div class="dl">
-    <h2 id="tDomDel">Revert sub-domain?</h2>
+    <h2 id="tDomDel">Remove your district’s address?</h2>
     <p class="hint" id="delTx"></p>
   </div>
-  <div class="df"><button class="lnk" data-close>Cancel</button><button class="save danger" id="sDomDel">Revert</button></div>
+  <div class="df"><button class="lnk" data-close>Cancel</button><button class="save danger" id="sDomDel">Remove</button></div>
 </dialog>
 
 <script>
@@ -476,12 +476,12 @@ function paint() {
   $('bColor').textContent = st.color ? 'Edit' : 'Set color';
   $('bDel').hidden = !st.color;
   $('domVal').hidden = !district.domain; $('domVal').textContent = district.domain ? district.domain + '.averages.io' : '';
-  $('domDesc').textContent = district.domain ? 'Your students\u2019 address for Averages. You can change it any time.' : 'Create your district\u2019s own address for Averages.';
+  $('domDesc').textContent = district.domain ? 'Students in your district are sent here automatically when they open Averages.io. You can change it any time.' : 'Students in your district are sent here automatically when they open Averages.io.';
   $('bDom').textContent = district.domain ? 'Change' : 'Create'; $('bDomDel').hidden = !district.domain;
   // Preview only works once there's a sub-domain to show the look on
   const pv = $('bPrev'), pvOn = !!district.domain;
   pv.setAttribute('aria-disabled', !pvOn); pv.tabIndex = pvOn ? 0 : -1; if (pvOn) pv.setAttribute('href', 'preview.html'); else pv.removeAttribute('href');
-  pv.title = pvOn ? '' : 'Create a sub-domain to preview your look.';
+  pv.title = pvOn ? '' : 'Create your district’s address to preview your look.';
 }
 const open = id => $(id).showModal();
 
@@ -594,7 +594,7 @@ function checkSd() {
   else if (v.length > 30) err = 'Use 30 characters or fewer.';
   else if (v.startsWith('-') || v.endsWith('-')) err = "It can't start or end with a hyphen.";
   else if (v.includes('--')) err = "Don't use two hyphens in a row.";
-  else if (RESERVED.includes(v) || LOOKALIKE.some(w => v.includes(w)) || TAKEN.includes(v)) err = 'Unavailable';
+  else if (RESERVED.includes(v) || LOOKALIKE.some(w => v.includes(w)) || TAKEN.includes(v)) err = 'Not available. Try another name.';
   // the current name: nothing to save, and no error either
   if (!err && v === district.domain) { m.className = 'msg'; m.textContent = ''; $('sDom').disabled = true; return null; }
   m.className = 'msg ' + (err ? 'no' : 'ok');
@@ -611,27 +611,27 @@ function askSd(v) {
     try {
       const r = await api('GET', '/admin/subdomain/check?name=' + encodeURIComponent(v));
       if ($('sd').value.trim().toLowerCase() !== v || r.ok) return;
-      $('sdMsg').className = 'msg no'; $('sdMsg').textContent = 'Unavailable'; $('sDom').disabled = true;
+      $('sdMsg').className = 'msg no'; $('sdMsg').textContent = 'Not available. Try another name.'; $('sDom').disabled = true;
     } catch (e) { /* the save says so if it fails */ }
   }, 300);
 }
-$('bDom').addEventListener('click', () => { $('tDom').textContent = district.domain ? 'Change sub-domain' : 'Create a sub-domain'; $('sd').value = district.domain || ''; checkSd(); open('dDom'); $('sd').focus(); $('sd').select(); });
+$('bDom').addEventListener('click', () => { $('tDom').textContent = district.domain ? 'Change your district\u2019s address' : 'Create your district\u2019s address'; $('sd').value = district.domain || ''; checkSd(); open('dDom'); $('sd').focus(); $('sd').select(); });
 $('sd').addEventListener('input', checkSd);
 $('sd').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!$('sDom').disabled) $('sDom').click(); } });
 $('sDom').addEventListener('click', () => { const v = checkSd(); if (!v) return;
   const nb = '<b>' + esc(v) + '.averages.io</b>';
-  $('okTx').innerHTML = district.domain ? '<b>' + esc(district.domain) + '.averages.io</b> stops working right away. Students will need ' + nb + '.' : nb + ' becomes your district\u2019s address for Averages.';
+  $('okTx').innerHTML = district.domain ? '<b>' + esc(district.domain) + '.averages.io</b> stops working right away, and students are sent to ' + nb + ' instead. You can switch back within 15 minutes.' : nb + ' becomes your district\u2019s address. Students in your district are sent there automatically and see your look.';
   $('sDomOk').textContent = district.domain ? 'Change' : 'Create'; open('dDomOk'); });
 $('bLockDom').addEventListener('click', () => $('bDom').click());
 $('bDomDel').addEventListener('click', () => {
-  $('delTx').innerHTML = '<b>' + esc(district.domain) + '.averages.io</b> stops working right away and students go back to app.averages.io. Your logo, display name and accent color stay saved, but students won’t see them until you create a sub-domain again.';
+  $('delTx').innerHTML = '<b>' + esc(district.domain) + '.averages.io</b> stops working right away and students go back to app.averages.io, with the normal Averages.io look. Your logo, display name and accent color stay saved for when you create an address again. You can take this address back within 15 minutes.';
   open('dDomDel'); });
 $('sDomDel').addEventListener('click', async () => {
   if (live) {
     $('sDomDel').disabled = true;
     try { applyState(await api('DELETE', '/admin/subdomain')); } catch (e) { fail(e); return; } finally { $('sDomDel').disabled = false; }
   } else { district.domain = null; paint(); }
-  $('dDomDel').close(); toast('Sub-domain reverted.');
+  $('dDomDel').close(); toast('Address removed. Students are back on app.averages.io.');
 });
 $('sDomOk').addEventListener('click', async () => {
   const v = checkSd(); if (!v) return;
@@ -641,11 +641,11 @@ $('sDomOk').addEventListener('click', async () => {
     try { applyState(await api('PUT', '/admin/subdomain', { name: v })); }
     catch (e) {
       $('dDomOk').close();
-      if (e.status === 409 || e.status === 400) { $('sdMsg').className = 'msg no'; $('sdMsg').textContent = 'Unavailable'; $('sDom').disabled = true; } else fail(e);
+      if (e.status === 409 || e.status === 400) { $('sdMsg').className = 'msg no'; $('sdMsg').textContent = 'Not available. Try another name.'; $('sDom').disabled = true; } else fail(e);
       return;
     } finally { $('sDomOk').disabled = false; }
   } else { district.domain = v; paint(); }
-  $('dDomOk').close(); $('dDom').close(); toast(had ? 'Sub-domain changed.' : 'Sub-domain created.');
+  $('dDomOk').close(); $('dDom').close(); toast(had ? 'Address changed. Students are sent to the new one.' : 'Address created. Students in your district are sent there now.');
 });
 
 // toasts
