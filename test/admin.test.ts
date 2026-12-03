@@ -95,17 +95,17 @@ console.log("\nsign-in");
   const s = await signIn();
   check("start goes to the district's own Schoology", (s.start.headers.get("Location") ?? "").startsWith("https://lincolnusd.schoology.com/oauth/authorize?oauth_token=REQ"), true);
   check("callback is the app's page, same as students", decodeURIComponent(s.start.headers.get("Location") ?? "").includes("oauth_callback=https://app.averages.io/auth/schoology/callback"), true);
-  check("a System Admin lands on the panel", s.to, `${PANEL}/#branding`);
+  check("a System Admin lands on the panel", s.to, `${PANEL}/app`);
   check("admin cookie is __Host-, HttpOnly", setCookies(s.back).some((c) => c.startsWith(`${ADMIN_COOKIE}=`) && c.includes("HttpOnly") && c.includes("Secure")), true);
   check("no student session is made", setCookies(s.back).some((c) => c.startsWith("__Host-averages_session=") && !c.startsWith("__Host-averages_session=;")), false);
 
   role = { id: 900, title: "Teacher", faculty: 1, role_type: 1 };
   const t = await signIn();
-  check("a teacher is turned away", [t.to, t.cookie], [`${PANEL}/?signin_error=not_admin#sign-in`, ""]);
+  check("a teacher is turned away", [t.to, t.cookie], [`${PANEL}/?signin_error=not_admin`, ""]);
   role = { id: 900, title: "System Admin", faculty: 1, role_type: 1 };
 
   const bad = await call("/auth/schoology/admin-start?domain=evil.example");
-  check("unknown school refused", bad.headers.get("Location"), `${PANEL}/?signin_error=unknown_school#sign-in`);
+  check("unknown school refused", bad.headers.get("Location"), `${PANEL}/?signin_error=unknown_school`);
 
   // the student sign-in is untouched: no admin cookie, so the callback goes on to the student flow
   const student = await call("/auth/schoology/callback?oauth_token=REQX");

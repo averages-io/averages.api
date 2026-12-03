@@ -233,7 +233,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
       </div>
     </div>
     <div class="nav">
-      <a href="#branding" data-p="branding"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg>Branding</a>
+      <a href="/app" data-p="branding"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg>Branding</a>
     </div>
     <div class="dd">
       <button type="button" id="ddBtn" aria-haspopup="true" aria-expanded="false" aria-controls="ddMenu"><span id="ddIc"></span><span id="ddTx">Branding</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg></button>
@@ -395,7 +395,7 @@ async function api(method, path, body) {
   const r = await fetch(API + path, { method, credentials: 'include', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && live) { live = false; document.querySelectorAll('dialog[open]').forEach(x => x.close()); location.hash = 'sign-in'; }
+    if (r.status === 401 && live) { live = false; document.querySelectorAll('dialog[open]').forEach(x => x.close()); go('/'); }
     throw Object.assign(new Error(d.error || 'failed'), { code: d.error || '', status: r.status });
   }
   return d;
@@ -738,14 +738,26 @@ $('ddLinks').innerHTML = [...document.querySelectorAll('.nav a')].map(a => a.out
 const ddOpen = on => { $('ddMenu').hidden = !on; $('ddBtn').setAttribute('aria-expanded', on); };
 $('ddBtn').addEventListener('click', e => { e.stopPropagation(); ddOpen($('ddMenu').hidden); if (!$('ddMenu').hidden) $('ddMenu').querySelector('a[aria-current]')?.focus(); });
 $('ddMenu').addEventListener('click', e => { if (e.target.closest('a')) ddOpen(false); });
+// the nav's links stay on this page (no reload); a new tab still opens /app
+document.addEventListener('click', e => { const a = e.target.closest('a[data-p]'); if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go('/app'); } });
 document.addEventListener('click', e => { if (!e.target.closest('.dd')) ddOpen(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('ddMenu').hidden) { ddOpen(false); $('ddBtn').focus(); } });
+// addresses: / is sign-in, /app is the panel (Branding). One page serves both: the host sends index.html for /app.
+// Opened from a file (a demo), the address can't change, so #app stands in for /app.
 const PAGES = ['branding'];
+const inApp = () => /^\/app(\/|$)/.test(location.pathname) || location.hash === '#app';
+function go(path) {
+  const want = path === '/app';
+  if (want !== inApp()) {
+    try { history.pushState(null, '', path + location.search); } catch (e) { location.hash = want ? 'app' : ''; return; }
+  }
+  route();
+}
 function route() {
-  const h = location.hash.slice(1), signIn = h === 'sign-in';
+  const signIn = !inApp();
   $('vSign').hidden = !signIn; $('vMain').hidden = signIn; $('deny').hidden = true; $('sMain').hidden = false; $('sFind').hidden = true; $('fBusy').hidden = true;
   if (signIn) return;
-  const pg = PAGES.includes(h) ? h : 'branding';
+  const pg = 'branding';
   PAGES.forEach(p => { $('p-' + p).hidden = p !== pg; });
   document.querySelectorAll('.nav a, #ddLinks a').forEach(a => { if (a.dataset.p === pg) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const cur = document.querySelector('.nav a[data-p="' + pg + '"]');
@@ -758,14 +770,14 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-clos
 $('sOut').addEventListener('click', async () => {
   $('dOut').close();
   if (live) { live = false; try { await api('DELETE', '/admin/session'); } catch (e) { /* the cookie runs out on its own */ } }
-  location.hash = 'sign-in';
+  go('/');
 });
-// signed in through the API: off to that district's Schoology (back at #branding once it says yes)
+// signed in through the API: off to that district's Schoology (back at /app once it says yes)
 const toSchoology = host => { location.href = API + '/auth/schoology/admin-start?domain=' + encodeURIComponent(host); };
 const signIn = () => {
   $('verify').disabled = $('verify2').disabled = true; $('vBusy').hidden = false; $('deny').hidden = true;
   if (API) { let last = null; try { last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch (e) {} if (last && last.host) { toSchoology(last.host); return; } }
-  setTimeout(() => { $('verify').disabled = $('verify2').disabled = false; $('vBusy').hidden = true; location.hash = 'branding'; }, 900);
+  setTimeout(() => { $('verify').disabled = $('verify2').disabled = false; $('vBusy').hidden = true; go('/app'); }, 900);
 };
 $('verify').addEventListener('click', signIn);
 // another account: pick the district first, then go to that district's Schoology sign-in
@@ -800,7 +812,7 @@ function pickDistrict(n, host) {
   $('fBusy').hidden = false; $('fBusy').textContent = host ? 'Opening Schoology at ' + host + '...' : 'Opening Schoology for ' + n + '...';
   $('fList').querySelectorAll('button').forEach(b => { b.disabled = true; });
   if (API && host) { toSchoology(host); return; }
-  setTimeout(() => { $('fBusy').hidden = true; location.hash = 'branding'; }, 900);
+  setTimeout(() => { $('fBusy').hidden = true; go('/app'); }, 900);
 }
 $('verify2').addEventListener('click', () => { $('sMain').hidden = true; $('sFind').hidden = false; $('fQ').value = ''; fHi = 0; paintFind(); $('fQ').focus(); });
 $('fBack').addEventListener('click', () => { $('sFind').hidden = true; $('sMain').hidden = false; $('verify2').focus(); });
@@ -841,7 +853,7 @@ function applyState(d) {
   paint();
 }
 window.averagesAdmin = { load };
-window.addEventListener('hashchange', route);
+window.addEventListener('popstate', route); window.addEventListener('hashchange', route);
 load(window.AVERAGES_ADMIN_DATA);
 route();
 
@@ -859,7 +871,7 @@ const SIGNIN_ERRORS = {
 async function start() {
   if (!API || window.AVERAGES_ADMIN_DATA) return;
   const q = new URLSearchParams(location.search), err = q.get('signin_error');
-  if (err) history.replaceState(null, '', location.pathname + location.hash);
+  if (err) history.replaceState(null, '', location.pathname);
   let last = null; try { last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch (e) {}
   const districts = await fetch(API + '/config/schools?lms=schoology').then(r => r.json()).then(j => (j.schools || []).filter(s => s.domain !== 'app.schoology.com').map(s => [s.name, s.domain])).catch(() => []);
   try {
@@ -867,10 +879,10 @@ async function start() {
     live = true;
     try { localStorage.setItem(LAST_KEY, JSON.stringify(d.lastDistrict)); } catch (e) {}
     load({ ...d, districts });
-    if (location.hash === '#sign-in' || !location.hash) location.hash = 'branding'; else route();
+    go('/app');
   } catch (e) {
     load({ districts, lastDistrict: last && last.name && last.host ? last : null });
-    if (location.hash !== '#sign-in') location.hash = 'sign-in'; else route();
+    go('/');
     if (err) { const box = $('deny'); if (SIGNIN_ERRORS[err]) box.textContent = SIGNIN_ERRORS[err]; else if (err !== 'not_admin') box.textContent = "Something went wrong signing in. Try again. (" + err + ")"; box.hidden = false; }
   }
 }

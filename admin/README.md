@@ -2,7 +2,7 @@
 
 Static pages for the Admin Panel. The API they talk to is in `src/adminRoutes.ts`.
 
-- `public/index.html`: sign-in and Branding (logo, display name, accent color, sub-domain).
+- `public/index.html`: sign-in at `/` and the panel (Branding: logo, display name, accent color, sub-domain) at `/app`. The Worker serves the same page for both (`not_found_handling: single-page-application`).
 - `public/preview.html`: a snapshot of Fullscreen Home with the district's look. It opens from the panel's Preview button.
 
 The pages ship with no data. Served from `admin.averages.io`, `index.html` signs in through
