@@ -30,6 +30,9 @@ export const DEFAULTS = {
   // Off = only the Averages.io school sees them (same list as server-translate); on = every student.
   // Turn on in Flagship, or with FEATURES_ON="windowed-themes".
   "windowed-themes": false,
+  // The Admin Panel (admin.averages.io, src/adminRoutes.ts): admin sign-in, branding, sub-domains, and the
+  // /branding/* answers students' app reads. Off = all of it answers feature_off.
+  "admin-panel": true,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
@@ -176,5 +179,7 @@ export function featureForRoute(method: string, path: string): FeatureKey[] {
   // Turning the calendar link off stays open, like notifications.
   if ((path === "/calendar" || path.startsWith("/calendar/")) && m !== "DELETE") need.push("calendar-sync");
   if (path === "/data/grades") need.push("live-grades");
+  // signing out of the panel stays open
+  if ((path.startsWith("/admin/") && !(m === "DELETE" && path === "/admin/session")) || path.startsWith("/branding/")) need.push("admin-panel");
   return need;
 }

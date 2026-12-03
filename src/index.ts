@@ -204,6 +204,8 @@ import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openD
 import { canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
 import { cleanFolderName, newJobId, parseSaveFiles, SAVE_CRED_TTL_S, SAVE_JOB_RE, SAVE_MAX_FILES, SAVE_SPACING_S, saveOneFile } from "./canvaSave.ts";
+import { ADMIN_ORIGIN, DEV_ADMIN_ORIGIN, adminCallback, adminRoutes, type AdminDeps } from "./adminRoutes.ts";
+import type { AdminStoreApi } from "./adminStore.ts";
 
 // The Durable Object classes have to be exported from the Worker's main module
 // for Cloudflare to find them (see wrangler.jsonc's durable_objects).
@@ -215,6 +217,7 @@ export { PushStore } from "./pushStore.ts";
 export { CalendarStore } from "./calendar.ts";
 export { HealthStore } from "./healthStore.ts";
 export { SessionGuard } from "./sessionGuard.ts";
+export { AdminStore } from "./adminStore.ts";
 
 type Bindings = {
   /** Random high-entropy string. Set with: npx wrangler secret put SESSION_SECRET */
@@ -228,6 +231,8 @@ type Bindings = {
   SESSION_SECRET_PREVIOUS?: string;
   /** "Sign out everywhere" (src/sessionGuard.ts): one tiny store per student. */
   SESSIONS?: DurableObjectNamespace;
+  /** The Admin Panel's records (src/adminStore.ts): one store for every district, US jurisdiction. */
+  ADMIN?: DurableObjectNamespace;
   /** The sign-in page's invisible Turnstile widget (src/turnstile.ts): public site key (a var) and its secret. Both or neither. */
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
@@ -328,6 +333,19 @@ function cloudStore(env: Bindings, uid: string, requestUrl: string) {
   return ns.get(ns.idFromName(uid));
 }
 
+/** The Admin Panel's one store for every district (src/adminStore.ts), in the US; null until ADMIN is bound. */
+function adminStore(env: Bindings, requestUrl: string): AdminStoreApi | null {
+  if (!env.ADMIN) return null;
+  const ns = isLocalRequest(requestUrl) ? env.ADMIN : env.ADMIN.jurisdiction("us" as DurableObjectJurisdiction);
+  return ns.get(ns.idFromName("directory")) as unknown as AdminStoreApi;
+}
+
+const adminDeps: AdminDeps = {
+  isLocal: isLocalRequest,
+  store: adminStore,
+  studentSession: (c) => openedSession(c),
+};
+
 type Variables = {
   session: SessionData;
 };
@@ -341,7 +359,13 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
  * existed, and rejected every one of them.
  */
 
-const ALLOWED_ORIGINS = ["https://app.averages.io", "https://averages.io"];
+const ALLOWED_ORIGINS = ["https://app.averages.io", "https://averages.io", ADMIN_ORIGIN];
+
+/**
+ * A district's own address (<name>.averages.io, src/adminRoutes.ts): allowed to read its look (GET /branding/site/...),
+ * which is public and reads no cookie. Nothing else is opened to these addresses.
+ */
+const SUBDOMAIN_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])?\.averages\.io$/;
 
 /** Only honoured when this Worker is itself being reached on localhost — see allowedOrigins(). */
 const DEV_ORIGIN = "http://localhost:3000";
@@ -368,16 +392,17 @@ const MAX_SETTINGS_BYTES = 2 * 1024 * 1024;
 function allowedOrigins(requestUrl: string): string[] {
   // An unparseable URL counts as production (see isLocalRequest), which is the
   // safe default: never widen the allow-list on an error path.
-  return isLocalRequest(requestUrl) ? [...ALLOWED_ORIGINS, DEV_ORIGIN] : ALLOWED_ORIGINS;
+  return isLocalRequest(requestUrl) ? [...ALLOWED_ORIGINS, DEV_ORIGIN, DEV_ADMIN_ORIGIN] : ALLOWED_ORIGINS;
 }
 
 app.use("*", async (c, next) => {
   const allowed = allowedOrigins(c.req.url);
+  const publicLook = c.req.method !== "PUT" && c.req.method !== "DELETE" && c.req.method !== "POST" && new URL(c.req.url).pathname.startsWith("/branding/site/");
   return cors({
     // Returning a non-matching origin for anything not on the list is the deny
     // path: the browser compares Access-Control-Allow-Origin against its own
     // origin and blocks the response when they differ.
-    origin: (origin) => (allowed.includes(origin) ? origin : allowed[0]),
+    origin: (origin) => (allowed.includes(origin) || (publicLook && SUBDOMAIN_ORIGIN.test(origin)) ? origin : allowed[0]),
     // Required for the httpOnly session cookie to travel at all.
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -899,6 +924,9 @@ app.get("/auth/schoology/sandbox-authorize", (c) => {
 });
 
 app.get("/auth/schoology/callback", async (c) => {
+  // an Admin Panel sign-in (src/adminRoutes.ts) comes back through the same page; it finishes there
+  const admin = await adminCallback(c, adminDeps);
+  if (admin) return admin;
   const secure = !isLocalRequest(c.req.url);
   c.header("Set-Cookie", clearPendingCookie(secure), { append: true });
   c.header("Cache-Control", "no-store");
@@ -2721,6 +2749,7 @@ app.route("/data", dataExtrasRoutes(extrasDeps));
 
 /** GET /messages, /messages/thread, /messages/recipients; POST /messages, /messages/reply. Schoology only. */
 app.route("/messages", messagesRoutes(extrasDeps));
+app.route("/", adminRoutes(adminDeps));
 
 app.post("/email/code", requireSession, async (c) => {
   const foreign = notFromOurApp(c);   // only the app asks (the one mutating group that lacked it)
