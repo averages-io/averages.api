@@ -992,9 +992,9 @@ const app = new Hono();
 app.route("/push", pushRoutes({ requireSession, fromOurApp, storeFor }));
 
 const cookieFor = async (data: Omit<SessionData, "exp">) => `${SESSION_COOKIE}=${await sealSession(data, SESSION_SECRET)}`;
-const live = await cookieFor({ key: "consumer-key-xyz", secret: "consumer-secret-xyz", uid: "1001" });
+const live = await cookieFor({ key: "consumer-key-xyz", secret: "consumer-secret-xyz", token: "acc-token", tokenSecret: "acc-secret", uid: "1001" });
 const demo = await cookieFor({ key: "", secret: "", uid: "__demo__" });
-const incognito = await cookieFor({ key: "k2", secret: "s2", uid: "1002", inc: true });
+const incognito = await cookieFor({ key: "k2", secret: "s2", token: "t2", tokenSecret: "ts2", uid: "1002", inc: true });
 async function call(method: string, path: string, opts: { cookie?: string; body?: unknown; env?: Record<string, unknown>; origin?: string; contentType?: string } = {}) {
   const headers = new Headers();
   if (opts.cookie) headers.set("Cookie", opts.cookie);
@@ -1062,7 +1062,7 @@ section("Routes: types, test, touch, status");
   check("PUT /push/types: only the switches sent change", (await call("PUT", "/push/types", { cookie: live, body: { types: { grades: false, junk: true } } })).data.types, { ...ALL, grades: false, messages: false });
   check("PUT /push/types: back on", (await call("PUT", "/push/types", { cookie: live, body: { types: { grades: true, messages: true } } })).data.types, ALL);
   check("PUT /push/types: not an object", (await call("PUT", "/push/types", { cookie: live, body: { types: "all" } })).data, { error: "bad_types" });
-  const other = await cookieFor({ key: "k3", secret: "s3", uid: "1003" });
+  const other = await cookieFor({ key: "k3", secret: "s3", token: "t3", tokenSecret: "ts3", uid: "1003" });
   check("PUT /push/types: nothing stored", (await call("PUT", "/push/types", { cookie: other, body: { types: {} } })).data, { error: "not_subscribed" });
   check("PUT /push/types: demo", (await call("PUT", "/push/types", { cookie: demo, body: { types: {} } })).status, 403);
 

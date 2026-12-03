@@ -144,7 +144,7 @@ const API = "https://api.averages.io";
 const APP = "https://app.averages.io";
 
 async function cookieFor(uid: string, extra: Record<string, unknown> = {}): Promise<string> {
-  const token = await sealSession({ uid, key: "k", secret: "s", ...extra } as any, SECRET);
+  const token = await sealSession({ token: "acc-token", tokenSecret: "acc-secret", uid, key: "k", secret: "s", ...extra } as any, SECRET);
   return `${SESSION_COOKIE}=${token}`;
 }
 

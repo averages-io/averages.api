@@ -122,6 +122,7 @@ import { enqueueMany, enqueueRetry, handleRetryBatch, type RetryHandlers, type R
 import { withFlags, featureOn, featureForRoute, earlyKey, FEATURE_KEYS, FLAG_WAIT_MS, SCHOOL_WHEN_OFF, type FeatureKey, type Features } from "./flags.ts";
 import { newTiming, runTimed, withServerTiming } from "./timing.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
+import { sessionAllowed, signinAllowed } from "./signinSchools.ts";
 import {
   accessCookie,
   ACCESS_COOKIE,
@@ -275,6 +276,8 @@ type Bindings = {
   FULLSCREEN_PUBLIC?: string;
   /** More school addresses (comma-separated) that see Fullscreen while FULLSCREEN_PUBLIC is "0". */
   FULLSCREEN_SCHOOLS?: string;
+  /** Schoology addresses (comma-separated) whose students may sign in, besides the sandbox (src/signinSchools.ts). */
+  SIGNIN_SCHOOLS?: string;
   REVIEW_KEY?: string;
   FLAGS?: { getBooleanValue(key: string, defaultValue: boolean, context?: Record<string, unknown>): Promise<boolean> };
   REVIEW_SECRET?: string;
@@ -414,6 +417,7 @@ async function openGuarded(c: any, token: string, raw: Request): Promise<Session
   if (session && c.env.SESSIONS && !isDemo(session) && !String(session.uid).startsWith("r:")) {
     if (await sessionEnded(session, () => guardFor(c.env, session!.uid, c.req.url))) return null;
   }
+  if (session && !sessionAllowed(session, c.env)) return null;
   return session;
 }
 
@@ -693,41 +697,9 @@ app.post("/auth/session", async (c) => {
     });
   }
 
-  try {
-    const me = await getMe({ key, secret });
-    const uid = String(me.uid ?? me.id ?? "");
-    if (!uid) {
-      return c.json({ error: "no_user_id" }, 502);
-    }
-    if (await isFacultyAccount(me, { key, secret })) return c.json({ error: "teacher_account" }, 403);
-
-    // Under 13 (the login page's 13+ box left unticked): Incognito only, sealed
-    // into the session so nothing stored on our servers can be turned on.
-    const under13 = body.under13 === true;
-    // The name rides along in the sealed cookie so /auth/me never has to ask Schoology for it.
-    const p = profileFrom(me);
-    const token = await sealSession(under13 ? { key, secret, uid, inc: true, p } : { key, secret, uid, p }, c.env.SESSION_SECRET);
-    setSession(c, token);
-
-    return c.json({
-      ok: true,
-      user: {
-        uid,
-        name: me.name_display || me.name_first || "Student",
-        firstName: me.name_first ?? "",
-        email: me.primary_email ?? "",
-        pictureUrl: me.picture_url ?? "",
-      },
-    });
-  } catch (error) {
-    if (error instanceof SchoologyError) {
-      console.error("signin_schoology_refused", error.status, String(error.body ?? "").slice(0, 300));
-      if (error.status === 401) return c.json({ error: "invalid_credentials" }, 401);
-      if (error.status === 403) return c.json({ error: "schoology_forbidden" }, 401);
-      return c.json({ error: "schoology_error", status: error.status }, 502);
-    }
-    return c.json({ error: "unexpected_error" }, 500);
-  }
+  // A student's own Schoology API key would skip their district's install of Averages.io, so it isn't
+  // accepted: students sign in with Schoology, from a school that has installed the app.
+  return c.json({ error: "key_signin_closed" }, 403);
 });
 
 /** Cloudflare's bot-check cookie (cf_clearance, Domain=averages.io, Partitioned, set by its
@@ -871,6 +843,7 @@ app.get("/auth/schoology/start", async (c) => {
   if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
   const domain = schoolDomain(c.req.query("domain"));
   if (!domain) return signinBack(c, "unknown_school");
+  if (!sandbox && !signinAllowed(domain, c.env)) return signinBack(c, "school_not_available");
   const human = await humanCheck(c, c.req.query("ts"));
   if (human) return signinBack(c, human);
   try {
@@ -910,6 +883,7 @@ app.get("/auth/schoology/callback", async (c) => {
   const sealed = readCookie(c.req.header("Cookie") ?? null, OAUTH_COOKIE);
   const pending = sealed ? await openValue(sealed, c.env.SESSION_SECRET, OAUTH_PURPOSE) : null;
   if (!validPending(pending)) return signinBack(c, "expired");
+  if (!sandbox && !signinAllowed(pending.d, c.env)) return signinBack(c, "school_not_available");
   const token = c.req.query("oauth_token") ?? "";
   // No token back means they said no (or closed it); a different one isn't this browser's sign-in.
   if (!token) return signinBack(c, "denied");
@@ -1530,7 +1504,8 @@ function appOrigin(requestUrl: string): string {
 async function sessionFrom(c: any): Promise<SessionData | null> {
   const token = sessionToken(c.req.header("Cookie") ?? null);
   if (!token || !c.env.SESSION_SECRET) return null;
-  return openSession(token, c.env.SESSION_SECRET);
+  const session = await openSession(token, c.env.SESSION_SECRET);
+  return session && sessionAllowed(session, c.env) ? session : null;
 }
 
 /** An error code safe to hand to the app; anything unexpected becomes `fallback` (and is logged). */

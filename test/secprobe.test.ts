@@ -26,10 +26,10 @@ async function fire(method: string, path: string, opts: { cookie?: string; origi
   const res = await app.fetch(new Request("https://api.averages.io" + path, { method, headers: h, body: opts.body }), { ...ENV, ...opts.env }, CTX);
   return { status: res.status, res };
 }
-const live = async (uid = "7777777") => sealSession({ key: "ck", secret: "cs", uid } as any, SECRET);
+const live = async (uid = "7777777") => sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid } as any, SECRET);
 
 console.log("session tampering");
-ok("wrong-secret token: 401", (await fire("GET", "/auth/me", { cookie: await sealSession({ key: "k", secret: "s", uid: "1" } as any, "other-secret-000000000000000000") })).status === 401);
+ok("wrong-secret token: 401", (await fire("GET", "/auth/me", { cookie: await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "k", secret: "s", uid: "1" } as any, "other-secret-000000000000000000") })).status === 401);
 { const g = await live(); ok("flipped ciphertext byte: 401 (GCM)", (await fire("GET", "/auth/me", { cookie: g.slice(0, -2) + (g.endsWith("A") ? "B" : "A") })).status === 401); }
 ok("garbage cookie: 401", (await fire("GET", "/auth/me", { cookie: "not.a.token" })).status === 401);
 ok("no cookie: 401", (await fire("GET", "/auth/me")).status === 401);

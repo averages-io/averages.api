@@ -26,7 +26,7 @@ async function call(method: string, path: string, cookie?: string) {
 
 console.log("every answer is data, never a page");
 {
-  const cookie = `${SESSION_COOKIE}=${await sealSession({ key: "ck", secret: "cs", uid: "4242" } as any, SECRET)}`;
+  const cookie = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid: "4242" } as any, SECRET)}`;
   const answers = [
     ["signed out", await call("GET", "/auth/me")],
     ["not found", await call("GET", "/no-such-page")],

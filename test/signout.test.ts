@@ -41,7 +41,7 @@ const CTX: any = { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroug
 const API = "https://api.averages.io";
 const APP = "https://app.averages.io";
 const CREDS = { key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef" };
-const student = `${SESSION_COOKIE}=${await sealSession({ ...CREDS, uid: "4242" }, SECRET)}`;
+const student = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", ...CREDS, uid: "4242" }, SECRET)}`;
 const demo = `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: DEMO_UID }, SECRET)}`;
 
 async function signOut(query: string, cookie?: string, origin = APP, env = ENV) {

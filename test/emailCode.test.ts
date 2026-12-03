@@ -30,7 +30,7 @@ async function call(path: string, json: unknown, cookie: string, env: any = ENV)
   const res = await worker.fetch(new Request(API + path, { method: "POST", headers, body: JSON.stringify(json) }), env, CTX);
   return { status: res.status, data: (await res.json().catch(() => null)) as any };
 }
-const cookieFor = async (uid: string, extra: Record<string, unknown> = {}) => `${SESSION_COOKIE}=${await sealSession({ key: "k", secret: "s", uid, ...extra } as any, SECRET)}`;
+const cookieFor = async (uid: string, extra: Record<string, unknown> = {}) => `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "k", secret: "s", uid, ...extra } as any, SECRET)}`;
 const codeIn = (m: any) => (String(m.text).match(/\b(\d{6})\b/) || [])[1];
 
 console.log("\nhelpers");

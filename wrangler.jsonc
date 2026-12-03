@@ -21,6 +21,9 @@
     "CANVA_PERMISSION_PROBE": "0",
     // 1 = Fullscreen for everyone (while the fullscreen switch is on); 0 = only app.schoology.com sign-ins and API keys.
     "FULLSCREEN_PUBLIC": "1",
+    // Schools whose students may sign in, besides the sandbox (app.schoology.com), comma-separated (src/signinSchools.ts).
+    // Until App Center approval: only the reviewers' test site. After approval: each district that installs Averages.io.
+    "SIGNIN_SCHOOLS": "powerschool.schoology.com",
     // Invisible Turnstile on the sign-in page (src/turnstile.ts). The secret is TURNSTILE_SECRET
     // (npx wrangler secret put TURNSTILE_SECRET); until it's set, the check stays off. Tokens are only taken from
     // TURNSTILE_HOSTNAMES (never localhost here; wrangler dev on this machine adds it by itself).

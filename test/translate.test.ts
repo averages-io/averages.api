@@ -18,9 +18,9 @@ globalThis.fetch = (async (input: RequestInfo | URL) => { throw new Error(`unexp
 const calls: any[] = [];
 const AI = { async run(model: string, input: any) { calls.push({ model, input }); if (input.text === "boom") throw new Error("model error"); return { translated_text: `[${input.target_lang}] ${input.text}` }; } };
 const SECRET = "translate-test-session-secret";
-const ENV: any = { SESSION_SECRET: SECRET, AI, FEATURES_ON: "server-translate" };
+const ENV: any = { SESSION_SECRET: SECRET, AI, FEATURES_ON: "server-translate", SIGNIN_SCHOOLS: "district.schoology.com" };
 const CTX: any = { waitUntil() {}, passThroughOnException() {} };
-const cookieFor = async (uid: string, sd?: string) => `${SESSION_COOKIE}=${await sealSession({ key: "k", secret: "s", uid, ...(sd ? { sd } : {}) } as any, SECRET)}`;
+const cookieFor = async (uid: string, sd?: string) => `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "k", secret: "s", uid, ...(sd ? { sd } : {}) } as any, SECRET)}`;
 async function call(json: unknown, cookie: string, env: any = ENV, origin = "https://app.averages.io") {
   resetRateLimits();
   const headers = new Headers({ "Content-Type": "application/json", Cookie: cookie, Origin: origin });
@@ -59,7 +59,7 @@ check("from another site: refused", (await call({ to: "es", texts: ["x"] }, cook
 check("bad request: 400", [(await call({ to: "xx", texts: ["x"] }, cookie)).data?.error], ["unknown_language"]);
 check("no Workers AI: 503", [(await call({ to: "es", texts: ["x"] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "server-translate" })).data?.error], ["translation_unavailable"]);
 // Switch off (the default): only the Averages.io school (app.schoology.com, FULLSCREEN_SCHOOLS, API-key sign-ins).
-const OFF = { SESSION_SECRET: SECRET, AI };
+const OFF = { SESSION_SECRET: SECRET, AI, SIGNIN_SCHOOLS: "district.schoology.com" };
 const otherSchool = await cookieFor("5002", "district.schoology.com");
 calls.length = 0;
 const off = await call({ to: "es", texts: ["x"] }, otherSchool, OFF);

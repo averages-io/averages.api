@@ -46,7 +46,7 @@ const later = async <T>(ms: number, f: () => Promise<T>): Promise<T> => {
   try { return await f(); } finally { Date.now = real; }
 };
 const APP = "https://app.averages.io";
-const live = (uid: string, secret = SECRET) => sealSession({ key: "ck", secret: "cs", uid } as any, secret);
+const live = (uid: string, secret = SECRET) => sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid } as any, secret);
 
 console.log("when a session was signed in");
 {

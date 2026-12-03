@@ -132,7 +132,7 @@ console.log("\nthe routes (review sandbox)");
   const API = "https://api.averages.io", APP = "https://app.averages.io";
   const reviewer = `${SESSION_COOKIE}=${await sealSession({ key: SANDBOX_KEY, secret: SANDBOX_SECRET, uid: REVIEW_UID }, SECRET)}`;
   const CREDS = { key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef" };
-  const kid = `${SESSION_COOKIE}=${await sealSession({ ...CREDS, uid: "1003", inc: true }, SECRET)}`;
+  const kid = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", ...CREDS, uid: "1003", inc: true }, SECRET)}`;
   async function call(path: string, init: { method?: string; json?: unknown; cookie?: string; raw?: boolean } = {}) {
     resetRateLimits();
     const headers = new Headers();

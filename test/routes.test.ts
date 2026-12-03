@@ -241,7 +241,7 @@ const schoologyCalls = () => calls.filter((x) => x.host === "api.schoology.com")
 
 /* ── Sessions ──────────────────────────────────────────────────────────── */
 
-const schoologySession = `${SESSION_COOKIE}=${await sealSession({ key: "consumer-key-xyz", secret: "consumer-secret-xyz", uid: ME }, SECRET)}`;
+const schoologySession = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "consumer-key-xyz", secret: "consumer-secret-xyz", uid: ME }, SECRET)}`;
 const demoSession = `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: DEMO_UID }, SECRET)}`;
 const googleSessionWith = async (sc: string) =>
   `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: "g:109876543210", g: { at: "ya29.test", rt: "1//r", ax: Math.floor(NOW / 1000) + 3600, sc, name: "Sam", email: "s@x.example", pic: "" } } as any, SECRET)}`;
@@ -501,8 +501,8 @@ resetRateLimits();
   // The OAuth signature covers method, URL and query only (not a JSON body); recompute it.
   const params = Object.fromEntries([...post.auth.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], decodeURIComponent(m[2])]));
   const { oauth_signature: sig, realm: _realm, ...oauth } = params;
-  const expected = await hmacSha1(`${percentEncode("consumer-secret-xyz")}&`, buildBaseString("POST", new URL(post.url), oauth));
-  check("signed as POST with the student's key", [oauth.oauth_consumer_key, sig === expected], ["consumer-key-xyz", true]);
+  const expected = await hmacSha1(`${percentEncode("consumer-secret-xyz")}&${percentEncode("acc-secret")}`, buildBaseString("POST", new URL(post.url), oauth));
+  check("signed as POST with the app's key and the student's access token", [oauth.oauth_consumer_key, oauth.oauth_token, sig === expected], ["consumer-key-xyz", "acc-token", true]);
 
   world.posted = [];
   const stranger = await call("/messages", { method: "POST", cookie: schoologySession, json: { recipientIds: ["5001", "9999"], subject: "Hi", message: "x" } });

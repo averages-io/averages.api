@@ -18,8 +18,8 @@ function check(name: string, actual: unknown, expected: unknown) {
 /* ── No network ────────────────────────────────────────────────────────── */
 
 /**
- * "refusals": the ordinary-key sign-ins below do call Schoology (that's how
- * a wrong key is found out), so a fake Schoology answers 401 to them.
+ * "refusals": ordinary API keys aren't accepted for sign-in, so the refusals
+ * below never reach Schoology; a fake Schoology answers 401 in case one did.
  * "reviewer": nothing may leave the Worker at all.
  */
 let phase: "refusals" | "reviewer" = "refusals";
@@ -112,16 +112,16 @@ let cookie = "";
 {
   phase = "refusals";
   const wrong = await call("/auth/session", { json: { key: REVIEW_KEY, secret: "review-secret-wrong-0123456789" } });
-  check("wrong secret: 401 (it's just an unknown Schoology key)", [wrong.res.status, wrong.data.error, wrong.res.headers.get("Set-Cookie")], [401, "invalid_credentials", null]);
+  check("wrong secret: refused like any other key, no cookie", [wrong.res.status, wrong.data.error, wrong.res.headers.get("Set-Cookie")], [403, "key_signin_closed", null]);
   const sandboxKey = await call("/auth/session", { json: { key: SANDBOX_KEY, secret: SANDBOX_SECRET } });
   check("the sandbox's own key typed in: 401", [sandboxKey.res.status, sandboxKey.data.error], [401, "invalid_credentials"]);
   const sandboxSecret = await call("/auth/session", { json: { key: REVIEW_KEY, secret: SANDBOX_SECRET } });
   check("the sandbox's own secret typed in: 401", [sandboxSecret.res.status, sandboxSecret.data.error], [401, "invalid_credentials"]);
   const short = await call("/auth/session", { json: { key: "short", secret: "short" }, env: { ...ENV, REVIEW_KEY: "short", REVIEW_SECRET: "short" } });
-  check("secrets under 16 characters: the reviewer account is off", [short.res.status, short.data.error], [401, "invalid_credentials"]);
+  check("secrets under 16 characters: the reviewer account is off", [short.res.status, short.data.error], [403, "key_signin_closed"]);
   const unset = await call("/auth/session", { json: { key: REVIEW_KEY, secret: REVIEW_SECRET }, env: { ...ENV, REVIEW_KEY: undefined, REVIEW_SECRET: undefined } });
-  check("secrets not set: the reviewer account is off", [unset.res.status, unset.data.error], [401, "invalid_credentials"]);
-  check("only the ordinary-key attempts reached (fake) Schoology", outgoing.map((o) => new URL(o.url).pathname), ["/v1/users/me", "/v1/users/me", "/v1/users/me"]);
+  check("secrets not set: the reviewer account is off", [unset.res.status, unset.data.error], [403, "key_signin_closed"]);
+  check("no refused attempt reached Schoology", outgoing.map((o) => new URL(o.url).pathname), []);
   outgoing.length = 0;
   phase = "reviewer";
 }

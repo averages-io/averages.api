@@ -132,9 +132,9 @@ app.route("/canva", canvaExportRoutes({ requireSession, canvaGuard, fromOurApp, 
 const UID = "4242";
 const KEY = "consumer-key";
 const KSECRET = "consumer-secret";
-const student = `${SESSION_COOKIE}=${await sealSession({ key: KEY, secret: KSECRET, uid: UID }, SECRET)}`;
-const classmate = `${SESSION_COOKIE}=${await sealSession({ key: "k2", secret: "s2", uid: "5151" }, SECRET)}`;
-const incognito = `${SESSION_COOKIE}=${await sealSession({ key: KEY, secret: KSECRET, uid: UID, inc: true }, SECRET)}`;
+const student = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: KEY, secret: KSECRET, uid: UID }, SECRET)}`;
+const classmate = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "k2", secret: "s2", uid: "5151" }, SECRET)}`;
+const incognito = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: KEY, secret: KSECRET, uid: UID, inc: true }, SECRET)}`;
 const demo = `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: DEMO_UID }, SECRET)}`;
 const google = `${SESSION_COOKIE}=${await sealSession(
   { key: "", secret: "", uid: "g:1098", g: { at: "ya29.x", rt: "1//r", ax: Math.floor(Date.now() / 1000) + 3600, sc: "cwma", name: "Sam", email: "s@x", pic: "" } } as any,
@@ -169,7 +169,8 @@ async function signatureOk(method: string, url: string, header: string, secret =
   for (const m of header.matchAll(/(\w+)="([^"]*)"/g)) params[m[1]] = decodeURIComponent(m[2]);
   const { oauth_signature, realm: _realm, ...oauth } = params;
   const base = buildBaseString(method, new URL(url), oauth);
-  return (await hmacSha1(`${percentEncode(secret)}&`, base)) === oauth_signature;
+  // Signed with the app's secret and the student's access-token secret (Sign in with Schoology).
+  return (await hmacSha1(`${percentEncode(secret)}&${oauth.oauth_token ? percentEncode("acc-secret") : ""}`, base)) === oauth_signature;
 }
 
 /* ═══ unit: checks ═══════════════════════════════════════════════════ */

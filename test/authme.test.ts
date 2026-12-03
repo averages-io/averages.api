@@ -77,18 +77,26 @@ function cookieValue(res: Response, name: string): string | null {
 const ANSWER = { uid: "4242", name: "Sam Rivera", firstName: "Sam", email: "sam@school.example", pictureUrl: ME.picture_url, studentId: "", incognito: false, provider: "schoology" };
 
 /* ── Signing in seals the name ─────────────────────────────────────────── */
-console.log("signing in with a Schoology key");
-let session = "";
+console.log("a student's own Schoology key");
 {
   calls.length = 0;
   const { res, data } = await call("/auth/session", { json: { key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", under13: false } });
-  check("sign-in: 200", [res.status, data.ok], [200, true]);
-  check("sign-in asked Schoology once (as before, for the user id)", calls, ["/v1/users/me"]);
-  session = cookieValue(res, SESSION_COOKIE) ?? "";
-  const opened = await openSession(session, SECRET);
-  check("the name is sealed into the session", opened?.p, { n: "Sam Rivera", f: "Sam", em: "sam@school.example", pic: ME.picture_url });
-  check("the session cookie stays small (browsers keep ~4096 bytes)", session.length < 1200, true);
+  check("refused: 403 key_signin_closed, no cookie, Schoology not asked", [res.status, data.error, cookieValue(res, SESSION_COOKIE), calls], [403, "key_signin_closed", null, []]);
 }
+
+// A session as Sign in with Schoology seals it (see test/schoologySignin.test.ts).
+const PROFILE = { n: "Sam Rivera", f: "Sam", em: "sam@school.example", pic: ME.picture_url };
+const signedIn = (extra: Record<string, unknown> = {}) =>
+  sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "consumer-key", secret: "consumer-secret", uid: "4242", p: PROFILE, ...extra } as any, SECRET);
+const session = await signedIn();
+{
+  // A session from the old API-key sign-in (no access token) is signed out.
+  const keyOnly = await sealSession({ key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "4242", p: PROFILE } as any, SECRET);
+  calls.length = 0;
+  const { res } = await call("/auth/me", { cookie: `${SESSION_COOKIE}=${keyOnly}`, origin: APP });
+  check("an older API-key session: 401, Schoology not asked", [res.status, calls], [401, []]);
+}
+check("the session cookie stays small (browsers keep ~4096 bytes)", session.length < 1200, true);
 
 console.log("\n/auth/me on a new session");
 {
@@ -112,15 +120,14 @@ console.log("\n/auth/me on a new session");
   check("no Timing-Allow-Origin for another site", res.headers.get("Timing-Allow-Origin"), null);
 }
 {
-  const under = await call("/auth/session", { json: { key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", under13: true } });
-  const cookie = `${SESSION_COOKIE}=${cookieValue(under.res, SESSION_COOKIE)}`;
+  const cookie = `${SESSION_COOKIE}=${await signedIn({ inc: true })}`;
   calls.length = 0;
   const { data } = await call("/auth/me", { cookie });
   check("under 13: Incognito still reported, from the cookie", [data.incognito, data.name, calls.length], [true, "Sam Rivera", 0]);
 }
 
 console.log("\nan older session (no name inside)");
-const oldToken = await sealSession({ key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "4242" }, SECRET);
+const oldToken = await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "4242" }, SECRET);
 const oldSession = (await openSession(oldToken, SECRET))!;
 let profile = "";
 {
@@ -147,7 +154,7 @@ let profile = "";
   check("the side cookie alone signs no one in", [res.status, data.error, calls], [401, "not_authenticated", []]);
 }
 {
-  const other = await sealSession({ key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "5555" }, SECRET);
+  const other = await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "5555" }, SECRET);
   calls.length = 0;
   await call("/auth/me", { cookie: `${SESSION_COOKIE}=${other}; ${PROFILE_COOKIE}=${profile}` });
   check("another student's session ignores this side cookie (asks Schoology)", calls, ["/v1/users/me"]);
@@ -181,7 +188,7 @@ console.log("\nsigning out and the edges");
   check("a bad session cookie: 401 and cleared, as before", [res.status, data.error, setCookies(res).some((c) => c.startsWith(SESSION_COOKIE + "=;"))], [401, "session_expired", true]);
 }
 {
-  const tooLong = await sealSession({ key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "4242", p: { n: "x".repeat(5000), f: "x" } as any }, SECRET);
+  const tooLong = await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef", uid: "4242", p: { n: "x".repeat(5000), f: "x" } as any }, SECRET);
   const opened = await openSession(tooLong, SECRET);
   check("a profile of the wrong shape is dropped, the session still opens", [opened?.uid, opened?.p], ["4242", undefined]);
 }

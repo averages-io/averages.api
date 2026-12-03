@@ -4,6 +4,7 @@ import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "../src/reviewSandbox.ts";
 import { openSession, readCookie, SESSION_COOKIE } from "../src/session.ts";
+import { allowedSchools, sessionAllowed, signinAllowed } from "../src/signinSchools.ts";
 import { OAUTH_COOKIE, authorizeUrl, consumerFrom, parseTokenAnswer, sameToken, schoolDomain } from "../src/schoologySignin.ts";
 
 let passed = 0;
@@ -31,8 +32,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 const SECRET = "schoology-signin-test-session-secret";
+// The made-up district has installed the app, so its students may sign in.
+const INSTALLED = "exampleusd.schoology.com";
 const CONSUMER = { SCHOOLOGY_CONSUMER_KEY: "consumer-key-abc", SCHOOLOGY_CONSUMER_SECRET: "consumer-secret-xyz" };
-let ENV: any = { SESSION_SECRET: SECRET, ...CONSUMER };
+let ENV: any = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER };
 const CTX: any = { waitUntil() {}, passThroughOnException() {} };
 const API = "https://api.averages.io";
 
@@ -62,13 +65,27 @@ check("authorize goes to the school's own Schoology", authorizeUrl("exampleusd.s
 check("sameToken", [sameToken("abc", "abc"), sameToken("abc", "abd"), sameToken("", ""), sameToken("abc", "abcd")], [true, false, false, false]);
 check("consumer needs both secrets", [consumerFrom({}), consumerFrom({ SCHOOLOGY_CONSUMER_KEY: "k" }), consumerFrom({ SCHOOLOGY_CONSUMER_KEY: " k ", SCHOOLOGY_CONSUMER_SECRET: "s" })], [null, null, { key: "k", secret: "s" }]);
 
+/* ── Which schools may sign in ─────────────────────────────────────────── */
+console.log("\nallowed schools");
+check("the sandbox is always allowed", [...allowedSchools({})], ["app.schoology.com"]);
+check("the list is cleaned: case, https://, paths, spaces, blanks", [...allowedSchools({ SIGNIN_SCHOOLS: " HTTPS://ExampleUSD.schoology.com/home , ,lms.district.org." })].sort(), ["app.schoology.com", "exampleusd.schoology.com", "lms.district.org"]);
+check("schoology.com and www.schoology.com mean the sandbox", [signinAllowed("schoology.com", {}), signinAllowed("www.schoology.com", {}), signinAllowed("https://app.schoology.com/", {})], [true, true, true]);
+check("a district not on the list is refused", [signinAllowed("other.schoology.com", { SIGNIN_SCHOOLS: INSTALLED }), signinAllowed("", {}), signinAllowed(null, {})], [false, false, false]);
+check("a district on the list is allowed", signinAllowed("ExampleUSD.schoology.com", { SIGNIN_SCHOOLS: INSTALLED }), true);
+const env1 = { SIGNIN_SCHOOLS: INSTALLED };
+check("sessions: a listed school, the sandbox, no school (sandbox era) pass",
+  [sessionAllowed({ uid: "1", token: "t", sd: INSTALLED }, env1), sessionAllowed({ uid: "1", token: "t", sd: "app.schoology.com" }, env1), sessionAllowed({ uid: "1", token: "t" }, env1)], [true, true, true]);
+check("sessions: a school taken off the list is signed out", sessionAllowed({ uid: "1", token: "t", sd: "other.schoology.com" }, env1), false);
+check("sessions: a student's own API key (no token) is signed out", sessionAllowed({ uid: "1", sd: INSTALLED } as any, env1), false);
+check("sessions: demo, the reviewer and Google sign-ins aren't Schoology sign-ins", [sessionAllowed({ uid: "__demo__" }, {}), sessionAllowed({ uid: "r:1" }, {}), sessionAllowed({ uid: "g:1", g: {} }, {})], [true, true, true]);
+
 /* ── Status ────────────────────────────────────────────────────────────── */
 console.log("\nstatus");
 {
   let r = await call("/auth/schoology/status"); check("on with both secrets", await r.json(), { on: true });
-  ENV = { SESSION_SECRET: SECRET }; r = await call("/auth/schoology/status"); check("off without them", await r.json(), { on: false });
-  ENV = { SESSION_SECRET: SECRET, ...CONSUMER, FEATURES_OFF: "schoology-oauth" }; r = await call("/auth/schoology/status"); check("off with its switch off", await r.json(), { on: false });
-  ENV = { SESSION_SECRET: SECRET, ...CONSUMER };
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED }; r = await call("/auth/schoology/status"); check("off without them", await r.json(), { on: false });
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER, FEATURES_OFF: "schoology-oauth" }; r = await call("/auth/schoology/status"); check("off with its switch off", await r.json(), { on: false });
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER };
 }
 
 /* ── Start ─────────────────────────────────────────────────────────────── */
@@ -89,14 +106,18 @@ let pending = "";
 {
   const r = await call("/auth/schoology/start?domain=evil.example");
   check("an unknown site goes back to sign-in, never there", r.headers.get("Location"), "https://app.averages.io/?signin_error=unknown_school#schoology");
-  ENV = { SESSION_SECRET: SECRET };
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED };
   const r2 = await call("/auth/schoology/start?domain=exampleusd.schoology.com");
   check("no consumer secrets: back with not_configured", r2.headers.get("Location"), "https://app.averages.io/?signin_error=not_configured#schoology");
-  ENV = { SESSION_SECRET: SECRET, ...CONSUMER };
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER };
   refuse = true; calls.length = 0;
   const r3 = await call("/auth/schoology/start?domain=exampleusd.schoology.com");
   check("Schoology refusing our key: back with schoology_refused", r3.headers.get("Location"), "https://app.averages.io/?signin_error=schoology_refused#schoology");
   refuse = false;
+  calls.length = 0;
+  const r4 = await call("/auth/schoology/start?domain=other.schoology.com");
+  check("a district that hasn't installed the app: back with school_not_available, Schoology not asked, no cookie",
+    [r4.headers.get("Location"), calls.length, cookieValue(r4, OAUTH_COOKIE)], ["https://app.averages.io/?signin_error=school_not_available#schoology", 0, null]);
 }
 
 /* ── Callback ──────────────────────────────────────────────────────────── */
@@ -128,6 +149,17 @@ console.log("\ncallback");
   const s13 = await openSession(cookieValue(r13, SESSION_COOKIE) ?? "", SECRET);
   check("under 13: the session is Incognito", s13?.inc, true);
 
+  // a school taken off the list between start and callback
+  const stOff = await call("/auth/schoology/start?domain=exampleusd.schoology.com");
+  const pOff = cookieValue(stOff, OAUTH_COOKIE) ?? "";
+  ENV = { ...ENV, SIGNIN_SCHOOLS: "" };
+  calls.length = 0;
+  const rOff = await call("/auth/schoology/callback?oauth_token=REQTOKEN1", `${OAUTH_COOKIE}=${pOff}`);
+  check("school taken off the list mid sign-in: school_not_available, no token swap", [rOff.headers.get("Location"), calls.length, cookieValue(rOff, SESSION_COOKIE)], ["https://app.averages.io/?signin_error=school_not_available#schoology", 0, null]);
+  const gone = await worker.fetch(new Request(API + "/auth/me", { headers: { Cookie: `${SESSION_COOKIE}=${cookieValue(r, SESSION_COOKIE)}`, Origin: "https://app.averages.io" } }), ENV, CTX);
+  check("and a session already signed in from it stops working", (gone as Response).status, 401);
+  ENV = { ...ENV, SIGNIN_SCHOOLS: INSTALLED };
+
   // the signed-in session works like any other
   const me = await worker.fetch(new Request(API + "/auth/me", { headers: { Cookie: `${SESSION_COOKIE}=${cookieValue(r, SESSION_COOKIE)}`, Origin: "https://app.averages.io" } }), ENV, CTX);
   check("/auth/me answers for it", [(me as Response).status, ((await (me as Response).json()) as any).uid], [200, "5150"]);
@@ -136,7 +168,7 @@ console.log("\ncallback");
 /* ── Sandbox test mode (no real keys) ──────────────────────────────────── */
 console.log("\nsandbox test mode");
 {
-  ENV = { SESSION_SECRET: SECRET, SCHOOLOGY_CONSUMER_KEY: SANDBOX_KEY, SCHOOLOGY_CONSUMER_SECRET: SANDBOX_SECRET };
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, SCHOOLOGY_CONSUMER_KEY: SANDBOX_KEY, SCHOOLOGY_CONSUMER_SECRET: SANDBOX_SECRET };
   calls.length = 0;
   const st = await call("/auth/schoology/start?domain=app.schoology.com");
   const to = new URL(st.headers.get("Location") ?? "about:blank");

@@ -81,7 +81,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 }) as typeof fetch;
 
 async function session(uid = "123") {
-  return sealSession({ uid, key: "k", secret: "s", exp: Math.floor(Date.now() / 1000) + 3600 } as any, SECRET);
+  return sealSession({ token: "acc-token", tokenSecret: "acc-secret", uid, key: "k", secret: "s", exp: Math.floor(Date.now() / 1000) + 3600 } as any, SECRET);
 }
 
 const BASE_ENV = {

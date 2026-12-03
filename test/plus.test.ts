@@ -121,7 +121,7 @@ function fromOurApp(c: any) {
 }
 const pushApp = new Hono();
 pushApp.route("/push", pushRoutes({ requireSession, fromOurApp, storeFor: pushStoreFor, plusStoreFor }));
-const cookieFor = async (uid: string, extra: Partial<SessionData> = {}) => `${SESSION_COOKIE}=${await sealSession({ key: "k", secret: "s", uid, ...extra } as any, SESSION_SECRET)}`;
+const cookieFor = async (uid: string, extra: Partial<SessionData> = {}) => `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "k", secret: "s", uid, ...extra } as any, SESSION_SECRET)}`;
 async function call(app: any, method: string, path: string, opts: { cookie?: string; body?: unknown; env?: any } = {}) {
   const headers = new Headers({ Origin: "https://app.averages.io" });
   if (opts.cookie) headers.set("Cookie", opts.cookie);

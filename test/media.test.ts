@@ -79,9 +79,9 @@ const API = "https://api.averages.io";
 const APP = "https://app.averages.io";
 
 const CREDS = { key: "abcdef0123456789abcdef0123456789", secret: "0123456789abcdef0123456789abcdef" };
-const alice = `${SESSION_COOKIE}=${await sealSession({ ...CREDS, uid: "1001", p: { n: "Alice A", f: "Alice" } }, SECRET)}`;
-const bob = `${SESSION_COOKIE}=${await sealSession({ ...CREDS, uid: "1002" }, SECRET)}`;
-const kid = `${SESSION_COOKIE}=${await sealSession({ ...CREDS, uid: "1003", inc: true }, SECRET)}`;
+const alice = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", ...CREDS, uid: "1001", p: { n: "Alice A", f: "Alice" } }, SECRET)}`;
+const bob = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", ...CREDS, uid: "1002" }, SECRET)}`;
+const kid = `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", ...CREDS, uid: "1003", inc: true }, SECRET)}`;
 const demo = `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: DEMO_UID }, SECRET)}`;
 
 async function call(method: string, path: string, init: { cookie?: string; body?: Uint8Array; type?: string; origin?: string; env?: any } = {}) {

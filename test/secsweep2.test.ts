@@ -29,7 +29,7 @@ const ENV: any = {
   FEATURES_ON: "billing,schoology-oauth,canva-export,canva-folders,canva-save",
   CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback",
 };
-const cookieFor = async (uid: string) => `${SESSION_COOKIE}=${await sealSession({ key: "ck", secret: "cs", uid } as any, SECRET)}`;
+const cookieFor = async (uid: string) => `${SESSION_COOKIE}=${await sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid } as any, SECRET)}`;
 async function call(method: string, path: string, o: { cookie?: string; origin?: string; json?: unknown; env?: any } = {}) {
   const h: Record<string, string> = {};
   if (o.cookie) h.Cookie = o.cookie;

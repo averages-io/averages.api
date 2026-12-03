@@ -177,7 +177,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 }) as typeof fetch;
 const ENV: any = { SESSION_SECRET: SECRET, CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback", CANVA: ns, CANVA_FOLDERS_ENABLED: "1", RETRY };
 async function call(path: string, opts: { method?: string; body?: unknown; env?: any; session?: any; origin?: string } = {}) {
-  const token = await sealSession(opts.session ?? ({ uid: "123", key: "k", secret: "s", exp: Math.floor(Date.now() / 1000) + 3600 } as any), SECRET);
+  const token = await sealSession(opts.session ?? ({ uid: "123", key: "k", secret: "s", token: "t", tokenSecret: "ts", exp: Math.floor(Date.now() / 1000) + 3600 } as any), SECRET);
   const headers: Record<string, string> = { Cookie: `__Host-averages_session=${token}`, Origin: opts.origin ?? "https://app.averages.io" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   const res = await app.fetch(new Request("https://api.averages.io" + path, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }), { ...ENV, ...opts.env }, { waitUntil() {}, passThroughOnException() {} } as any);
@@ -219,7 +219,7 @@ async function call(path: string, opts: { method?: string; body?: unknown; env?:
   check("Canva not connected: 409", (await quiet(() => call("/canva/save-folder", { method: "POST", body: { name: "x", files: [F("51")] } }))).status, 409);
   canvaState.connected = true;
   check("no queue bound: 503", (await call("/canva/save-folder", { method: "POST", env: { RETRY: undefined }, body: { name: "x", files: [F("1")] } })).data, { error: "save_unavailable" });
-  check("Incognito: 403", (await call("/canva/save-folder", { method: "POST", session: { uid: "123", key: "k", secret: "s", exp: Math.floor(Date.now() / 1000) + 3600, inc: true }, body: { name: "x", files: [F("1")] } })).status, 403);
+  check("Incognito: 403", (await call("/canva/save-folder", { method: "POST", session: { uid: "123", key: "k", secret: "s", token: "t", tokenSecret: "ts", exp: Math.floor(Date.now() / 1000) + 3600, inc: true }, body: { name: "x", files: [F("1")] } })).status, 403);
   check("unknown job: 404, bad id: 400", [(await call("/canva/save-folder/abcdefgh99")).status, (await call("/canva/save-folder/x")).status], [404, 400]);
   check("progress is polled under the poll rule", ruleFor("GET", "/canva/save-folder/abcdefgh12")?.name, "canvaPoll");
 }

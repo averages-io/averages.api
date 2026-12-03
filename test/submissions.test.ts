@@ -192,7 +192,7 @@ const ENV: any = { SESSION_SECRET: SECRET };
 const CTX: any = { waitUntil() {}, passThroughOnException() {} };
 const API = "https://api.averages.io";
 const cookieFor = async (data: Record<string, unknown>) => `${SESSION_COOKIE}=${await sealSession(data as any, SECRET)}`;
-const student = await cookieFor({ key: "consumer-key-xyz", secret: "consumer-secret-xyz", uid: ME });
+const student = await cookieFor({ key: "consumer-key-xyz", secret: "consumer-secret-xyz", token: "acc-token", tokenSecret: "acc-secret", uid: ME });
 const demo = await cookieFor({ key: "", secret: "", uid: DEMO_UID });
 const google = await cookieFor({ key: "", secret: "", uid: "g:109876543210", g: { at: "ya29.test", rt: "1//r", ax: Math.floor(NOW / 1000) + 3600, sc: "cwma", name: "Sam", email: "s@x.example", pic: "" } });
 

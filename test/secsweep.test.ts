@@ -53,7 +53,7 @@ async function fire(method: string, path: string, opts: { cookie?: string; origi
   const res = await app.fetch(new Request("https://api.averages.io" + path, { method, headers: h, body: opts.body as any }), { ...ENV, ...opts.env }, CTX);
   return { status: res.status, res };
 }
-const live = (uid: string, extra: any = {}) => sealSession({ key: "ck", secret: "cs", uid, ...extra } as any, SECRET);
+const live = (uid: string, extra: any = {}) => sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid, ...extra } as any, SECRET);
 const APP = "https://app.averages.io";
 
 // A real 4 x 4 PNG: photos are checked for their size in pixels too.
