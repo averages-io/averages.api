@@ -298,6 +298,20 @@ export const OLD_SESSION_COOKIES = ["averages_session", "schoolagy_session"] as 
  */
 export const SIGNED_IN_COOKIE = "averages_signed_in";
 
+/**
+ * "This student's district has its own address": the district's sub-domain (lincoln for lincoln.averages.io), set at
+ * Schoology sign-in and by GET /branding/mine (src/adminRoutes.ts). app.averages.io's front door reads it and sends
+ * the student there before anything else loads (worker/index.js in the app). Only a hint, like SIGNED_IN_COOKIE.
+ */
+export const HOME_COOKIE = "averages_home";
+
+/** The home hint for a sub-domain name, or its removal (null). */
+export function homeCookie(domain: string, name: string | null): string {
+  return name
+    ? [`${HOME_COOKIE}=${name}`, "Path=/", `Domain=${domain}`, "HttpOnly", "Secure", "SameSite=Lax", `Max-Age=${SESSION_TTL_SECONDS}`].join("; ")
+    : clearSessionCookie(domain, HOME_COOKIE);
+}
+
 /** The session token from a Cookie header (only the current name: the old ones were signed out). */
 export function sessionToken(header: string | null): string | null {
   return readCookie(header, SESSION_COOKIE);
@@ -327,7 +341,7 @@ export function sessionCookie(token: string): string {
 
 /** Every Set-Cookie header that ends a session: the token, the hint and the old names. */
 export function clearSessionCookies(domain: string): string[] {
-  return [clearSessionCookie(domain), clearSessionCookie(domain, SIGNED_IN_COOKIE), ...OLD_SESSION_COOKIES.map((name) => clearSessionCookie(domain, name))];
+  return [clearSessionCookie(domain), clearSessionCookie(domain, SIGNED_IN_COOKIE), clearSessionCookie(domain, HOME_COOKIE), ...OLD_SESSION_COOKIES.map((name) => clearSessionCookie(domain, name))];
 }
 
 /** One cookie gone. The session cookie itself has no Domain (a __Host- cookie can't); the others were set with one. */

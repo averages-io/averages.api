@@ -7,8 +7,8 @@ A district's System Admin signs in with Schoology and sets:
 
 | Setting | What it does | Required? |
 | --- | --- | --- |
-| **Logo** | Replaces the Averages.io logo in the app's top-left corner. PNG, JPEG or WebP, up to 1 MB and 4096 px a side. | No |
-| **Display name** | Replaces "Averages.io" next to the logo. Two parts with a fixed dot, like `Lincoln.hs` (up to 8 + 4 letters, digits or hyphens). | No |
+| **Logo** | Replaces the Averages.io logo in the top-left corner of Fullscreen. PNG, JPEG or WebP, up to 1 MB and 4096 px a side. | No |
+| **Display name** | Replaces "Averages.io" next to the logo in Fullscreen. Two parts with a fixed dot, like `Lincoln.hs` (up to 8 + 4 letters, digits or hyphens). | No |
 | **Accent color** | Replaces the app's accent color (buttons, links, highlights). | No |
 | **Sub-domain** | The district's own address, `<name>.averages.io`, e.g. `lincoln.averages.io`. | Needed for the rest to show |
 
@@ -43,8 +43,18 @@ users), so a district doesn't install anything extra.
 Students outside the district who open its sub-domain are sent to their own district's address, or to
 app.averages.io if their district has none.
 
-> The student-app side (steps 2–4) is in the [averages.io](https://github.com/averages-io/averages.io) repo and is
-> rolling out separately from the panel.
+The student-app side (steps 2–4) is in the [averages.io](https://github.com/averages-io/averages.io) repo:
+
+- `worker/index.js` `siteRedirect` sends students to the right address before any page loads. It uses the
+  `averages_home` cookie the API sets at Schoology sign-in and from `GET /branding/mine`, and checks
+  `GET /branding/site/<name>` that the address is still claimed.
+- `public/js/averages-brand.js` (on every page) applies the look, keeps it on the device so pages draw with it
+  straight away, and sends a student who signed in before their district had an address to it.
+- "Use School Branding" is `schoolBranding` in the student's synced settings (`averages_settings_options`), so it
+  follows them to every device.
+- Signing in and out always happens on app.averages.io; a district's address sends signed-out students there.
+- OneDrive: Microsoft only accepts sign-in return addresses registered in the Microsoft app. Add
+  `https://<name>.averages.io/auth/microsoftgraph` there for each district address, or OneDrive won't connect on it.
 
 ## Using the panel
 
@@ -144,8 +154,9 @@ Panel routes need the admin session cookie; changes (`PUT`/`DELETE`) also need `
 
 - **API:** merging to `main` deploys `averages-api` with Workers Builds (`npx wrangler deploy`).
 - **Panel pages:** `cd admin && npx wrangler deploy` (deployed by hand; not part of the API build).
-- **Sub-domains** need a proxied wildcard DNS record `*` and a `*.averages.io/*` route on the student app's Worker.
-  The specific records (`app`, `api`, `admin`, `www`) take priority over the wildcard.
+- **District addresses** need a proxied wildcard DNS record `*` and a `*.averages.io/*` route on the student app's
+  Worker (`averages-io`). Custom domains (`app`, `api`, `admin`) take priority over the route; any other proxied
+  name (for example `www`) needs its own route set to no Worker, so the wildcard doesn't catch it.
 
 ## Running it locally
 

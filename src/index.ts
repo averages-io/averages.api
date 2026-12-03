@@ -204,7 +204,7 @@ import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openD
 import { canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
 import { cleanFolderName, newJobId, parseSaveFiles, SAVE_CRED_TTL_S, SAVE_JOB_RE, SAVE_MAX_FILES, SAVE_SPACING_S, saveOneFile } from "./canvaSave.ts";
-import { ADMIN_ORIGIN, DEV_ADMIN_ORIGIN, adminCallback, adminRoutes, type AdminDeps } from "./adminRoutes.ts";
+import { ADMIN_ORIGIN, DEV_ADMIN_ORIGIN, adminCallback, adminRoutes, homeOf, setHome, type AdminDeps } from "./adminRoutes.ts";
 import type { AdminStoreApi } from "./adminStore.ts";
 
 // The Durable Object classes have to be exported from the Worker's main module
@@ -344,10 +344,13 @@ const adminDeps: AdminDeps = {
   isLocal: isLocalRequest,
   store: adminStore,
   studentSession: (c) => openedSession(c),
+  get cookieDomain() { return COOKIE_DOMAIN; },
 };
 
 type Variables = {
   session: SessionData;
+  /** This request comes from a district's own address (<name>.averages.io) that's claimed right now. */
+  districtOrigin?: string;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -372,6 +375,24 @@ const ADMIN_PATHS = /^\/(admin|branding|config)\//;
  * which is public and reads no cookie. Nothing else is opened to these addresses.
  */
 const SUBDOMAIN_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])?\.averages\.io$/;
+
+/**
+ * A district's address that's claimed right now gets the same access as app.averages.io: the student app runs there
+ * (the same pages, with the district's look). Asked of the Admin store, and remembered for a minute per Worker.
+ */
+const districtSeen = new Map<string, { ok: boolean; at: number }>();
+async function isDistrictOrigin(env: Bindings, requestUrl: string, origin: string | undefined): Promise<boolean> {
+  if (!origin || !SUBDOMAIN_ORIGIN.test(origin)) return false;
+  const name = new URL(origin).hostname.split(".")[0];
+  const hit = districtSeen.get(name), now = Date.now();
+  if (hit && now - hit.at < 60_000) return hit.ok;
+  const store = adminStore(env, requestUrl);
+  let ok = false;
+  try { ok = !!store && !!(await store.schoolOf(name)); } catch { return hit?.ok ?? false; }
+  if (districtSeen.size > 5000) districtSeen.clear();
+  districtSeen.set(name, { ok, at: now });
+  return ok;
+}
 
 /** Only honoured when this Worker is itself being reached on localhost — see allowedOrigins(). */
 const DEV_ORIGIN = "http://localhost:3000";
@@ -406,11 +427,15 @@ app.use("*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   const publicLook = c.req.method !== "PUT" && c.req.method !== "DELETE" && c.req.method !== "POST" && path.startsWith("/branding/site/");
   const admin = ADMIN_PATHS.test(path) ? (isLocalRequest(c.req.url) ? [ADMIN_ORIGIN, DEV_ADMIN_ORIGIN] : [ADMIN_ORIGIN]) : [];
+  const reqOrigin = c.req.header("Origin");
+  // never the panel's routes: a district's address is the student app, not the Admin Panel
+  const district = !publicLook && !path.startsWith("/admin/") && !allowed.includes(reqOrigin ?? "") && (await isDistrictOrigin(c.env, c.req.url, reqOrigin));
+  if (district) c.set("districtOrigin", reqOrigin);
   return cors({
     // Returning a non-matching origin for anything not on the list is the deny
     // path: the browser compares Access-Control-Allow-Origin against its own
     // origin and blocks the response when they differ.
-    origin: (origin) => (allowed.includes(origin) || admin.includes(origin) || (publicLook && SUBDOMAIN_ORIGIN.test(origin)) ? origin : allowed[0]),
+    origin: (origin) => (allowed.includes(origin) || admin.includes(origin) || (publicLook && SUBDOMAIN_ORIGIN.test(origin)) || (district && origin === reqOrigin) ? origin : allowed[0]),
     // Required for the httpOnly session cookie to travel at all.
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -963,6 +988,8 @@ app.get("/auth/schoology/callback", async (c) => {
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
     const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
     setSession(c, session);
+    // their district's own address, if it has one: app.averages.io's front door sends them straight there
+    if (!sandbox) setHome(c, adminDeps, await homeOf(adminDeps, c.env, c.req.url, (me as { school_id?: unknown }).school_id));
     console.log(JSON.stringify({ event: "schoology_signin_ok" }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);
   } catch (error) {
@@ -1607,7 +1634,7 @@ function canvaGuard(c: any) {
  */
 function notFromOurApp(c: any) {
   const origin = c.req.header("Origin");
-  if (origin && !allowedOrigins(c.req.url).includes(origin)) return c.json({ error: "forbidden_origin" }, 403);
+  if (origin && !allowedOrigins(c.req.url).includes(origin) && c.get("districtOrigin") !== origin) return c.json({ error: "forbidden_origin" }, 403);
   if (c.req.method === "POST" && !(c.req.header("Content-Type") ?? "").toLowerCase().startsWith("application/json")) {
     return c.json({ error: "json_required" }, 415);
   }
