@@ -359,7 +359,13 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
  * existed, and rejected every one of them.
  */
 
-const ALLOWED_ORIGINS = ["https://app.averages.io", "https://averages.io", ADMIN_ORIGIN];
+const ALLOWED_ORIGINS = ["https://app.averages.io", "https://averages.io"];
+
+/**
+ * The Admin Panel (admin.averages.io) may read only its own routes and the school list it signs in with: nothing a
+ * student's session opens, so a mistake in that page could never read students' data.
+ */
+const ADMIN_PATHS = /^\/(admin|branding|config)\//;
 
 /**
  * A district's own address (<name>.averages.io, src/adminRoutes.ts): allowed to read its look (GET /branding/site/...),
@@ -392,17 +398,19 @@ const MAX_SETTINGS_BYTES = 2 * 1024 * 1024;
 function allowedOrigins(requestUrl: string): string[] {
   // An unparseable URL counts as production (see isLocalRequest), which is the
   // safe default: never widen the allow-list on an error path.
-  return isLocalRequest(requestUrl) ? [...ALLOWED_ORIGINS, DEV_ORIGIN, DEV_ADMIN_ORIGIN] : ALLOWED_ORIGINS;
+  return isLocalRequest(requestUrl) ? [...ALLOWED_ORIGINS, DEV_ORIGIN] : ALLOWED_ORIGINS;
 }
 
 app.use("*", async (c, next) => {
   const allowed = allowedOrigins(c.req.url);
-  const publicLook = c.req.method !== "PUT" && c.req.method !== "DELETE" && c.req.method !== "POST" && new URL(c.req.url).pathname.startsWith("/branding/site/");
+  const path = new URL(c.req.url).pathname;
+  const publicLook = c.req.method !== "PUT" && c.req.method !== "DELETE" && c.req.method !== "POST" && path.startsWith("/branding/site/");
+  const admin = ADMIN_PATHS.test(path) ? (isLocalRequest(c.req.url) ? [ADMIN_ORIGIN, DEV_ADMIN_ORIGIN] : [ADMIN_ORIGIN]) : [];
   return cors({
     // Returning a non-matching origin for anything not on the list is the deny
     // path: the browser compares Access-Control-Allow-Origin against its own
     // origin and blocks the response when they differ.
-    origin: (origin) => (allowed.includes(origin) || (publicLook && SUBDOMAIN_ORIGIN.test(origin)) ? origin : allowed[0]),
+    origin: (origin) => (allowed.includes(origin) || admin.includes(origin) || (publicLook && SUBDOMAIN_ORIGIN.test(origin)) ? origin : allowed[0]),
     // Required for the httpOnly session cookie to travel at all.
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],

@@ -11,6 +11,7 @@
 //   PUT    /admin/subdomain                { name }  claim / change (the old name is held 15 minutes)
 //   DELETE /admin/subdomain                revert to no sub-domain (held 15 minutes)
 //   DELETE /admin/session                  sign out
+//   GET    /admin/alive                    the open panel checks in (a closed tab's session ends 5 minutes later)
 // Students' app (public data only):
 //   GET /branding/site/:name      the look on <name>.averages.io, or 404
 //   GET /branding/mine            the look for the signed-in student's school (only while it has a sub-domain)
@@ -18,7 +19,7 @@
 
 import { Hono } from "hono";
 import {
-  ADMIN_OAUTH_COOKIE, ADMIN_OAUTH_PURPOSE, ADMIN_PURPOSE, ADMIN_TTL_SECONDS,
+  ADMIN_OAUTH_COOKIE, ADMIN_OAUTH_PURPOSE, ADMIN_PURPOSE, ADMIN_RESEAL_SECONDS, adminSealSeconds, adminSessionLive,
   adminCookie, adminCookieName, brandingPatchFrom, clearAdminCookie, clearPendingAdminCookie, isSystemAdminRole,
   pendingAdminCookie, validAdminSession, validPendingAdmin, type AdminSession, type Branding,
 } from "./admin.ts";
@@ -37,6 +38,8 @@ export interface AdminDeps {
   store(env: any, url: string): AdminStoreApi | null;
   /** The student's session (for /branding/mine), or null. */
   studentSession(c: any): Promise<SessionData | null>;
+  /** Tests: the clock (ms). */
+  now?: () => number;
   /** Tests: stand-ins for Schoology. */
   schoology?: {
     requestToken?: (consumer: Consumer) => Promise<{ token: string; secret: string }>;
@@ -111,9 +114,11 @@ export async function adminCallback(c: any, deps: AdminDeps): Promise<Response |
     if (!isSystemAdminRole(role)) return back(c, deps, "not_admin");
     const info = await get<{ title?: string }>(`/schools/${school}`, creds).catch(() => null);
     const district = typeof info?.title === "string" ? info.title.slice(0, 200) : "";
-    const session: AdminSession = { uid, school, district, domain: pending.d };
-    const value = await sealValue(session, c.env.SESSION_SECRET, ADMIN_PURPOSE, ADMIN_TTL_SECONDS);
-    c.header("Set-Cookie", adminCookie(value, secure), { append: true });
+    const now = nowOf(deps);
+    const session: AdminSession = { uid, school, district, domain: pending.d, at: now, seen: now };
+    const ttl = adminSealSeconds(session, now);
+    const value = await sealValue(session, c.env.SESSION_SECRET, ADMIN_PURPOSE, ttl);
+    c.header("Set-Cookie", adminCookie(value, secure, ttl), { append: true });
     console.log(JSON.stringify({ event: "admin_signin_ok" }));
     return c.redirect(`${adminOrigin(deps, c.req.url)}/app`, 302);
   } catch (error) {
@@ -123,12 +128,47 @@ export async function adminCallback(c: any, deps: AdminDeps): Promise<Response |
   }
 }
 
+/** Biggest PUT /admin/branding body: a 1 MB logo as base64, plus the rest. */
+const MAX_BODY = 1_500_000;
+
+/** The request's body as text, or null once it passes `max` bytes. */
+async function readLimited(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const all = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { all.set(p, o); o += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
+const nowOf = (deps: AdminDeps) => (deps.now ? deps.now() : Date.now());
+
+/** The admin's session if it's still live (8 hours, and seen in the last 5 minutes). */
 async function adminSession(c: any, deps: AdminDeps): Promise<AdminSession | null> {
   if (!c.env.SESSION_SECRET) return null;
   const raw = readCookie(c.req.header("Cookie") ?? null, adminCookieName(secureOf(deps, c.req.url)));
   if (!raw) return null;
   const v = await openValue(raw, c.env.SESSION_SECRET, ADMIN_PURPOSE);
-  return validAdminSession(v) ? v : null;
+  return validAdminSession(v) && adminSessionLive(v, nowOf(deps)) ? v : null;
+}
+
+/** Seen now: sealed again with a fresh 5 minutes (at most every 30 seconds, and never past the 8 hours). */
+async function touchAdminSession(c: any, deps: AdminDeps, s: AdminSession): Promise<void> {
+  const now = nowOf(deps);
+  if (now - s.seen < ADMIN_RESEAL_SECONDS * 1000) return;
+  const next: AdminSession = { ...s, seen: now };
+  const ttl = adminSealSeconds(next, now);
+  const value = await sealValue(next, c.env.SESSION_SECRET, ADMIN_PURPOSE, ttl);
+  c.header("Set-Cookie", adminCookie(value, secureOf(deps, c.req.url), ttl), { append: true });
 }
 
 /** The logo's address: changes with every upload (v), so it can be cached for good. */
@@ -160,14 +200,22 @@ export function adminRoutes(deps: AdminDeps) {
     const store = deps.store(c.env, c.req.url);
     if (!store) return c.json({ error: "not_configured" }, 503);
     const s = await adminSession(c, deps);
-    if (!s) return c.json({ error: "not_authenticated" }, 401);
+    if (!s) {
+      // an idle or expired cookie is wiped, so the browser stops sending it
+      if (readCookie(c.req.header("Cookie") ?? null, adminCookieName(secureOf(deps, c.req.url)))) c.header("Set-Cookie", clearAdminCookie(secureOf(deps, c.req.url)));
+      return c.json({ error: "not_authenticated" }, 401);
+    }
     if (c.req.method !== "GET" && c.req.header("Origin") !== adminOrigin(deps, c.req.url)) return c.json({ error: "bad_origin" }, 403);
+    if (!(c.req.method === "DELETE" && c.req.path === "/admin/session")) await touchAdminSession(c, deps, s);
     c.set("admin", s);
     c.set("store", store);
     await next();
   });
 
   const origin = (c: any) => new URL(c.req.url).origin;
+
+  // the open panel checks in every minute; a closed tab stops, and the session ends 5 minutes later
+  r.get("/admin/alive", (c) => c.body(null, 204));
 
   r.get("/admin/me", async (c) => {
     const s = c.get("admin");
@@ -176,8 +224,12 @@ export function adminRoutes(deps: AdminDeps) {
 
   r.put("/admin/branding", async (c) => {
     const len = Number(c.req.header("Content-Length") ?? "0");
-    if (len > 2_000_000) return c.json({ error: "logo_too_big" }, 413);
-    const body = await c.req.json().catch(() => null);
+    if (len > MAX_BODY) return c.json({ error: "logo_too_big" }, 413);
+    // read with a limit: a body sent without Content-Length (chunked) is cut off too, not read whole first
+    const text = await readLimited(c.req.raw, MAX_BODY);
+    if (text === null) return c.json({ error: "logo_too_big" }, 413);
+    let body: unknown = null;
+    try { body = JSON.parse(text); } catch { body = null; }
     const patch = brandingPatchFrom(body);
     if (typeof patch === "string") return c.json({ error: patch }, 400);
     const s = c.get("admin");
@@ -245,13 +297,19 @@ export function adminRoutes(deps: AdminDeps) {
     if (!store) return c.json({ error: "not_configured" }, 503);
     const school = c.req.param("school");
     if (!/^\d{1,20}$/.test(school)) return c.json({ error: "not_found" }, 404);
-    const logo = await store.logo(school);
-    if (!logo) return c.json({ error: "not_found" }, 404);
-    const fresh = String(logo.v) === c.req.param("v");
+    // public only while the district has a sub-domain; before that, only its own admin (the panel) can see it
+    const [logo, st] = await Promise.all([store.logo(school), store.state(school)]);
+    if (!logo || String(logo.v) !== c.req.param("v")) return c.json({ error: "not_found" }, 404);
+    let mine = false;
+    if (!st.domain) {
+      const s = await adminSession(c, deps);
+      mine = !!s && s.school === school;
+      if (!mine) return c.json({ error: "not_found" }, 404);
+    }
     return new Response(logo.bytes, {
       headers: {
         "Content-Type": logo.type,
-        "Cache-Control": fresh ? "public, max-age=31536000, immutable" : "public, max-age=60",
+        "Cache-Control": mine ? "private, max-age=31536000, immutable" : "public, max-age=31536000, immutable",
         "Cross-Origin-Resource-Policy": "cross-origin",
         "X-Content-Type-Options": "nosniff",
       },

@@ -54,6 +54,7 @@ app.averages.io if their district has none.
   its own and can be reset to the default.
 - **Sub-domain.** Type a name and claim it. The name must be 3–30 characters (`a–z`, `0–9`, hyphens, no hyphen at
   either end, no `--`), and not a reserved or look-alike name (`api`, `admin`, `login`, `schoology`, `google`, …).
+  Names with profanity, slurs or other harmful language are refused too (the same filter covers display names).
   - **Change** it any time. The old name is held for your district for 15 minutes, so you can switch back.
   - **Revert** goes back to no sub-domain (the name is held the same way). The look stops showing to students.
   - A district holds at most one released name at a time.
@@ -87,6 +88,7 @@ admin.averages.io  (static pages: admin/public/)
 | `admin/wrangler.jsonc` | The `averages-admin` Worker (static files only) on the admin.averages.io custom domain. |
 | `src/adminRoutes.ts` | Admin sign-in, the `/admin/*` panel routes, and the public `/branding/*` routes. |
 | `src/admin.ts` | Rules: the role check, sub-domain names, logo checks, cookies, session limits. |
+| `src/wordFilter.ts` | The profanity and harmful-language filter for sub-domains and display names. |
 | `src/adminStore.ts` | `AdminStore` Durable Object: branding, logos, sub-domain claims and holds. |
 | `test/admin.test.ts` | Tests against a fake Schoology and a fake Durable Object (part of `npm test`). |
 
@@ -130,6 +132,9 @@ Panel routes need the admin session cookie; changes (`PUT`/`DELETE`) also need `
   - Upload bodies are cut off at 1.5 MB, even without `Content-Length`.
 - **Sub-domains.**
   - Names follow strict rules, plus reserved and look-alike lists.
+  - A profanity and harmful-language filter (`src/wordFilter.ts`) checks sub-domains and display names. It catches
+    look-alike characters (`sh1t`), run-together words (`lincolnfuck`) and repeated letters, while letting real places
+    through (Essex, Scunthorpe, Milford, Butte). The word list stays on the server.
   - Claims go through one Durable Object, so two districts can't take the same name.
   - A district holds at most one released name at a time.
 - **Rate limits.** Admin sign-in uses the sign-in limit; the panel and `/branding/*` use the data limit.
