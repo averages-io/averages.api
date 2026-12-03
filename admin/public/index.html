@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="boot">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -190,6 +190,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 @media(max-width:640px){.r{flex-direction:column;align-items:stretch;gap:12px;padding:16px}.ctl{justify-content:flex-start}.sdr{flex-wrap:wrap}#toasts{right:16px;bottom:16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+<style>/* nothing shows until the page knows which screen is yours (no flash of sign-in or empty options) */html.boot body{visibility:hidden}</style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="pn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a50"/><stop offset="1" stop-color="#e5484d"/></linearGradient><symbol id="mark" viewBox="0 0 452 454"><path fill="url(#pn)" fill-rule="evenodd" d="M0.02 452.75C0.15 442.97 5.78 407.10 10.02 389.00C11.63 382.12 15.00 367.50 17.51 356.50C28.03 310.27 40.89 265.53 58.60 213.50C77.33 158.47 85.57 136.89 103.25 96.50C118.88 60.79 129.55 39.21 141.04 20.00C144.17 14.78 147.92 8.14 149.38 5.25L152.03 0.00L226.00 0.00L299.97 0.00L302.62 5.25C304.08 8.14 307.83 14.78 310.96 20.00C322.28 38.92 336.94 68.63 348.06 95.18C350.75 101.61 354.55 110.26 356.49 114.41C367.49 137.90 397.74 222.92 410.96 267.50C419.09 294.91 429.04 332.52 434.49 356.50C437.00 367.50 440.37 382.12 441.98 389.00C446.22 407.10 451.85 442.97 451.98 452.75C452.00 453.74 436.27 454.00 376.64 454.00L301.28 454.00L299.60 442.75C296.88 424.51 291.11 392.27 288.63 381.50L286.34 371.50L223.34 371.24L160.34 370.99L158.19 380.33C155.44 392.33 149.65 424.19 147.53 439.00C146.63 445.32 145.66 451.29 145.38 452.25C144.90 453.90 140.55 454.00 72.43 454.00C15.14 454.00 0.00 453.74 0.02 452.75ZM184.00 348.25C189.69 345.41 191.44 335.66 187.41 329.29C184.35 324.47 172.42 324.01 167.19 328.51C164.78 330.58 164.50 331.51 164.50 337.31C164.50 344.14 166.09 347.25 170.50 349.05C173.93 350.46 180.35 350.07 184.00 348.25ZM274.28 347.02C284.17 342.33 288.64 332.80 287.74 318.33C286.79 303.07 279.66 295.00 265.16 292.75C256.25 291.37 245.93 293.01 240.22 296.71C232.38 301.79 228.36 311.77 229.23 323.96C230.09 335.93 235.58 344.50 244.50 347.78C249.77 349.72 251.32 349.90 260.50 349.59C267.31 349.35 270.66 348.73 274.28 347.02ZM220.00 325.25L220.00 301.50L209.50 301.50L199.00 301.50L199.00 325.25L199.00 349.00L209.50 349.00L220.00 349.00L220.00 325.25ZM252.40 330.90C250.89 329.22 250.50 327.26 250.50 321.31C250.50 314.35 250.70 313.66 253.31 311.41C256.89 308.33 260.44 308.35 263.55 311.45C265.70 313.61 266.00 314.79 266.00 321.23C266.00 330.70 264.56 333.00 258.60 333.00C255.51 333.00 253.78 332.41 252.40 330.90ZM218.38 292.67C221.03 290.93 222.25 286.49 221.33 281.90C220.47 277.58 215.94 275.01 209.18 275.00C200.42 275.00 197.08 277.76 197.03 285.08C197.01 288.68 197.53 290.15 199.48 291.98C203.75 295.99 212.81 296.32 218.38 292.67ZM258.58 254.35C258.23 253.44 256.13 245.45 253.90 236.60C244.34 198.58 227.57 140.97 224.09 134.18L222.37 130.84L216.22 150.67C207.52 178.73 204.15 190.56 195.49 223.50C191.29 239.45 187.63 253.29 187.36 254.25C186.90 255.89 189.07 256.00 223.04 256.00C256.26 256.00 259.16 255.87 258.58 254.35Z"/></symbol></defs></svg>
@@ -204,7 +205,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
       <span class="last">Last used</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
     </button>
-    <p class="busy" id="vBusy" role="status" hidden>Checking your Schoology role...</p>
+    <p class="busy" id="vBusy" role="status" hidden>Opening Schoology...</p>
     <div class="or" id="orLine" hidden><span>or</span></div>
     <button type="button" class="other" id="verify2">Sign in with Schoology</button>
     <div class="deny" id="deny" hidden><b>This account can't manage your district.</b> Only System Admins can sign in. Ask your district's System Admin.</div>
@@ -390,17 +391,32 @@ const TAKEN = [];
 // a file or 127.0.0.1, API is '' and the page only shows what's passed to averagesAdmin.load(), saving nothing.
 const API = location.hostname === 'admin.averages.io' ? 'https://api.averages.io' : location.host === 'localhost:8765' ? 'http://localhost:8787' : '';
 const LAST_KEY = 'averages_admin_last';
+// Signed in for this tab only: set when this tab leaves for Schoology, gone when the tab closes (sessionStorage). A tab
+// opened without it signs the session out, and the open panel checks in every minute so the API ends a closed tab's
+// session within 5 minutes (src/admin.ts ADMIN_IDLE_SECONDS).
+const TAB_KEY = 'averages_admin_tab';
+const tabMark = on => { try { if (on) sessionStorage.setItem(TAB_KEY, '1'); else sessionStorage.removeItem(TAB_KEY); } catch (e) {} };
+const tabMarked = () => { try { return sessionStorage.getItem(TAB_KEY) === '1'; } catch (e) { return false; } };
 let live = false; // signed in through the API: changes are saved there
+let aliveTimer = 0;
+function keepAlive(on) {
+  clearInterval(aliveTimer); aliveTimer = 0;
+  if (on) aliveTimer = setInterval(() => { if (live) api('GET', '/admin/alive').catch(() => {}); }, 60000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && live) api('GET', '/admin/alive').catch(() => {}); });
 async function api(method, path, body) {
   const r = await fetch(API + path, { method, credentials: 'include', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && live) { live = false; document.querySelectorAll('dialog[open]').forEach(x => x.close()); go('/'); }
+    if (r.status === 401 && live) {
+      live = false; keepAlive(false); tabMark(false); document.querySelectorAll('dialog[open]').forEach(x => x.close()); go('/');
+      const box = $('deny'); box.textContent = 'You were signed out. Sign in again to keep going.'; box.hidden = false;
+    }
     throw Object.assign(new Error(d.error || 'failed'), { code: d.error || '', status: r.status });
   }
   return d;
 }
-const fail = e => toast(e && e.status === 401 ? 'Your sign-in ended. Sign in again.' : e && e.code === 'logo_too_big' ? 'That logo is too big. Use one under 1 MB.' : 'Couldn’t save that. Try again.');
+const fail = e => toast(e && e.status === 401 ? 'Your sign-in ended. Sign in again.' : e && e.code === 'not_allowed' ? 'That name isn’t allowed. Try another.' : e && e.code === 'logo_too_big' ? 'That logo is too big. Use one under 1 MB and 4096 pixels wide.' : 'Couldn’t save that. Try again.');
 // a change: saved through the API when signed in, then shown; in a demo, just shown
 async function save(body, localApply, msg, btn) {
   if (!live) { localApply(); paint(); toast(msg); return true; }
@@ -409,8 +425,12 @@ async function save(body, localApply, msg, btn) {
   catch (e) { fail(e); return false; }
   finally { if (btn) btn.disabled = false; }
 }
-const RESERVED = ['app', 'api', 'teach', 'www', 'admin', 'mail', 'send', 'status', 'support', 'help', 'docs', 'blog', 'cdn'];
-const LOOKALIKE = ['schoology', 'google', 'microsoft', 'canva', 'login', 'signin', 'secure', 'account', 'password', 'verify', 'averages'];
+const RESERVED = ['app', 'api', 'teach', 'www', 'admin', 'mail', 'send', 'status', 'support', 'help', 'docs', 'blog', 'cdn',
+  'dev', 'staging', 'stage', 'test', 'beta', 'alpha', 'preview', 'auth', 'sso', 'oauth', 'id', 'static', 'assets', 'm', 'email', 'smtp',
+  'portal', 'student', 'students', 'teacher', 'teachers', 'parent', 'parents', 'billing', 'pay', 'dashboard', 'console', 'ns1', 'ns2', 'mx'];
+const LOOKALIKE = ['schoology', 'google', 'microsoft', 'canva', 'login', 'signin', 'secure', 'account', 'password', 'verify', 'averages',
+  'sch00logy', 'schoo1ogy', 'goog1e', 'g00gle', 'clever', 'classlink', 'powerschool', 'canvas', 'instructure', 'office', 'outlook', 'onedrive',
+  'icloud', 'paypal', 'logon', 'signon'];
 const st = { logo: null, logoName: '', logoUrl: '', logoData: '', name: '', color: null, pending: null };
 const district = { domain: null };
 // the district's schools; with the picker off, branding applies to everyone in the Schoology school
@@ -667,7 +687,7 @@ function paintSchools() {
   $('spName').textContent = SCHOOL_PICKER ? schoolName() : districtName; $('spDist').textContent = districtName;
   const q = $('spQ').value.trim().toLowerCase(), list = SCHOOLS.filter(x => x[1].toLowerCase().includes(q));
   spHi = Math.min(spHi, Math.max(0, list.length - 1));
-  $('spList').innerHTML = list.length ? list.map(([id, n], k) => `<button type="button" class="opt" role="option" data-school="${id}" aria-selected="${id === curSchool}" aria-checked="${id === curSchool}" data-hi="${q !== '' && k === spHi}">${esc(n)}${id === 'all' ? '<small class="spsub">District-wide</small>' : ''}${ico.check}</button>${id === 'all' ? '<hr class="spdiv">' : ''}`).join('') : '<p class="none2">No schools match.</p>';
+  $('spList').innerHTML = list.length ? list.map(([id, n], k) => `<button type="button" class="opt" role="option" data-school="${esc(id)}" aria-selected="${id === curSchool}" aria-checked="${id === curSchool}" data-hi="${q !== '' && k === spHi}">${esc(n)}${id === 'all' ? '<small class="spsub">District-wide</small>' : ''}${ico.check}</button>${id === 'all' ? '<hr class="spdiv">' : ''}`).join('') : '<p class="none2">No schools match.</p>';
 }
 function pickSchool(id) {
   pop($('spBtn'), $('spMenu'), false); $('spBtn').focus();
@@ -769,11 +789,27 @@ $('out').addEventListener('click', () => open('dOut'));
 document.addEventListener('click', e => { const b = e.target.closest('[data-close]'); if (b) b.closest('dialog').close(); });
 $('sOut').addEventListener('click', async () => {
   $('dOut').close();
+  keepAlive(false); tabMark(false);
   if (live) { live = false; try { await api('DELETE', '/admin/session'); } catch (e) { /* the cookie runs out on its own */ } }
   go('/');
 });
 // signed in through the API: off to that district's Schoology (back at /app once it says yes)
-const toSchoology = host => { location.href = API + '/auth/schoology/admin-start?domain=' + encodeURIComponent(host); };
+// Leaving for Schoology freezes this page in its "Opening Schoology..." state, and the browser shows that frozen copy again
+// when someone comes back (Back, or closing Schoology's tab). Every time the page is shown again, or the trip didn't start
+// within a few seconds (cancelled, blocked), the buttons come back.
+let leaveTimer = 0;
+function signInReset() {
+  clearTimeout(leaveTimer);
+  $('verify').disabled = $('verify2').disabled = false; $('vBusy').hidden = true; $('fBusy').hidden = true;
+  $('fList').querySelectorAll('button').forEach(b => { b.disabled = false; });
+}
+window.addEventListener('pageshow', e => { if (e.persisted) signInReset(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && leaveTimer) signInReset(); });
+const toSchoology = host => {
+  clearTimeout(leaveTimer); leaveTimer = setTimeout(signInReset, 8000);
+  tabMark(true);
+  location.href = API + '/auth/schoology/admin-start?domain=' + encodeURIComponent(host);
+};
 const signIn = () => {
   $('verify').disabled = $('verify2').disabled = true; $('vBusy').hidden = false; $('deny').hidden = true;
   if (API) { let last = null; try { last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch (e) {} if (last && last.host) { toSchoology(last.host); return; } }
@@ -868,23 +904,29 @@ const SIGNIN_ERRORS = {
   unknown_school: "That isn't a Schoology address. Check it and try again.",
   feature_off: 'The Admin Panel is switched off for now. Try again later.',
 };
+const shown = () => document.documentElement.classList.remove('boot');
+setTimeout(shown, 5000); // never stuck hidden if the API doesn't answer
 async function start() {
-  if (!API || window.AVERAGES_ADMIN_DATA) return;
+  if (!API || window.AVERAGES_ADMIN_DATA) { shown(); return; }
   const q = new URLSearchParams(location.search), err = q.get('signin_error');
   if (err) history.replaceState(null, '', location.pathname);
   let last = null; try { last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch (e) {}
-  const districts = await fetch(API + '/config/schools?lms=schoology').then(r => r.json()).then(j => (j.schools || []).filter(s => s.domain !== 'app.schoology.com').map(s => [s.name, s.domain])).catch(() => []);
-  try {
-    const d = await api('GET', '/admin/me');
-    live = true;
-    try { localStorage.setItem(LAST_KEY, JSON.stringify(d.lastDistrict)); } catch (e) {}
-    load({ ...d, districts });
+  // both at once: the school list for sign-in, and whether this tab is signed in
+  const districtsP = fetch(API + '/config/schools?lms=schoology').then(r => r.json()).then(j => (j.schools || []).filter(s => s.domain !== 'app.schoology.com').map(s => [s.name, s.domain])).catch(() => []);
+  // a new tab (or one reopened after closing): whatever session is left is signed out, and it's the sign-in page
+  const meP = tabMarked() ? api('GET', '/admin/me') : api('DELETE', '/admin/session').catch(() => null).then(() => { throw new Error('new_tab'); });
+  const [districts, me] = await Promise.all([districtsP, meP.then(d => ({ d }), e => ({ e }))]);
+  if (me.d) {
+    live = true; keepAlive(true);
+    try { localStorage.setItem(LAST_KEY, JSON.stringify(me.d.lastDistrict)); } catch (e) {}
+    load({ ...me.d, districts });
     go('/app');
-  } catch (e) {
+  } else {
     load({ districts, lastDistrict: last && last.name && last.host ? last : null });
     go('/');
     if (err) { const box = $('deny'); if (SIGNIN_ERRORS[err]) box.textContent = SIGNIN_ERRORS[err]; else if (err !== 'not_admin') box.textContent = "Something went wrong signing in. Try again. (" + err + ")"; box.hidden = false; }
   }
+  shown();
 }
 start();
 }

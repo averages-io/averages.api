@@ -5,6 +5,7 @@ import { resetRateLimits } from "../src/rateLimit.ts";
 import { readCookie } from "../src/session.ts";
 import { ADMIN_COOKIE, ADMIN_OAUTH_COOKIE, HOLD_MS, brandingPatchFrom, isSystemAdminRole, subdomainError } from "../src/admin.ts";
 import { AdminDirectory } from "../src/adminStore.ts";
+import { isHarmfulName } from "../src/wordFilter.ts";
 
 let passed = 0;
 let failed = 0;
@@ -88,6 +89,28 @@ check("branding patch: refused", [brandingPatchFrom({ name: "has space" }), bran
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 check("logo: real PNG accepted", (brandingPatchFrom({ logo: PNG, logoName: "crest.png" }) as any).logo?.type, "image/png");
 check("logo: wrong claimed type refused", brandingPatchFrom({ logo: PNG.replace("image/png", "image/jpeg") }), "bad_logo");
+{
+  const ok = ["lincoln", "class", "essex", "bonner", "milford", "lynchburg", "scunthorpe", "canal", "method", "killeen", "butte", "crisis", "niigata", "fukuoka", "shoes", "therapist", "grapevine", "assess", "Lincoln.hs", "heilbronn", "hancock", "dickinson", "peacock", "skyscraper", "cassville", "sussex", "hellertown", "titusville"];
+  const bad = ["fuck", "lincoln-fuck", "fuuuck", "sh1t", "ass", "sex-ed", "kkk", "xxx", "n1gger", "69", "Lincoln.69", "asss", "sexxx", "hitler-hs"];
+  check("word filter: real places and words pass", ok.filter(isHarmfulName), []);
+  check("word filter: harmful ones caught", bad.filter((n) => !isHarmfulName(n)), []);
+}
+check("harmful sub-domains and display names refused", [subdomainError("lincoln-fuck"), subdomainError("sex-ed"), brandingPatchFrom({ name: "Sh1t.hs" }), subdomainError("essex"), subdomainError("milford")], ["unavailable", "unavailable", "not_allowed", null, null]);
+check("look-alike admin titles don't count", ["Administrative Assistant", "Admin Aide", "Course Admin", "System Administrator", "admin"].map((title) => isSystemAdminRole({ title, faculty: 1, role_type: 1 })), [false, false, false, true, true]);
+{
+  // a PNG header claiming 50000 x 50000 pixels
+  const huge = Uint8Array.from(atob(PNG.split(",")[1]), (ch) => ch.charCodeAt(0));
+  huge.set([0, 0, 0xc3, 0x50, 0, 0, 0xc3, 0x50], 16);
+  check("logo: too many pixels refused", brandingPatchFrom({ logo: "data:image/png;base64," + btoa(String.fromCharCode(...huge)) }), "logo_too_big");
+}
+{
+  // one district renaming over and over keeps only its last old name on hold
+  const m2 = new Map<string, unknown>();
+  const st2 = { get: async (k: string) => m2.get(k), put: async (k: string, v: unknown) => { m2.set(k, v); }, delete: async (k: string) => m2.delete(k) };
+  const sq = new AdminDirectory(st2 as any, () => 1);
+  for (const n of ["aaa", "bbb", "ccc", "ddd"]) await sq.claim("1", n);
+  check("one hold per district", [await sq.check("2", "aaa"), await sq.check("2", "bbb"), await sq.check("2", "ccc")].map((r) => r.ok), [true, true, false]);
+}
 
 /* ── Sign-in ───────────────────────────────────────────────────────────── */
 console.log("\nsign-in");
@@ -128,7 +151,11 @@ const { cookie } = await signIn();
   check("branding saved", [b.branding.name, b.branding.color, b.branding.logoName], ["Lincoln.hs", "#2F7BD1", "crest.png"]);
   check("logo address", b.branding.logo, `${API}/branding/logo/4400/${now}`);
   r = await call(`/branding/logo/4400/${now}`);
-  check("logo served as an image, cached for good", [r.status, r.headers.get("Content-Type"), r.headers.get("Cache-Control")?.includes("immutable"), (await r.arrayBuffer()).byteLength > 50], [200, "image/png", true, true]);
+  check("no sub-domain yet: the logo isn't public", r.status, 404);
+  r = await call(`/branding/logo/4400/${now}`, { cookie });
+  check("its own admin sees it, cached privately", [r.status, r.headers.get("Content-Type"), r.headers.get("Cache-Control")?.startsWith("private"), (await r.arrayBuffer()).byteLength > 50], [200, "image/png", true, true]);
+  r = await call(`/branding/logo/4400/${now - 1}`, { cookie });
+  check("an old logo address is gone", r.status, 404);
   r = await call("/admin/branding", { cookie, method: "PUT", body: { color: "nope" }, origin: PANEL });
   check("bad color refused", [r.status, await r.json()], [400, { error: "bad_color" }]);
 
@@ -177,6 +204,52 @@ const { cookie } = await signIn();
   resetRateLimits();
   r = await worker.fetch(new Request(API + "/admin/me", { headers: { Cookie: cookie } }), off, CTX);
   check("switch off: feature_off", r.status, 503);
+}
+
+/* ── Closed tab: the session ends 5 minutes after the panel stops checking in ── */
+console.log("\nclosed tab");
+{
+  const realNow = Date.now;
+  let shift = 0;
+  Date.now = () => realNow() + shift;
+  try {
+    const s = await signIn();
+    check("cookie lasts 5 minutes, not 8 hours", setCookies(s.back).some((c) => c.startsWith(`${ADMIN_COOKIE}=`) && c.includes("Max-Age=300")), true);
+    shift = 4 * 60_000;
+    let r = await call("/admin/alive", { cookie: s.cookie });
+    check("checking in within 5 minutes works", r.status, 204);
+    const fresh = cookieValue(r, ADMIN_COOKIE);
+    check("checking in renews the cookie", !!fresh && fresh !== s.cookie.split("=")[1], true);
+    shift = 8 * 60_000;
+    r = await call("/admin/me", { cookie: `${ADMIN_COOKIE}=${fresh}` });
+    check("renewed cookie still good 4 minutes later", r.status, 200);
+    r = await call("/admin/me", { cookie: s.cookie });
+    check("the old one, unseen for 8 minutes, is refused and wiped", [r.status, setCookies(r).some((c) => c.startsWith(`${ADMIN_COOKIE}=;`))], [401, true]);
+    // checking in forever still stops at 8 hours
+    let c = `${ADMIN_COOKIE}=${fresh}`, lastOk = 0;
+    for (let m = 8; m <= 8 * 60 + 4; m += 4) {
+      shift = m * 60_000;
+      const a = await call("/admin/alive", { cookie: c });
+      if (a.status !== 204) break;
+      lastOk = m;
+      c = `${ADMIN_COOKIE}=${cookieValue(a, ADMIN_COOKIE) ?? c.slice(ADMIN_COOKIE.length + 1)}`;
+    }
+    r = await call("/admin/alive", { cookie: c });
+    check("checking in keeps it going for the 8 hours", lastOk, 476);
+    check("never past 8 hours", r.status, 401);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+
+/* ── What admin.averages.io may read ── */
+console.log("\nadmin origin");
+{
+  const acao = async (path: string) => (await call(path, { origin: PANEL })).headers.get("Access-Control-Allow-Origin");
+  check("the panel reads its own routes", await acao("/admin/me"), PANEL);
+  check("and the school list", await acao("/config/schools?lms=schoology"), PANEL);
+  check("but not students' data", await acao("/data/grades"), "https://app.averages.io");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

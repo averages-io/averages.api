@@ -3,6 +3,7 @@
 //   b:<school>  Branding (name, color, logo info)
 //   l:<school>  the logo's bytes (at most 1 MB; a Durable Object value can be 2 MB)
 //   d:<school>  the district's sub-domain
+//   h:<school>  the one name held for the district (only one at a time, so a district can't keep a pile of names)
 //   s:<name>    who has that sub-domain: { school } claimed, or { school, until } released and held until then
 // The logic is AdminDirectory, over any get/put/delete storage, so tests run it without Cloudflare.
 
@@ -84,6 +85,7 @@ export class AdminDirectory {
     if (!ok.ok) return ok;
     const old = await this.storage.get<string>(`d:${school}`);
     if (old === name) return { ok: true, domain: name };
+    if ((await this.storage.get<string>(`h:${school}`)) === name) await this.storage.delete(`h:${school}`);
     if (old) await this.hold(school, old);
     await this.storage.put(`s:${name}`, { school } satisfies Claim);
     await this.storage.put(`d:${school}`, name);
@@ -110,8 +112,15 @@ export class AdminDirectory {
     return c.until === undefined || c.until > this.now();
   }
 
+  /** Holds `name` for the district; a name it held before is let go at once (one hold per district). */
   private async hold(school: string, name: string): Promise<void> {
+    const prev = await this.storage.get<string>(`h:${school}`);
+    if (prev && prev !== name) {
+      const c = await this.storage.get<Claim>(`s:${prev}`);
+      if (c && c.school === school && c.until !== undefined) await this.storage.delete(`s:${prev}`);
+    }
     await this.storage.put(`s:${name}`, { school, until: this.now() + HOLD_MS } satisfies Claim);
+    await this.storage.put(`h:${school}`, name);
   }
 }
 
