@@ -3,7 +3,7 @@
 // Sign-in (same Schoology app and key as students; only a System Admin gets in):
 //   GET  /auth/schoology/admin-start?domain=   -> Schoology's Approve page
 //   Schoology -> app.averages.io/auth/schoology/callback -> GET /auth/schoology/callback, which hands an admin
-//   sign-in (its own cookie) to adminCallback here -> admin.averages.io/#branding
+//   sign-in (its own cookie) to adminCallback here -> admin.averages.io/app
 // The panel (admin.averages.io, credentials: "include"):
 //   GET    /admin/me                       the district's settings, or 401
 //   PUT    /admin/branding                 { name?, color?, logo?, logoName? } (null = back to the default)
@@ -51,7 +51,7 @@ const secureOf = (deps: AdminDeps, url: string) => !deps.isLocal(url);
 function back(c: any, deps: AdminDeps, code: string, detail?: unknown) {
   const status = detail instanceof SchoologyError || detail instanceof OAuthError ? (detail as any).status : undefined;
   console.log(JSON.stringify({ event: "admin_signin_back", code, ...(status ? { status } : {}) }));
-  return c.redirect(`${adminOrigin(deps, c.req.url)}/?signin_error=${encodeURIComponent(code)}#sign-in`, 302);
+  return c.redirect(`${adminOrigin(deps, c.req.url)}/?signin_error=${encodeURIComponent(code)}`, 302);
 }
 
 /** GET /auth/schoology/admin-start?domain= */
@@ -115,7 +115,7 @@ export async function adminCallback(c: any, deps: AdminDeps): Promise<Response |
     const value = await sealValue(session, c.env.SESSION_SECRET, ADMIN_PURPOSE, ADMIN_TTL_SECONDS);
     c.header("Set-Cookie", adminCookie(value, secure), { append: true });
     console.log(JSON.stringify({ event: "admin_signin_ok" }));
-    return c.redirect(`${adminOrigin(deps, c.req.url)}/#branding`, 302);
+    return c.redirect(`${adminOrigin(deps, c.req.url)}/app`, 302);
   } catch (error) {
     if (error instanceof SchoologyError) return back(c, deps, error.status === 401 || error.status === 403 ? "schoology_refused_profile" : "schoology_error", error);
     console.error("admin_signin_callback_failed", error);
