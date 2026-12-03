@@ -2,6 +2,8 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/schools.test.ts
 import app from "../src/index.ts";
 import { schoolsFor, SCHOOLS } from "../src/schools.ts";
+import { signinAllowed } from "../src/signinSchools.ts";
+import { readFileSync } from "node:fs";
 
 let passed = 0;
 let failed = 0;
@@ -31,5 +33,9 @@ check("no platform: 400", none.status, 400);
 for (const [lms, list] of Object.entries(SCHOOLS)) {
   for (const s of list) check(`${lms}: ${s.name} looks right`, [!!s.name.trim(), /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s.domain)], [true, true]);
 }
+// Every listed Schoology school can sign in with the deployed settings (SIGNIN_SCHOOLS in wrangler.jsonc).
+const signinSchools = /"SIGNIN_SCHOOLS"\s*:\s*"([^"]*)"/.exec(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"))?.[1] ?? "";
+check("every listed school is allowed to sign in", SCHOOLS.schoology.filter((x) => !signinAllowed(x.domain, { SIGNIN_SCHOOLS: signinSchools })).map((x) => x.domain), []);
+check("PowerSchool's test site is listed", SCHOOLS.schoology.some((x) => x.domain === "powerschool.schoology.com"), true);
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

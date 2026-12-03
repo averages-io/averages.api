@@ -8,6 +8,7 @@ export interface School {
 export const SCHOOLS: Readonly<Record<"schoology", readonly School[]>> = {
   schoology: [
     { name: "Schoology (app.schoology.com)", domain: "app.schoology.com", aliases: ["schoology.com", "www.schoology.com"] },
+    { name: "PowerSchool (powerschool.schoology.com)", domain: "powerschool.schoology.com" },
   ],
 };
 
