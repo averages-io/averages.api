@@ -22,6 +22,8 @@ export class SchoologyError extends Error {
   // the test suite import this module directly, with no build step.
   status: number;
   body?: string;
+  /** On a 429: how long Schoology said to wait (its Retry-After), in ms; null when it didn't say. */
+  retryAfterMs: number | null = null;
 
   constructor(message: string, status: number, body?: string) {
     super(message);
@@ -82,7 +84,9 @@ async function signedFetchOnce(method: string, url: URL, path: string, creds: Cr
 
 async function failure(response: Response, path: string): Promise<SchoologyError> {
   const body = await response.text().catch(() => "");
-  return new SchoologyError(`Schoology returned ${response.status} for ${path}`, response.status, body.slice(0, 500));
+  const err = new SchoologyError(`Schoology returned ${response.status} for ${path}`, response.status, body.slice(0, 500));
+  if (response.status === 429) err.retryAfterMs = retryAfterMs(response.headers.get("Retry-After"));
+  return err;
 }
 
 export const READS = {

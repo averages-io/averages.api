@@ -173,7 +173,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, memoryCounter, piecesFrom, questionAllowed, EMBED_MODEL } from "./ask.ts";
+import { ask, checkAskBody, memoryCounter, patient, piecesFrom, questionAllowed, EMBED_MODEL, type AskStep, type Perm } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -1183,29 +1183,67 @@ app.post("/ai/ask", requireSession, async (c) => {
   // the question is checked before anything is read or sent on
   if (!questionAllowed(req.question)) return c.json({ error: "question_not_allowed" }, 403);
   let pieces: ReturnType<typeof piecesFrom> = [];
+  // what was read, for "Used N steps" (shown to this student only, from what they allowed)
+  const steps: AskStep[] = [];
+  const waits: number[] = [];
   try {
     if (!isGoogle(session) && req.perms.length) {
-      // only what was ticked is fetched: sections for classes or assignments, grades only with both "courses" and "grades"
-      const needCourses = req.perms.includes("courses") || req.perms.includes("assignments");
-      const needGrades = req.perms.includes("courses") && req.perms.includes("grades");
-      const [sections, grades] = needCourses ? await Promise.all([getSections(session.uid, session), needGrades ? getGrades(session.uid, session).catch(() => []) : Promise.resolve([])]) : [[], []];
+      const has = (x: Perm) => req.perms.includes(x);
+      // only what was ticked is fetched: sections for classes or assignments; grades for a class's grade
+      // ("courses" and "grades") or an assignment's score ("assignments" and "grades")
+      const needCourses = has("courses") || has("assignments");
+      const needGrades = has("grades") && needCourses;
+      let gradesOk = true;
+      const [sections, grades] = needCourses
+        ? await Promise.all([
+            patient(() => getSections(session.uid, session), waits),
+            needGrades ? patient(() => getGrades(session.uid, session), waits).catch(() => { gradesOk = false; return []; }) : Promise.resolve([]),
+          ])
+        : [[], []];
       const { COURSES } = adaptCourses(sections, grades);
       const bySection: Record<string, any[]> = {};
-      if (req.perms.includes("assignments")) {
-        await Promise.all(sectionIds(sections).slice(0, 12).map(async (id) => {
-          try { bySection[id] = await getAssignments(id, session); } catch { bySection[id] = []; }
+      let missed = 0;
+      const ids = sectionIds(sections).slice(0, 12);
+      if (has("assignments")) {
+        await Promise.all(ids.map(async (id) => {
+          try { bySection[id] = await patient(() => getAssignments(id, session), waits); } catch { bySection[id] = []; missed++; }
         }));
       }
-      pieces = piecesFrom(COURSES, bySection, req.perms);
+      // grades that couldn't be read are left out, not shown as "not graded yet"
+      const perms = gradesOk ? req.perms : req.perms.filter((x) => x !== "grades");
+      pieces = piecesFrom(COURSES, bySection, perms, grades as any[], assignmentScore);
+      const nameOf = (id: string) => (has("courses") ? COURSES.find((x) => x.id === id)?.name ?? "A class" : "A class");
+      steps.push(has("courses")
+        ? { title: "Read your classes", run: "Schoology · your classes", out: COURSES.map((x) => x.name) }
+        : { title: "Read your class list", run: "Schoology · your classes", out: [`${COURSES.length} classes (their names aren't shared with Ask A.I.)`] });
+      if (needGrades) {
+        const scored = pieces.filter((x) => x.kind === "assignment" && x.graded).length;
+        steps.push({
+          title: "Read your grades", run: "Schoology · grades",
+          out: !gradesOk ? ["Schoology didn't answer, so grades were left out"]
+            : [...(has("courses") ? COURSES.map((x) => `${x.name}: ${x.grade && x.grade !== "—" ? `${x.grade}${typeof x.pct === "number" ? ` (${Math.round(x.pct * 100) / 100}%)` : ""}` : "no grade yet"}`) : []),
+               ...(has("assignments") ? [`Scores for ${scored} ${scored === 1 ? "assignment" : "assignments"}`] : [])],
+        });
+      }
+      if (has("assignments")) {
+        steps.push({
+          title: "Read your assignments", run: `Schoology · assignments in ${ids.length} ${ids.length === 1 ? "class" : "classes"}`,
+          out: [...ids.map((id) => `${nameOf(id)}: ${(bySection[id] ?? []).length}`), ...(missed ? [`Couldn't read ${missed} ${missed === 1 ? "class" : "classes"}`] : [])],
+        });
+      }
     }
   } catch (e) {
     // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
     console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return c.json({ error: "ask_data_unavailable" }, 503);
+    return c.json({ error: (e as { status?: number })?.status === 429 ? "schoology_busy" : "ask_data_unavailable" }, 503);
+  }
+  if (waits.length) {
+    const longest = Math.max(...waits);
+    steps.unshift({ title: "Waited for Schoology", run: "Schoology asked to slow down", out: [`Waited ${Math.round(longest / 100) / 10} s and tried again${waits.length > 1 ? ` (${waits.length} times)` : ""}`] });
   }
   const r = await ask({ ai: c.env.AI as any, counter: askCounter }, session.uid, req, pieces);
   if ("error" in r) return c.json({ error: r.error }, r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503);
-  return c.json(r);
+  return c.json({ ...r, steps: [...steps, ...r.steps] });
 });
 
 app.post("/sync/seen", requireSession, async (c) => {
