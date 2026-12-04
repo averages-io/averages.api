@@ -490,8 +490,8 @@ const quiet: Say = () => {};
 const callText = (c: Call) => `${c.name}(${JSON.stringify(c.args)})`;
 const specName = (x: any) => String(x?.function?.name ?? "");
 
-/** Tools always offered: the everyday lookups and the basic ones (search, open). */
-const CORE_TOOLS = ["find_assignments", "list_classes", "search", "open_item"];
+/** Tools always offered: the everyday lookups, the basic ones (search, open), and asking back instead of guessing. */
+const CORE_TOOLS = ["find_assignments", "list_classes", "search", "open_item", "ask_back"];
 /** How many more tools tool search offers, besides the core ones. */
 export const TOOLS_OFFERED = 7;
 /** The tools' description vectors, worked out once per server (the descriptions don't change). */
@@ -583,6 +583,7 @@ export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: n
       "Always call a tool. Call only what the question needs (usually one tool), with filters that match its words exactly: a class it names, a kind of work, a due window, a score cutoff, attachments, a title.",
       "To read one thing in full (an assignment's instructions, a post, a message), use open_item. To find something when you don't know where it is, use search. For any math use calculate or the grade tools; never work out numbers yourself.",
       "For a follow-up, keep the filters of the question before it and change what the follow-up changes.",
+      "Never guess. Use a class, assignment or date only when the question says it or the chat before it does. When the question leaves out the class, leave the filter out and look in every class. When the question points to something that isn't said anywhere (\"the class I mentioned\" in a new chat, \"that assignment\" with nothing before it) and it can't be answered without it, call ask_back with one short question instead.",
       `Only for a general question no other tool answers (advice, explaining something): ${OVERVIEW}.`,
       ctx.text,
     ].filter(Boolean).join("\n") },
@@ -674,7 +675,10 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   }
   // "what did Ms. Bennett say about my essay extension": that message conversation
   const said = q.match(/\bwhat did ((?:mr|ms|mrs|miss|mx|dr|sr|sra|srta|prof)\.?\s*[\p{L}'-]+|my [\p{L} ]{2,30}?teacher|my teacher)\s+(?:say|said|write|wrote|send|sent|tell me|reply)(?:\s+(?:about|on|regarding|to)\s+(.{2,60}?))?\s*\??$/iu);
-  if (said) only("open_item", { kind: "message", name: clean(said[2] ?? (/teacher/i.test(said[1]) ? "" : said[1])) || said[1] });
+  // "what did my teacher say", with no topic and no name: what teachers posted and sent lately, in every class (or the one
+  // it names), not a message "named" my teacher
+  if (said && !said[2] && /teacher/i.test(said[1])) { only("find_updates", {}); if (can("find_messages") && has("find_updates")) calls.push({ name: "find_messages", args: {} }); }
+  else if (said) only("open_item", { kind: "message", name: clean(said[2] ?? said[1]) });
   // "what are the instructions for the Unit 3 essay": open that assignment
   const opens = q.match(/\b(?:instructions|directions|description|details|requirements|prompt|rubric)\s+(?:for|of|on|to)\s+(.{3,60}?)\s*\??$/i);
   if (opens) only("open_item", { kind: "assignment", name: clean(opens[1]) });
@@ -708,7 +712,10 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   }
   // "when is the unit 3 essay due", "how many days until the Unit 3 Exam": that assignment (its due date says how far off)
   const m = q.match(/\bwhen (?:is|are|was|were) (?:the |my )?(.{3,60}?) due\b/i) ?? q.match(/\bhow (?:many days|long|much time)(?: is it| do i have)? (?:until|till|til|before) (?:the |my )?(.{3,60}?)(?: is)?(?: due)?\s*\??$/i);
-  if (m) only("find_assignments", { name: clean(m[1]) });
+  // "when is that assignment due" with nothing before it: which one? (never a search for "that assignment")
+  const pointer = (t: string) => /^(?:that|this|it|the same|that one|this one)(?:\s+(?:assignment|one|test|quiz|essay|project|lab|homework))?$/i.test(clean(t));
+  if (m && pointer(m[1]) && !last && can("ask_back")) calls.splice(0, calls.length, { name: "ask_back", args: { question: "Which assignment do you mean?" } });
+  else if (m && !pointer(m[1])) only("find_assignments", { name: clean(m[1]) });
   // "what do I have due this week": the assignments due then, soonest first
   // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
   // calendar's events beside the assignments
@@ -779,7 +786,12 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // last answer named ("what's due there?"). A class that only came up in an earlier answer ("what about my overdue
   // assignments?" after a plan that started with Algebra) isn't what's being asked about.
   const loose = (cls: string, ws: string[]) => words(cls).some((w) => ws.some((x) => x.length > 2 && (w.startsWith(x) || x.startsWith(w))));
-  const pointsBack = /\b(there|that class|that course|this class|that one|in it|for it|on it)\b/i.test(q);
+  const pointsBack = /\b(there|that class|that course|this class|that one|in it|for it|on it|same class|(?:i |you )?(?:last |just )?(?:mentioned|said|asked about|talked about))\b/i.test(q);
+  // a new chat has nothing to point back to ("the class I last mentioned"): ask which class, don't guess one
+  const backToClass = /\b(that|this|same|the) (class|course|subject)\b.*\b(mentioned|said|asked about|talked about|before|earlier)\b|\b(that|same) (class|course|subject)\b|\b(class|course) (?:i |you )?(?:last |just )?(?:mentioned|said|asked about|talked about)\b/i.test(q);
+  if (!last && backToClass && !named.length && calls.some((c) => String(c.args.class ?? "").trim() || WITH_CLASS.includes(c.name)) && can("ask_back")) {
+    calls.splice(0, calls.length, { name: "ask_back", args: { question: "Which class do you mean? This is a new chat, so there's no earlier class to go on." } });
+  }
   for (const c of calls) {
     const cls = String(c.args.class ?? "").trim();
     if (!cls || named.includes(cls) || before.includes(cls) || loose(cls, qw)) continue;
