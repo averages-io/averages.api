@@ -1246,8 +1246,6 @@ app.post("/ai/ask", requireSession, async (c) => {
   const granted = await shJson(grantLine);
   if (granted.status !== 200 || typeof granted.body?.pass !== "string") return c.json({ error: granted.status === 401 ? "session_expired" : "ask_unavailable" }, granted.status === 401 ? 401 : 503);
   const pass: string = granted.body.pass;
-  const gotPass: AskStep = { title: "Got a pass for this question", run: `$ ${grantLine}`,
-    out: [`→ pass for ${granted.body.boxes?.length ? granted.body.boxes.join(", ") : "nothing"} (expires in ${Math.round(Number(granted.body.ttl) / 60)} min)`] };
 
   // what was sent, for the steps (shown to this student only): every read of the question, in order
   const trace: TraceEntry[] = [];
@@ -1384,7 +1382,7 @@ app.post("/ai/ask", requireSession, async (c) => {
       return { status: 503, body: { error: (e as { status?: number })?.status === 429 ? "schoology_busy" : "ask_data_unavailable" } };
     }
     if ("error" in r) return { status: r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503, body: { error: r.error } };
-    const head: AskStep[] = [first, gotPass];
+    const head: AskStep[] = [first];
     return { status: 200, body: { ...r, steps: [...head, ...r.steps].map(withReplies) } };
   };
   if (!(c.req.header("Accept") ?? "").includes("application/x-ndjson")) {
@@ -1398,7 +1396,6 @@ app.post("/ai/ask", requireSession, async (c) => {
   const send = (o: unknown) => { w.write(te.encode(JSON.stringify(o) + "\n")).catch(() => {}); };
   onWait = () => send({ status: "Waiting for Schoology" });
   send({ step: first });
-  send({ step: withReplies(gotPass) });
   const work = answer(send)
     .then((o) => send(o.status === 200 ? { done: o.body } : { error: o.body.error, status: o.status }))
     .catch(() => send({ error: "ask_unavailable", status: 503 }))

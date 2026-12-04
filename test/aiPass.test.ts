@@ -173,7 +173,7 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   const byTitle = (t: string) => steps.find((s) => s.title === t);
   check("answered", r.status, 200);
   check("an app that still sends the boxes: they become the kept choice", JSON.parse(STORE.get(`ask:${U}`) ?? "{}").boxes, ["courses", "assignments"]);
-  check("the pass is its own step, with its command", byTitle("Got a pass for this question")?.run, '$ grant boxes="courses,assignments" ttl=180');
+  check("getting the pass is silent: no step for it, and no grant line anywhere", [byTitle("Got a pass for this question"), steps.some((s) => /\$ grant /.test(String(s.run)) || (s.res ?? []).some((x: any) => /^grant /.test(x.cmd)))], [undefined, false]);
   check("the class list is a lookup like any other", byTitle("Read your class list")?.run.split("\n"), ["$ use list_classes", `$ dir /schoology/users/${U}/sections`]);
   const look = byTitle("Searched your assignments");
   check("a lookup's first line is its use", look?.run.split("\n")[0], "$ use find_assignments");
@@ -184,7 +184,7 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   const cmds = (st: any) => String(st.run).split("\n").filter((l: string) => l.startsWith("$ ") && !l.startsWith("$ sleep "));
   check("each command in a step has the API's reply, in order", steps.filter((st) => st.run).every((st) => JSON.stringify((st.res ?? []).map((x: any) => x.cmd)) === JSON.stringify(cmds(st))), true);
   check("a read's reply is Schoology's answer as the API sent it", JSON.parse(look?.res?.[1]?.body ?? "{}").section?.[0]?.course_title, "Spanish 2A");
-  check("the pass and tokens never reach the app", [/"pass":"\(sealed; kept by the API\)"/.test(byTitle("Got a pass for this question")?.res?.[0]?.body), JSON.stringify(steps).match(/"(pass|token)":"(?!\(sealed)/g)], [true, null]);
+  check("the pass and tokens never reach the app", [JSON.stringify(steps).includes('"pass":'), JSON.stringify(steps).match(/"(pass|token)":"(?!\(sealed)/g)], [false, null]);
   check("our own code's steps have no command", steps.filter((s) => /Picked|Wrote|Got your question/.test(s.title)).every((s) => s.run === ""), true);
 
   // a box turned off in Settings, while an old page still sends it: the API refuses, and nothing is read
