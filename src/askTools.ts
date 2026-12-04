@@ -10,7 +10,7 @@ import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getA
 import { getThread } from "./messages.ts";
 import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type SubmittedFile } from "./submit.ts";
 import type { Credentials } from "./oauth.ts";
-import { readCmd } from "./shellCmd.ts";
+import { ACCESS_DENIED, cmd, readCmd } from "./shellCmd.ts";
 
 type Raw = Record<string, any>;
 const DAY = 86_400_000;
@@ -241,6 +241,22 @@ export interface ToolResult {
   facts: string[];
   /** The Schoology requests it made. */
   reads: TraceEntry[];
+  /** The boxes that are off, when it was refused for them: nothing was read. */
+  denied?: Need[];
+}
+
+/** Where each box's data lives, as the steps name it when a box that's off refuses the read. */
+const AREA: Record<Need, string> = {
+  courses: "/schoology/courses", grades: "/schoology/grades", assignments: "/schoology/assignments", calendar: "/schoology/calendar",
+  files: "/schoology/files", materials: "/schoology/materials", gpa: "/schoology/gpa", turnins: "/schoology/turnins",
+  contacts: "/schoology/contacts", updates: "/schoology/updates", messages: "/schoology/messages", drafts: "/drive/drafts",
+};
+/** A refused read, for the steps: the read it would have made, and the error, by our code (never the model). */
+export function deniedLines(off: readonly Need[]): { run: string[]; out: string[] } {
+  return {
+    run: off.map((n) => cmd("dir", {}, AREA[n])),
+    out: off.map((n) => `${AREA[n]}: ${ACCESS_DENIED} ("${PERM_LABEL[n]}" is off in Ask A.I. settings, so nothing was read)`),
+  };
 }
 
 // ---------- what a tool can read (each once per question) ----------
@@ -335,7 +351,8 @@ export async function runTool(name: ToolName, args: Record<string, unknown>, ctx
   const off = (TOOL_PERM[name] ?? []).filter((x) => !allows([x], ctx.perms, ctx.messages));
   if (!TOOL_PERM[name]) return { ...none(name, args, "That tool isn't available."), reads: [] };
   if (off.length) {
-    return { ...none(name, args, `Ask A.I. isn't allowed to read this: ${off.map((x) => `"${PERM_LABEL[x]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Settings > A.I. Models, so nothing was read.`), reads: [] };
+    // refused by our code, before Schoology is asked: the same answer every time, whatever the model wanted
+    return { ...none(name, args, `Ask A.I. isn't allowed to read this: ${off.map((x) => `"${PERM_LABEL[x]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Settings > A.I. Models, so nothing was read.`), reads: [], denied: off };
   }
   const r = await runToolInner(name, args, ctx, rd);
   return { ...r, reads: ctx.creds.trace.slice(before) };

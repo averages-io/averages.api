@@ -4,7 +4,7 @@
 // links; the model only reads what it is handed and writes. Nothing is stored and no text is ever logged:
 // the daily limit keeps a count and nothing else.
 
-import { cmd, toolLine } from "./shellCmd.ts";
+import { ACCESS_DENIED, cmd, toolLine } from "./shellCmd.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
@@ -838,7 +838,8 @@ export function aboutAnswer(done: { call: { name: string }; items: AskRef[] }[])
 
 /** "Checked the results": what each lookup so far found, as a listing of its outputs. */
 const LS_OUTPUTS = "$ ls /ai/outputs";
-const outputsLs = (done: { call: Call; head: string; items: unknown[] }[]) => done.map((d) => `${d.call.name}  ${d.head}${d.items.length || /\(\d+\)$/.test(d.head) ? "" : " (nothing found)"}`);
+const outputsLs = (done: { call: Call; head: string; items: unknown[] }[]) => done.map((d) => `${d.call.name}  ${/isn't allowed to read this/.test(d.head) ? ACCESS_DENIED
+  : `${d.head}${d.items.length || /\(\d+\)$/.test(d.head) ? "" : " (nothing found)"}`}`);
 /** The agent's later rounds: at most this many in all, each with at most two more lookups. */
 export const MAX_ROUNDS = 3;
 /** A round of lookups needs at least this many Schoology requests left. */

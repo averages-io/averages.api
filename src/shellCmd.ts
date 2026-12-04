@@ -1,6 +1,9 @@
 // Ask A.I.'s steps show each command as a shell line: `$ use find_assignments class="Spanish 2A" sort="lowest"`,
 // `$ dir /schoology/sections/123/assignments limit=200`, `$ dir /ai/users/permissions`.
 
+/** The hard-coded error for a read whose box is off: our code refuses before Schoology is asked, so nothing is read. */
+export const ACCESS_DENIED = "403 Access denied";
+
 /** A value as it's written after `key=`: numbers and true/false bare, anything else in quotes. */
 export function shq(v: unknown): string {
   if (typeof v === "number" || typeof v === "boolean") return String(v);

@@ -1,7 +1,7 @@
 // Ask A.I.'s lookups (src/askTools.ts) over a made-up Schoology student; Schoology is faked here.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/askTools.test.ts
 
-import { allowedTools, calc, classesNamed, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
+import { allowedTools, calc, classesNamed, deniedLines, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
 import type { TraceEntry } from "../src/schoology.ts";
 import { readCmd, toolCmd } from "../src/shellCmd.ts";
 
@@ -184,6 +184,19 @@ console.log("\nfind_drafts");
   check("drafts: a failed read says so", (await go({}, [...ALL, "drafts"], null)).head, "Your drafts couldn't be read just now.");
 }
 check("a final draft isn't a test", [KIND_RE.test.test("Persuasive Essay: Final Draft"), KIND_RE.test.test("Final Exam"), KIND_RE.test.test("Biology Final")], [false, true, true]);
+
+console.log("\na box that's off: access denied, hard-coded (Dec 2026)");
+{
+  const { ctx, rd } = mk(["grades"]);
+  seen.length = 0;
+  const r = await runTool("list_classes", {}, ctx, rd);
+  check("refused for the box that's off", r.denied, ["courses"]);
+  check("nothing is read from Schoology", [r.reads.length, seen.length], [0, 0]);
+  check("the read fails with access denied", deniedLines(r.denied!), { run: ["$ dir /schoology/courses"], out: ['/schoology/courses: 403 Access denied ("Read your courses" is off in Ask A.I. settings, so nothing was read)'] });
+  const two = await runTool("find_turnins", {}, ctx, rd);
+  check("each box that's off is its own error", deniedLines(two.denied!).run, ["$ dir /schoology/turnins"]);
+  check("an allowed lookup isn't refused", (await runTool("list_classes", {}, mk().ctx, mk().rd)).denied, undefined);
+}
 
 console.log("\ncourse materials, inside the folders (Dec 2026)");
 {

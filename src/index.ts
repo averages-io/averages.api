@@ -167,7 +167,7 @@ import {
   safeTimeZone,
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { ALL_TOOLS, allowedTools, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
+import { ALL_TOOLS, allowedTools, deniedLines, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
 import { toolCmd } from "./shellCmd.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
@@ -1267,7 +1267,8 @@ app.post("/ai/ask", requireSession, async (c) => {
     docs: Object.fromEntries(names.map((n) => [n, toolText(n)])),
     left: () => SCHOOLOGY_BUDGET - creds.trace.length,
     async context() {
-      if (!has("courses")) return { text: "", classes: [] };
+      // "Read your courses" off: finding the classes fails with access denied, and nothing is read
+      if (!has("courses")) { const t = deniedLines(["courses"]); return { text: "", classes: [], step: { title: "Read your class list", run: t.run.join("\n"), out: t.out } }; }
       const t0 = creds.trace.length;
       const cs = await rd.classes(false);
       return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Read your class list", t0) };
@@ -1277,7 +1278,8 @@ app.post("/ai/ask", requireSession, async (c) => {
       const call = toolCmd(name, args);
       try {
         const r = await runTool(name as ToolName, args, ctx, rd);
-        const t = traceLines(r.reads);
+        // a box that's off: the read it would have made fails with access denied (hard-coded; nothing is read)
+        const t = r.denied ? deniedLines(r.denied) : traceLines(r.reads);
         return { ...r, step: { title: TOOL_TITLE[name as ToolName], run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${r.head}${r.more ? `, ${r.items.length} listed` : ""}`, ...r.facts] } };
       } catch (e) {
         console.error(`[ask] ${name} failed: ` + String((e as Error)?.message ?? e).slice(0, 200));
