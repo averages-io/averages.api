@@ -27,6 +27,7 @@ export const HEALTH_SERVICES = [
   "calendar",
   "pictures",
   "ai-search",
+  "ai-ask",
 ] as const;
 export type HealthService = (typeof HEALTH_SERVICES)[number];
 
@@ -100,6 +101,7 @@ export const HEALTH_MESSAGES: Record<HealthService, string> = {
   calendar: "Calendar sync isn't updating right now.",
   pictures: "Profile pictures and backgrounds may not load right now.",
   "ai-search": "A.I. search can't download right now. Search works as before.",
+  "ai-ask": "Ask A.I. isn't answering right now. Search works as before.",
 };
 const HEALTH_NAMES: Record<HealthService, string> = {
   "schoology-signin": "signing in",
@@ -112,6 +114,7 @@ const HEALTH_NAMES: Record<HealthService, string> = {
   calendar: "calendar sync",
   pictures: "profile pictures",
   "ai-search": "A.I. search",
+  "ai-ask": "Ask A.I.",
 };
 
 /** The banner's line for what's down, or "" when nothing is. */
@@ -200,13 +203,15 @@ export interface HealthChecks {
   onedrive: boolean;
   /** A.I. search's files (null: not checked, "off"). */
   aiSearch?: (() => Promise<HealthAnswer>) | null;
+  /** Ask A.I.'s check: a tiny Workers AI call (null: not checked, "off"). */
+  aiAsk?: (() => Promise<unknown>) | null;
 }
 
 /** One round: every part at once. */
 export async function runChecks(c: HealthChecks): Promise<Partial<Record<HealthService, HealthAnswer>>> {
   const f = c.fetcher ?? fetch;
   const own = (run: (() => Promise<unknown>) | null) => (run ? works(run) : Promise.resolve<HealthAnswer>("off"));
-  const [signin, schoology, canva, gdrive, onedrive, sync, notifications, calendar, pictures, aiSearch] = await Promise.all([
+  const [signin, schoology, canva, gdrive, onedrive, sync, notifications, calendar, pictures, aiSearch, aiAsk] = await Promise.all([
     c.signin ? c.signin().catch((): HealthAnswer => "down") : Promise.resolve<HealthAnswer>("off"),
     reachable("https://api.schoology.com/v1/users/me", f, {}, c.retryMs),
     c.canva ? reachable("https://api.canva.com/rest/v1/users/me", f, {}, c.retryMs) : Promise.resolve<HealthAnswer>("off"),
@@ -217,8 +222,9 @@ export async function runChecks(c: HealthChecks): Promise<Partial<Record<HealthS
     own(c.calendar),
     own(c.pictures),
     c.aiSearch ? c.aiSearch().catch((): HealthAnswer => "down") : Promise.resolve<HealthAnswer>("off"),
+    own(c.aiAsk ?? null),
   ]);
-  return { "schoology-signin": signin, schoology, canva, gdrive, onedrive, sync, notifications, calendar, pictures, "ai-search": aiSearch };
+  return { "schoology-signin": signin, schoology, canva, gdrive, onedrive, sync, notifications, calendar, pictures, "ai-search": aiSearch, "ai-ask": aiAsk };
 }
 
 /* ── where it's kept: HealthStore, one for the whole app ───────────────── */

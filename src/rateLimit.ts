@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "apply" | "applyCode" | "applyVerify" | "emailCode" | "emailVerify" | "translate" | "links" | "csp";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "apply" | "applyCode" | "applyVerify" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "csp";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -35,6 +35,8 @@ export const RATE_RULES: Record<RateRule["name"], RateRule> = {
   emailVerify: { name: "emailVerify", limit: 20, windowMs: 10 * MINUTE, by: "student", binding: "RATE_LIMIT_APPLY_VERIFY" },
   // Advanced translation's server fallback (src/translate.ts): up to 40 texts a request
   translate: { name: "translate", limit: 20, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_TRANSLATE" },
+  // Ask A.I. (src/ask.ts): one model call each; the daily limit is separate
+  ask: { name: "ask", limit: 10, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_ASK" },
   // link previews and their pictures (src/linkPreview.ts): each one is a fetch of another site, so one account can't
   // turn the API into a crawler. A message thread shows a few at a time.
   // the app's CSP reports (POST /csp-report): no session, so per address; a page with many violations sends a burst
@@ -77,6 +79,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (under(path, "/media")) return RATE_RULES.media;
   if (under(path, "/billing")) return RATE_RULES.billing;
   if (path === "/translate") return RATE_RULES.translate;
+  if (path === "/ai/ask") return RATE_RULES.ask;
   if (under(path, "/calendar")) return method === "GET" && path.endsWith(".ics") ? null : RATE_RULES.billing;
   return null;
 }

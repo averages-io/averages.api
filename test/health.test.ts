@@ -34,7 +34,7 @@ console.log("\none round");
   const byHost: Record<string, number> = { "api.schoology.com": 401, "api.canva.com": 502, "www.googleapis.com": 401, "graph.microsoft.com": 401 };
   const f = async (url: string) => new Response("", { status: byHost[new URL(url).hostname] ?? 200 });
   const got = await runChecks({ fetcher: f as any, retryMs: 0, signin: async () => "ok", sync: async () => null, notifications: async () => { throw new Error("x"); }, calendar: null, pictures: async () => ({}), canva: true, gdrive: true, onedrive: false });
-  check("each part answered", got, { "schoology-signin": "ok", schoology: "ok", canva: "down", gdrive: "ok", onedrive: "off", sync: "ok", notifications: "down", calendar: "off", pictures: "ok", "ai-search": "off" });
+  check("each part answered", got, { "schoology-signin": "ok", schoology: "ok", canva: "down", gdrive: "ok", onedrive: "off", sync: "ok", notifications: "down", calendar: "off", pictures: "ok", "ai-search": "off", "ai-ask": "off" });
 }
 
 console.log("\nA.I. search's files");

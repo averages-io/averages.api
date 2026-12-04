@@ -173,6 +173,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
+import { ask, checkAskBody, memoryCounter, piecesFrom, questionAllowed, EMBED_MODEL } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -1157,6 +1158,50 @@ app.post("/translate", requireSession, async (c) => {
   const req = checkTranslateBody(body);
   if ("error" in req) return c.json({ error: req.error }, 400);
   return c.json({ texts: await translateAll(c.env.AI, req.to, req.texts, req.from) });
+});
+
+// Ask A.I. (src/ask.ts): Plus only. Reads only what the student allowed (`perms`), for this one request; keeps nothing.
+const askCounter = memoryCounter();
+app.post("/ai/ask", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "not_available_under_13" }, 403);
+  c.header("Cache-Control", "private, no-store");
+  if (!schoolFeature(c.env, "ai-ask", session)) return c.json({ error: "feature_off", feature: "ai-ask" }, 503);
+  let plus = !plusRequired(c.env as any);
+  if (!plus) {
+    try { plus = await hasPlusNow(c.env as any, session.uid, c.req.url); } catch { plus = false; }
+  }
+  if (!plus) return c.json({ error: "plus_required" }, 403);
+  if (!c.env.AI) return c.json({ error: "ask_unavailable" }, 503);
+  let body: unknown;
+  try { body = await c.req.json(); } catch { return c.json({ error: "invalid_body" }, 400); }
+  const req = checkAskBody(body);
+  if ("error" in req) return c.json({ error: req.error }, 400);
+  // the question is checked before anything is read or sent on
+  if (!questionAllowed(req.question)) return c.json({ error: "question_not_allowed" }, 403);
+  let pieces: ReturnType<typeof piecesFrom> = [];
+  try {
+    if (!isGoogle(session) && req.perms.length) {
+      const needCourses = req.perms.includes("courses") || req.perms.includes("grades") || req.perms.includes("assignments");
+      const [sections, grades] = needCourses ? await Promise.all([getSections(session.uid, session), req.perms.includes("grades") || req.perms.includes("courses") ? getGrades(session.uid, session).catch(() => []) : Promise.resolve([])]) : [[], []];
+      const { COURSES } = adaptCourses(sections, grades);
+      const bySection: Record<string, any[]> = {};
+      if (req.perms.includes("assignments")) {
+        await Promise.all(sectionIds(sections).slice(0, 12).map(async (id) => {
+          try { bySection[id] = await getAssignments(id, session); } catch { bySection[id] = []; }
+        }));
+      }
+      pieces = piecesFrom(COURSES, bySection, req.perms);
+    }
+  } catch {
+    return c.json({ error: "ask_unavailable" }, 503);
+  }
+  const r = await ask({ ai: c.env.AI as any, counter: askCounter }, session.uid, req, pieces);
+  if ("error" in r) return c.json({ error: r.error }, r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503);
+  return c.json(r);
 });
 
 app.post("/sync/seen", requireSession, async (c) => {
@@ -2916,6 +2961,8 @@ export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: 
       onedrive: !!cloud.microsoft && on("onedrive-integration"),
       // checked even while its switch is off: the Averages.io school uses it then (SCHOOL_WHEN_OFF)
       aiSearch: aiSearchCheck((env as any).AI_FILES, fetcher),
+      // a tiny embedding call: the cheapest thing Ask A.I.'s Workers AI does
+      aiAsk: (env as any).AI ? () => (env as any).AI.run(EMBED_MODEL, { text: ["ok"] }) : null,
     });
     const store = healthStore(env as any, false);
     if (!store) return;

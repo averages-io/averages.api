@@ -30,10 +30,14 @@ export const DEFAULTS = {
   // Off = only the Averages.io school sees them (same list as server-translate); on = every student.
   // Turn on in Flagship, or with FEATURES_ON="windowed-themes".
   "windowed-themes": false,
+  // Ask A.I.: POST /ai/ask, a server answer (IBM Granite 4.0 H Micro on Workers AI) for Averages Plus students.
+  // Off = only the Averages.io school (same list as server-translate); on = every student. Turn on in Flagship,
+  // or with FEATURES_ON="ai-ask". Stays off until the privacy policy and App Center listing are updated.
+  "ai-ask": false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
-export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "windowed-themes"];
+export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "ai-ask", "windowed-themes"];
 
 export type FeatureKey = keyof typeof DEFAULTS;
 export type Features = Record<FeatureKey, boolean>;
