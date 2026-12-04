@@ -171,7 +171,7 @@ import {
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
 import { ACCESS_DENIED, cmd, parseLine, toolCmd } from "./shellCmd.ts";
-import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputRows, OVERVIEW_TOOL, PASS_TTL, type Box } from "./aiPass.ts";
+import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputData, outputRows, OVERVIEW_TOOL, PASS_TTL, type Box } from "./aiPass.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1502,8 +1502,9 @@ app.post("/ai/sh", async (c) => {
     if (!countCommand(tok.passId)) return tooMany();
     if (target === "/drive/drafts") {
       if (p.name !== "dir" || !tok.boxes.includes("drafts")) return denied();
-      noteRead(tok.passId, tok.row);
-      return c.json({ drafts: await draftRows(c, tok.uid) });
+      const drafts = await draftRows(c, tok.uid);
+      noteRead(tok.passId, tok.row, line, { drafts });
+      return c.json({ drafts });
     }
     const path = target.slice("/schoology".length);
     if (!/^(\/[A-Za-z0-9_]+)+$/.test(path) || p.pos.length !== 1 || p.name !== (/\/\d+$/.test(path) ? "cat" : "dir") || !mayRead(path, tok.uid, tok.boxes)) return denied();
@@ -1513,7 +1514,7 @@ app.post("/ai/sh", async (c) => {
     const creds = { ...(tok.session as SessionData), trace, noWait: true };
     try {
       const v = await schoologyGet(path, creds as any, query);
-      noteRead(tok.passId, tok.row);
+      noteRead(tok.passId, tok.row, line, v);
       if (trace[0]?.reused) c.header("X-Reused", "1");
       return c.json(v as any);
     } catch (e) {
@@ -1534,8 +1535,9 @@ app.post("/ai/sh", async (c) => {
     // the student's own clock (sent by /ai/ask, which knows their zone), so `date` says their today
     const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: wallClock(Date.now(), safeTimeZone(c.req.header("x-student-tz"), (c.req.raw as any)?.cf?.timezone)), patient: (f) => f() };
     const r = await runTool(tool, args, ctx);
-    noteUse(pass.id, line, true, true);
-    return c.json({ result: { head: r.head, items: r.items, more: r.more, facts: r.facts } });
+    const result = { head: r.head, items: r.items, more: r.more, facts: r.facts };
+    noteUse(pass.id, line, true, true, { result });
+    return c.json({ result });
   };
   if (p.name === "date" && !p.pos.length) return answerHere("today", p.kv);
   if (p.name === "calc" && p.pos.length <= 1) return answerHere("calculate", { ...p.kv, ...(p.pos.length ? { expression: p.pos[0] } : {}) });
@@ -1547,7 +1549,7 @@ app.post("/ai/sh", async (c) => {
     const found = await rankTools(c.env.AI as any, String(p.kv.search).slice(0, 600), ALL_TOOLS, docs);
     return found ? c.json(found) : c.json({ error: "tool_search_unavailable" }, 503);
   }
-  if (p.name === "ls" && target === "/ai/outputs" && p.pos.length === 1) return c.json({ rows: outputRows(pass.id) });
+  if (p.name === "ls" && target === "/ai/outputs" && p.pos.length === 1) return c.json({ rows: outputRows(pass.id), outputs: outputData(pass.id) });
 
   // a lookup: `use <tool> …` (or `ls <folder>`), checked against the pass; a token for its reads when it's allowed
   const tool = p.name === "use" ? p.pos[0] : p.name === "ls" ? "ls" : "";

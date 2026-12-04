@@ -92,8 +92,11 @@ export const allowedBoxes = (choice: AskChoice | null): Box[] => (choice?.on ? c
 
 // ---------- `ls /ai/outputs`: the lookups run under a pass ----------
 
-type Row = { line: string; ok: boolean; reads: number; answered?: boolean };
-const LOG = new Map<string, { exp: number; rows: Row[]; sent: number }>();
+type Got = { cmd: string; data: unknown };
+type Row = { line: string; ok: boolean; reads: number; answered?: boolean; got: Got[] };
+/** The most data one pass keeps for `ls /ai/outputs`, in characters of JSON: past it, a read is counted but not kept. */
+export const OUTPUTS_MAX = 2_000_000;
+const LOG = new Map<string, { exp: number; rows: Row[]; sent: number; size: number }>();
 /** The most commands one pass can send: about four times what one question needs (45 Schoology reads, a few lookups). */
 export const SH_PER_PASS = 200;
 /** Counts a command sent with a pass (or one of its tokens); false once it's over SH_PER_PASS. */
@@ -102,18 +105,33 @@ const logOf = (passId: string) => {
   const now = Date.now();
   for (const [k, v] of LOG) if (v.exp < now) LOG.delete(k);
   let l = LOG.get(passId);
-  if (!l) { l = { exp: now + PASS_TTL * 1000, rows: [], sent: 0 }; LOG.set(passId, l); }
+  if (!l) { l = { exp: now + PASS_TTL * 1000, rows: [], sent: 0, size: 0 }; LOG.set(passId, l); }
   return l;
 };
 /** Notes a lookup asked for under a pass; its row number goes in the lookup's token. */
-export function noteUse(passId: string, line: string, ok: boolean, answered = false): number {
+export function noteUse(passId: string, line: string, ok: boolean, answered = false, data?: unknown): number {
   const l = logOf(passId);
   if (l.rows.length >= 40) return -1;
-  return l.rows.push({ line: line.replace(/^use /, ""), ok, reads: 0, answered }) - 1;
+  const i = l.rows.push({ line: line.replace(/^use /, ""), ok, reads: 0, answered, got: [] }) - 1;
+  if (answered && data !== undefined) keep(l, l.rows[i], line, data);
+  return i;
 }
-export function noteRead(passId: string, row: number): void {
-  const r = LOG.get(passId)?.rows[row];
-  if (r) r.reads++;
+/** Notes a read made with a lookup's token, and keeps what it got (for `ls /ai/outputs`) until the pass ends. */
+export function noteRead(passId: string, row: number, cmd?: string, data?: unknown): void {
+  const l = LOG.get(passId), r = l?.rows[row];
+  if (!l || !r) return;
+  r.reads++;
+  if (cmd !== undefined) keep(l, r, cmd, data);
+}
+const keep = (l: { size: number }, r: Row, cmd: string, data: unknown) => {
+  const n = JSON.stringify(data ?? null).length;
+  if (l.size + n > OUTPUTS_MAX) return;
+  l.size += n;
+  r.got.push({ cmd, data });
+};
+/** Each lookup run under a pass, and what it got: Schoology's replies as they came (or the API's own answer). */
+export function outputData(passId: string): { lookup: string; status: string; got: Got[] }[] {
+  return (LOG.get(passId)?.rows ?? []).map((r) => ({ lookup: r.line, status: !r.ok ? "403 Access denied" : r.answered ? "answered" : "granted", got: r.got }));
 }
 /** One line per lookup: `find_assignments class="Spanish 2A"  granted · 3 reads`, `get_gpa  403 Access denied`. */
 export function outputRows(passId: string): string[] {

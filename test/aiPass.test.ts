@@ -182,6 +182,9 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   check("every read shown is a request the API made (all but the setup's class list), in the same number", reads.sort(), fetched.map((f) => readCmd(f)).filter((l) => !/\/users\/\d+\/sections/.test(l)).sort());
   check("ls /ai/outputs lists the API's own record of the lookups", byTitle("Checked the results")?.out.slice(0, 2), ["list_classes  granted · 1 read", "find_assignments  granted · 2 reads"]);
   const cmds = (st: any) => String(st.run).split("\n").filter((l: string) => l.startsWith("$ ") && !l.startsWith("$ sleep "));
+  { const o = JSON.parse(byTitle("Checked the results")?.res?.[0]?.body ?? "{}").outputs ?? [];
+    const fa = o.find((x: any) => /^find_assignments/.test(x.lookup));
+    check("ls /ai/outputs returns what each lookup got: Schoology's replies as they came", [o.length, fa?.status, fa?.got?.length, Array.isArray(fa?.got?.[0]?.data?.assignment)], [2, "granted", 2, true]); }
   check("each command in a step has the API's reply, in order", steps.filter((st) => st.run).every((st) => JSON.stringify((st.res ?? []).map((x: any) => x.cmd)) === JSON.stringify(cmds(st))), true);
   check("a read the question already made (the class list) isn't sent to Schoology again", fetched.filter((f) => /\/users\/\d+\/sections/.test(readCmd(f))).length, 1);
   check("a read's reply is Schoology's answer as the API sent it", Array.isArray(JSON.parse(look?.res?.[0]?.body ?? "{}").assignment), true);
