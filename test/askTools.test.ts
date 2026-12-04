@@ -1,7 +1,7 @@
 // Ask A.I.'s lookups (src/askTools.ts) over a made-up Schoology student; Schoology is faked here.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/askTools.test.ts
 
-import { allowedTools, calc, classesNamed, deniedOut, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
+import { allowedTools, calc, classesNamed, cleanSchoolDates, deniedOut, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
 import type { TraceEntry } from "../src/schoology.ts";
 import { readCmd, toolCmd } from "../src/shellCmd.ts";
 
@@ -41,6 +41,12 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   if (d) return json({ document: d[1] === "11" ? [{ id: "701", title: "Syllabus", attachments: { files: { file: [{ id: "9701", title: "syllabus.pdf", filename: "syllabus.pdf" }] } } },
     { id: "702", title: "Unit 1 Notes", attachments: { files: { file: [{ id: "9702", title: "Unit 1 Notes.docx", filename: "Unit 1 Notes.docx" }] } } },
     { id: "704", title: "Loose Handout", attachments: { links: { link: [{ id: "9704", title: "Handout", url: "https://example.com" }] } } }] : d[1] === "13" ? [{ id: "801", title: "Vocab List" }] : [] });
+  // the calendar (Dec 2026): a class exam (an event, not an assignment), a due date, a club event
+  if (u.pathname === `/v1/users/${UID}/events`) return json({ event: [
+    { id: "5001", title: "Unit 3 Exam", start: "2026-12-04 00:00:00", all_day: 1, type: "event", section_id: "11" },
+    { id: "5002", title: "HW 5.1 Exponentials", start: "2026-12-07 23:59:00", type: "assignment", section_id: "12", assignment_id: "5002" },
+    { id: "5003", title: "Spanish Club", start: "2026-12-09 15:00:00", type: "event", section_id: "13" }] });
+  if (u.pathname === "/v1/sections/13/events") return json({ event: [{ id: "5003", title: "Spanish Club", start: "2026-12-09 15:00:00", type: "event", section_id: "13" }] });
   return json({}, 404);
 }) as typeof fetch;
 
@@ -54,7 +60,7 @@ const titles = (r: { items: { title: string }[] }) => r.items.map((x) => x.title
 console.log("\nwhich lookups are offered");
 check("only what was allowed", allowedTools(["courses", "grades"], false).filter((n) => !["ls", "open_item", "search", "today", "calculate", "letter_for", "ask_back", "list_tools", "available_permissions"].includes(n)), ["list_classes", "class_summary", "class_schedule", "grade_breakdown", "what_it_takes", "what_if", "grade_trend"]);
 check("messages with its own switch", allowedTools(["assignments"], true).includes("find_messages") && !allowedTools(["assignments"], false).includes("find_messages"), true);
-check("every permission has a lookup", allowedTools(["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates"], true).length, 36);   // with list_tools and available_permissions
+check("every permission has a lookup", allowedTools(["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates"], true).length, 37);   // with list_tools and available_permissions
 check("specs in the tools shape", (toolSpecs(["get_gpa"])[0] as any).function.name, "get_gpa");
 
 console.log("\nclass names");
@@ -261,7 +267,7 @@ console.log("\nabout Ask A.I. itself (Dec 2026)");
   const tools = await run("list_tools");
   check("list_tools: everything it can do, no Schoology request", [tools.items.length, tools.more, tools.reads.length], [18, 0, 0]);
   check("list_tools: a ready one has a question to try", tools.items[0], { title: "Your grade in each class", kind: "link", href: "https://app.averages.io/IS/settings?section=ai&model=ask-ai", sub: 'Try: "what\'s my grade in Spanish?"' });
-  check("list_tools: an off one names its box", tools.items.find((x) => x.title === "Your calendar")?.sub, 'Off: turn on "Read your calendar"');
+  check("list_tools: an off one names its box", tools.items.find((x) => x.title.startsWith("Your calendar"))?.sub, 'Off: turn on "Read your calendar"');
   check("list_tools: the count of ready ones is said", /^Ask A\.I\. answers .* (\d+) of the 18 things it can do are ready/.test(tools.facts[0]), true);
   check("list_tools: what it can't do", /can't change anything in Schoology/.test(tools.facts[1]), true);
   const boxes = await run("available_permissions");
@@ -270,6 +276,57 @@ console.log("\nabout Ask A.I. itself (Dec 2026)");
   check("available_permissions: what an on box reads", boxes.items[0].sub, "On · class names, periods, teachers and each class's grade");
   check("available_permissions: the count", boxes.facts[0].startsWith("3 of the 12 boxes are on. On: Read your courses, Read your grades, Read your assignments. Off: Read your calendar"), true);
   check("both need no box", [(await run("list_tools", [])).items.length, (await run("available_permissions", [])).items.length], [18, 12]);
+}
+
+console.log("\nsearch_calendar");
+{
+  // the school calendar the student imported: one row a day, a break's weekdays only
+  const raw = [
+    ...["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"].map((date, i) => ({ id: `up${i}`, t: "Winter Recess", kind: "off", date, desc: "", file: "cal.pdf" })),
+    { id: "upa", t: "End of Second Quarter", kind: "event", date: "2026-12-17", desc: "" },
+    { id: "upb", t: "Martin Luther King Jr. Day", kind: "off", date: "2027-01-18", desc: "" },
+    { id: "bad", t: "No date", kind: "off", date: "soon" }, "junk",
+  ];
+  const dates = cleanSchoolDates(raw)!;
+  check("school dates: only well-formed days", [dates.length, dates[0]], [12, { t: "Winter Recess", kind: "off", date: "2026-12-21", desc: "" }]);
+  check("school dates: not a list is none", cleanSchoolDates({}), null);
+  const go = async (args: Record<string, unknown>, perms: readonly string[] = [...ALL, "calendar"], list: typeof dates | null = dates) => {
+    const { ctx, rd } = mk(perms); (ctx as any).schoolDates = async () => { if (!list) throw new Error("down"); return list; };
+    const before = seen.length; const r = await runTool("search_calendar", args, ctx, rd); return { r, reads: seen.slice(before) };
+  };
+  const off = await go({ type: "day_off" });
+  check("days off: a break is one row, its days counted", off.r.items.map((x) => [x.title, x.sub]), [
+    ["Winter Recess", "Dec 21 to Jan 1 · 10 school days · No school · in 17 days · School calendar"],
+    ["Martin Luther King Jr. Day", "Mon, Jan 18 · No school · in 45 days · School calendar"]]);
+  check("days off: nothing read from Schoology", off.reads, []);
+  check("days off: by name", titles((await go({ type: "day_off", text: "winter" })).r), ["Winter Recess"]);
+  check("days off: none in a week", (await go({ type: "day_off", when: "this_week" })).r.head, "Nothing found: days off in the next 7 days.");
+  check("days off: no import says how to add one", (await go({ type: "day_off" }, [...ALL, "calendar"], [])).r.facts[0].startsWith("No school calendar has been imported."), true);
+  const all = await go({ when: "this_month" });
+  check("everything: Schoology's and the school's, soonest first", all.r.items.map((x) => x.title), ["Unit 3 Exam", "HW 5.1 Exponentials", "Spanish Club", "End of Second Quarter", "Winter Recess"]);
+  check("everything: the exam is a test on its day", all.r.items[0].sub, "Fri, Dec 4 · Test · today · AP Human Geog A");
+  check("tests: the exam event counts", titles((await go({ type: "test" })).r), ["Unit 3 Exam"]);
+  check("school calendar only: no Schoology read", (await go({ source: "school_calendar", type: "event" })).reads, []);
+  check("schoology only", titles((await go({ source: "schoology", when: "this_week" })).r), ["Unit 3 Exam", "HW 5.1 Exponentials", "Spanish Club"]);
+  check("one class: Schoology's, for that class", titles((await go({ class: "spanish", when: "this_month" })).r), ["Spanish Club"]);
+  const xmas = await go({ date: "Dec 25" });
+  check("one day: inside a break, no school", [xmas.r.head, xmas.r.items.map((x) => x.title), xmas.r.facts.at(-1)], ["On your calendar on Fri, Dec 25, soonest first (1)", ["Winter Recess"], "No school on Fri, Dec 25: it's a day off on the school calendar."]);
+  check("one day: a weekday with nothing off is a school day", (await go({ date: "2026-12-15" })).r.facts.at(-1), "Tue, Dec 15 isn't a day off on the school calendar, so it's a school day.");
+  check("one day: a weekday name is the next one", (await go({ date: "monday" })).r.facts.at(-1), "Mon, Dec 7 isn't a day off on the school calendar, so it's a school day.");
+  check("one day: a weekend", (await go({ date: "Dec 6" })).r.facts.at(-1), "Sun, Dec 6 is a weekend.");
+  check("needs the calendar box", (await go({}, ALL)).r.head.startsWith('Ask A.I. isn\'t allowed to read this: "Read your calendar"'), true);
+}
+
+console.log("\nfind_files: every file");
+{
+  const D = Date.UTC(2026, 11, 3, 15);
+  const rows = [{ app: "canva" as const, name: "Vocab poster", from: "sheet0.pdf", section: "13", assignment: "1301", ext: "", createdAt: D - 86_400_000, editedAt: D }];
+  const go = async (args: Record<string, unknown>, perms: readonly string[] = [...ALL, "files", "drafts"]) => { const { ctx, rd } = mk(perms); (ctx as any).drafts = async () => rows; return runTool("find_files", args, ctx, rd); };
+  const any = await go({});
+  check("files: class files and drafts together", [any.items.some((x) => x.title === "syllabus.pdf"), any.items.some((x) => x.title === "Vocab poster"), any.facts[0]], [true, true, "Searched class files and Canva and Google Drive drafts."]);
+  check("files: Canva's are the drafts", (await go({ app: "canva" })).items.map((x) => [x.title, x.sub]), [["Vocab poster", "Canva design · Spanish 2A · edited Dec 3"]]);
+  check("files: drafts off, class files only", (await go({}, [...ALL, "files"])).items.some((x) => x.title === "Vocab poster"), false);
+  check("files: drafts asked for but off says so", (await go({ from: "drafts" }, [...ALL, "files"])).facts[0].startsWith("Drafts weren't shared"), true);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -57,7 +57,7 @@ export interface Piece {
 }
 
 export type AskTurn = { q: string; a: string };
-export type AskBody = { question: string; rows: string[]; useMessages: boolean; lang: string; perms: Perm[]; history: AskTurn[] };
+export type AskBody = { question: string; rows: string[]; useMessages: boolean; lang: string; perms: Perm[]; history: AskTurn[]; /** the school calendar dates the app has (null: it sent none) */ calendarDates: unknown[] | null };
 
 /** One thing the server did for the answer, shown under "Used N steps": what it ran and what came back. */
 export interface AskStep {
@@ -99,7 +99,10 @@ export function checkAskBody(body: unknown): AskBody | { error: string } {
     }
     history = (h as AskTurn[]).map((t) => ({ q: t.q.replace(/\s+/g, " ").trim(), a: t.a.trim() })).filter((t) => t.q && t.a && questionAllowed(t.q) && answerAllowed(t.a));
   }
-  return { question, rows, useMessages: b.useMessages === true, lang, perms, history };
+  // the dates the student imported from their school's calendar (they're on the device): checked by search_calendar
+  const cd = (b as { calendarDates?: unknown }).calendarDates;
+  if (cd !== undefined && (!Array.isArray(cd) || cd.length > 600)) return { error: "invalid_body" };
+  return { question, rows, useMessages: b.useMessages === true, lang, perms, history, calendarDates: Array.isArray(cd) ? cd : null };
 }
 
 // Words Ask A.I. never takes or says: slurs, swearing, explicit and self-harm words, in any spelling a student might
@@ -669,10 +672,15 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   for (const c of calls) if (c.name === "find_teachers" && /\b(e-?mails?|contact|reach)\b/i.test(q)) c.args.with_email = true;
   if (calls.length > 1 && !/\b(comments?|commented|feedback|said|say|says|wrote|notes?)\b/i.test(q)) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "teacher_comments") calls.splice(i, 1);
   // "what drafts do I have open": the Drafts list (Canva designs and Google Drive files started from assignments)
-  if (/\bdrafts?\b/i.test(q) && !/\b(final draft|rough draft|first draft|second draft)\b/i.test(q) && can("find_drafts")) {
+  // "what are my canva files", "my google docs": the same list (the student's own Canva and Google Drive files)
+  const appQ = /\bcanva\b/i.test(q) ? "canva" : /\bgoogle\s+(?:drive|docs?|slides|sheets?)\b|\bmy\s+(?:drive|docs|slides|sheets)\b/i.test(q) ? "gdrive" : "";
+  const turnedQ = /\b(submit\w*|turned in|turn-?ins?|handed in|uploaded)\b/i.test(q);
+  if (((/\bdrafts?\b/i.test(q) && !/\b(final draft|rough draft|first draft|second draft)\b/i.test(q)) || (appQ && !turnedQ)) && can("find_drafts")) {
     const app = /\bcanva\b/i.test(q) ? "canva" : /\b(google|drive|docs?|slides|sheets?)\b/i.test(q) ? "gdrive" : "";
     only("find_drafts", app ? { app } : {});
   }
+  // "show me all my files": class files and drafts together
+  else if (/\b(?:all\s+(?:of\s+)?my|my)\s+files\b/i.test(q) && !/\b(class|course|teachers?)\b/i.test(q) && has("find_files")) for (const c of calls) if (c.name === "find_files" && !c.args.from) c.args.from = "any";
   // "what did Ms. Bennett say about my essay extension": that message conversation
   const said = q.match(/\bwhat did ((?:mr|ms|mrs|miss|mx|dr|sr|sra|srta|prof)\.?\s*[\p{L}'-]+|my [\p{L} ]{2,30}?teacher|my teacher)\s+(?:say|said|write|wrote|send|sent|tell me|reply)(?:\s+(?:about|on|regarding|to)\s+(.{2,60}?))?\s*\??$/iu);
   // "what did my teacher say", with no topic and no name: what teachers posted and sent lately, in every class (or the one
@@ -715,7 +723,19 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "when is that assignment due" with nothing before it: which one? (never a search for "that assignment")
   const pointer = (t: string) => /^(?:that|this|it|the same|that one|this one)(?:\s+(?:assignment|one|test|quiz|essay|project|lab|homework))?$/i.test(clean(t));
   if (m && pointer(m[1]) && !last && can("ask_back")) calls.splice(0, calls.length, { name: "ask_back", args: { question: "Which assignment do you mean?" } });
-  else if (m && !pointer(m[1])) only("find_assignments", { name: clean(m[1]) });
+  else if (m && !pointer(m[1])) {
+    only("find_assignments", { name: clean(m[1]) });
+    // "when is the unit 3 exam": it can be a calendar event, not an assignment
+    if (can("search_calendar")) calls.push({ name: "search_calendar", args: { text: clean(m[1]), when: "any" } });
+  }
+  // "when is the unit 3 exam", "when's the spanish club meeting": an assignment, or an event on the calendar
+  else if (!m && can("search_calendar")) {
+    const w = q.match(/\bwhen(?:'s|s| is| are)\s+(?:the |my |our )?(?:next )?(.{3,60}?)\s*\??$/i)?.[1];
+    if (w && !pointer(w) && (kindIn(w) || /\b(events?|meetings?|games?|assembl(y|ies)|dances?|conferences?|trips?|club|fair|concert|practice|night|presentation|deadline)\b/i.test(w))) {
+      only("find_assignments", { name: clean(w) });
+      calls.push({ name: "search_calendar", args: { text: clean(w), when: "any" } });
+    }
+  }
   // "what do I have due this week": the assignments due then, soonest first
   // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
   // calendar's events beside the assignments
@@ -730,6 +750,25 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
       only("find_assignments", { due: win, sort: "soonest", ...(k ? { kind: k } : {}) });
       if (cal) calls.push({ name: "find_events", args: { when: win } });
     }
+  }
+  // "when is winter break", "is there school on Monday", "next day off": the school calendar the student imported
+  const offQ = /\b(breaks?|recess|vacation|holidays?|days? off|no school|school (?:closed|out)|long weekend|minimum day|early (?:release|dismissal)|in-?service|teacher work ?day|is there school|do (?:i|we) have school)\b/i;
+  if (offQ.test(q) && !/\b(brain|lunch|snack|water)\s+break\b/i.test(q) && can("search_calendar")) {
+    const named0 = q.match(/\b(winter|spring|summer|fall|autumn|thanksgiving|christmas|holiday|mid-?winter|february|presidents'?|easter|memorial|labor|veterans'?|mlk|martin luther king)\b/i)?.[1];
+    const w = winOf(q) || (/\bnext month\b/i.test(q) ? "next_month" : /\bthis month\b/i.test(q) ? "this_month" : "upcoming");
+    const day = /\b(minimum day|early (?:release|dismissal))\b/i.test(q) ? "event" : /\b(is there school|do (?:i|we) have school)\b/i.test(q) ? "any" : "day_off";
+    // "is there school on Dec 25", "do we have school monday": that one day
+    const on = q.match(/\b(?:on\s+)?((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}\/\d{1,2}|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?)\b/i)?.[1];
+    only("search_calendar", { type: day, ...(on ? { date: on.replace(/(st|nd|rd|th)$/i, "") } : { when: w }), ...(named0 ? { text: named0 } : {}), source: "school_calendar" });
+  }
+  // "what's on my calendar this month", "any events next month": the whole calendar for that month
+  else if (/\b(calendar|events?)\b/i.test(q) && /\b(this|next) month\b/i.test(q) && can("search_calendar") && !calls.some((c) => ["search_calendar", "find_events"].includes(c.name) && c.args.when)) {
+    only("search_calendar", { when: /\bnext month\b/i.test(q) ? "next_month" : "this_month" });
+  }
+  // "when does the quarter end", "when is the last day of school": the school calendar's own events
+  else if (/\b(quarter|semester|trimester|grading period|term)\s+(?:end|ends|ending|over|start|starts|begin|begins)\b|\b(?:end|start|beginning) of (?:the )?(?:\w+ )?(quarter|semester|trimester|term|grading period|school year)\b|\b(?:last|first) day of school\b/i.test(q) && can("search_calendar")) {
+    const t = q.match(/\b(quarter|semester|trimester|term|grading period|school)\b/i)?.[1] ?? "";
+    only("search_calendar", { type: "event", when: "any", source: "school_calendar", ...(t && t.toLowerCase() !== "school" ? { text: t } : {}) });
   }
   // "what's the average of my quiz scores": worked out by our code, every graded one counted
   if (/\b(average|mean)\b/i.test(q) && /\b(scores?|grades?|marks?|quiz(zes)?|tests?|exams?|assignments?|homework|labs?|essays?)\b/i.test(q) && !/\bgpa\b/i.test(q)) {
@@ -751,8 +790,10 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   if (calls.length > 1 && !/\b(class|classes|courses?|grades?|schedule|periods?)\b/i.test(q)) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "list_classes") calls.splice(i, 1);
   // asking back only when nothing else was picked and the question doesn't name a class
   if (calls.length > 1 || named.length) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "ask_back") calls.splice(i, 1);
+  // the calendar is searched whole: Schoology's and the school calendar the student imported
+  for (const c of calls) if (c.name === "find_events" && can("search_calendar")) c.name = "search_calendar";
   // a class named in the question goes to every lookup that takes one
-  const WITH_CLASS = ["list_classes", "find_assignments", "find_events", "find_files", "find_materials", "find_turnins", "find_teachers", "find_updates", "open_item", "search", "find_drafts",
+  const WITH_CLASS = ["list_classes", "find_assignments", "find_events", "search_calendar", "find_files", "find_materials", "find_turnins", "find_teachers", "find_updates", "open_item", "search", "find_drafts",
     "recent_grades", "missing_work", "upcoming_tests", "next_due", "study_plan", "class_summary", "grade_breakdown", "what_it_takes", "what_if", "grade_trend", "teacher_comments",
     "predicted_grades", "gpa_what_if", "check_turnin", "find_discussions"];
   for (const c of calls) if (named.length === 1 && WITH_CLASS.includes(c.name) && !String(c.args.class ?? "").trim()) c.args.class = named[0];
@@ -775,7 +816,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what course material files do I have?": the class files and course materials, in every class unless the question
   // names one (the model would answer an older question in the chat, or keep only one class)
   const filesQ = /\b(course\s+)?materials?\b|\bfiles?\b|\bfolders?\b|\bdocuments?\b|\bhandouts?\b|\bslides?\b|\bpdfs?\b/i.test(q)
-    && !/\b(turn(ed)?\s+in|submit(ted)?|hand(ed)?\s+in|upload(ed)?|drafts?|attach(ed|ments?)|messages?|emails?)\b/i.test(q);
+    && !/\b(turn(ed)?\s+in|submit(ted)?|hand(ed)?\s+in|upload(ed)?|drafts?|attach(ed|ments?)|messages?|emails?|canva|google)\b/i.test(q) && !appQ;
   if (filesQ && !last && !calls.some((c) => ["find_files", "find_materials", "open_item", "ls"].includes(c.name))) {
     const fileWords = /\b(files?|pdfs?|slides?)\b/i.test(q), materialWords = /\b(materials?|folders?|documents?|handouts?)\b/i.test(q);
     const want = [...(materialWords || !fileWords ? ["find_materials"] : []), ...(fileWords ? ["find_files"] : [])].filter(can);

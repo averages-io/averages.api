@@ -169,9 +169,9 @@ import {
   wallClock,
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { ALL_TOOLS, allowedTools, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
+import { ALL_TOOLS, allowedTools, cleanSchoolDates, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
 import { ACCESS_DENIED, cmd, parseLine, toolCmd } from "./shellCmd.ts";
-import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputData, outputRows, OVERVIEW_TOOL, PASS_TTL, type Box } from "./aiPass.ts";
+import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputData, outputRows, OVERVIEW_TOOL, PASS_TTL, keepSchoolDates, schoolDatesOf, type Box } from "./aiPass.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1258,6 +1258,17 @@ app.post("/ai/ask", requireSession, async (c) => {
   const granted = await shJson(grantLine);
   if (granted.status !== 200 || typeof granted.body?.pass !== "string") return c.json({ error: granted.status === 401 ? "session_expired" : "ask_unavailable" }, granted.status === 401 ? 401 : 503);
   const pass: string = granted.body.pass;
+  // the school calendar dates the student imported (on their device; an app from before then sends none, so the synced
+  // copy, when Sync Across Devices is on), kept with this pass for search_calendar's `dir /calendar/school`
+  if (req.perms.includes("calendar")) {
+    let dates = req.calendarDates;
+    if (!dates && c.env.SYNC) {
+      const st = (await loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => null))?.settings as { calendarDates?: unknown; settingsOptions?: { syncAcrossDevices?: unknown } } | null | undefined;
+      if (st && st.settingsOptions?.syncAcrossDevices !== false && Array.isArray(st.calendarDates)) dates = st.calendarDates;
+    }
+    const opened = dates ? await openPass(pass, c.env.SESSION_SECRET).catch(() => null) : null;
+    if (opened && dates) keepSchoolDates(opened.id, cleanSchoolDates(dates) ?? []);
+  }
 
   // what was sent, for the steps (shown to this student only): every read of the question, in order
   const trace: TraceEntry[] = [];
@@ -1287,6 +1298,16 @@ app.post("/ai/ask", requireSession, async (c) => {
         if (r.status === 403) e.denied = true;
         if (r.status !== 200) throw new SchoologyError(`Drafts returned ${r.status}`, r.status);
         return Array.isArray(r.body?.drafts) ? r.body.drafts : [];
+      },
+      // the school calendar dates the app sent, through the API like everything else
+      schoolDates: async () => {
+        const e: TraceEntry = { method: "GET", path: "/calendar/school", status: 0, ms: 0, line: "$ dir /calendar/school" };
+        trace.push(e);
+        const t0 = Date.now(), r = await shJson("dir /calendar/school", token);
+        e.status = r.status; e.ms = Date.now() - t0;
+        if (r.status === 403) e.denied = true;
+        if (r.status !== 200) throw new SchoologyError(`School calendar returned ${r.status}`, r.status);
+        return cleanSchoolDates(r.body?.dates) ?? [];
       },
     };
     return { creds, ctx: lctx, rd: toolReader(lctx) };
@@ -1496,7 +1517,7 @@ app.post("/ai/sh", async (c) => {
   const target = p.pos[0] ?? "";
 
   // a read, with a lookup's token: checked against the paths its boxes may read
-  if ((p.name === "dir" || p.name === "cat") && /^\/(schoology|drive)\//.test(target)) {
+  if ((p.name === "dir" || p.name === "cat") && /^\/(schoology|drive|calendar)\//.test(target)) {
     const tok = await openToolToken(bearer, secret);
     if (!tok) return c.json({ error: "not_authenticated" }, 401);
     if (!countCommand(tok.passId)) return tooMany();
@@ -1506,6 +1527,13 @@ app.post("/ai/sh", async (c) => {
       noteRead(tok.passId, tok.row, line, { drafts });
       return c.json({ drafts });
     }
+    if (target === "/calendar/school") {
+      if (p.name !== "dir" || !tok.boxes.includes("calendar")) return denied();
+      const dates = schoolDatesOf(tok.passId) ?? [];
+      noteRead(tok.passId, tok.row, line, { dates });
+      return c.json({ dates });
+    }
+    if (!target.startsWith("/schoology/")) return denied();
     const path = target.slice("/schoology".length);
     if (!/^(\/[A-Za-z0-9_]+)+$/.test(path) || p.pos.length !== 1 || p.name !== (/\/\d+$/.test(path) ? "cat" : "dir") || !mayRead(path, tok.uid, tok.boxes)) return denied();
     const query = Object.fromEntries(Object.entries(p.kv).map(([k, v]) => [k, String(v)]));

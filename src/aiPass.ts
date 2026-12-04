@@ -96,7 +96,10 @@ type Got = { cmd: string; data: unknown };
 type Row = { line: string; ok: boolean; reads: number; answered?: boolean; got: Got[] };
 /** The most data one pass keeps for `ls /ai/outputs`, in characters of JSON: past it, a read is counted but not kept. */
 export const OUTPUTS_MAX = 2_000_000;
-const LOG = new Map<string, { exp: number; rows: Row[]; sent: number; size: number }>();
+const LOG = new Map<string, { exp: number; rows: Row[]; sent: number; size: number; school?: unknown[] }>();
+/** The school calendar dates the app sent with the question, kept for this pass only (`dir /calendar/school`). */
+export const keepSchoolDates = (passId: string, dates: unknown[]) => { logOf(passId).school = dates; };
+export const schoolDatesOf = (passId: string): unknown[] | null => LOG.get(passId)?.school ?? null;
 /** The most commands one pass can send: about four times what one question needs (45 Schoology reads, a few lookups). */
 export const SH_PER_PASS = 200;
 /** Counts a command sent with a pass (or one of its tokens); false once it's over SH_PER_PASS. */

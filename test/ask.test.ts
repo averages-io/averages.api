@@ -28,7 +28,9 @@ async function call(json: unknown, cookie: string, env: any = ENV, origin = "htt
 }
 
 console.log("\nchecking the request");
-check("good, no extra access", checkAskBody({ question: "What is due Friday?", perms: [] }), { question: "What is due Friday?", rows: [], useMessages: false, lang: "en", perms: [], history: [] });
+check("good, no extra access", checkAskBody({ question: "What is due Friday?", perms: [] }), { question: "What is due Friday?", rows: [], useMessages: false, lang: "en", perms: [], history: [], calendarDates: null });
+check("school calendar dates come along", (checkAskBody({ question: "x", calendarDates: [{ t: "Winter Recess", kind: "off", date: "2026-12-21" }] }) as any).calendarDates.length, 1);
+check("school calendar dates: a list only", checkAskBody({ question: "x", calendarDates: "all" }), { error: "invalid_body" });
 check("perms can be left out (the API keeps the student's choice)", (checkAskBody({ question: "x" }) as any).perms, []);
 check("unknown perm refused", checkAskBody({ question: "x", perms: ["passwords"] }), { error: "invalid_body" });
 check("every popup option is accepted", (checkAskBody({ question: "x", perms: [...PERMS] }) as any).perms, [...PERMS]);
@@ -360,6 +362,25 @@ console.log("\na new question, or one that follows on (Dec 2026)");
   check("files: a class the model made up is dropped", fx("what course materials do I have?", [{ name: "find_materials", args: { class: "AP Human Geog A" } }]), [{ name: "find_materials", args: {} }]);
   check("files: a short name for the class is kept", fx("what materials are in algebra?", [{ name: "find_materials", args: { class: "Algebra 2A" } }]), [{ name: "find_materials", args: { class: "Algebra 2A" } }]);
   check("files: turned-in files are the turn-ins", fx("what files have I turned in?", [{ name: "find_turnins", args: {} }]), [{ name: "find_turnins", args: {} }]);
+  {
+    // the whole calendar: Schoology's and the school calendar the student imported
+    const N = ["list_classes", "find_assignments", "find_events", "search_calendar", "find_files", "find_drafts", "find_turnins", "ask_back"];
+    const f3 = (q: string, calls: { name: string; args: Record<string, unknown> }[]) => { fixCalls(calls, q, [], CL, N); return calls; };
+    check("calendar: when is winter break", f3("when is winter break?", [{ name: "find_assignments", args: {} }]), [{ name: "search_calendar", args: { type: "day_off", when: "upcoming", text: "winter", source: "school_calendar" } }]);
+    check("calendar: next day off", f3("when is my next day off", [{ name: "find_events", args: {} }]), [{ name: "search_calendar", args: { type: "day_off", when: "upcoming", source: "school_calendar" } }]);
+    check("calendar: is there school tomorrow", f3("is there school tomorrow?", [{ name: "find_assignments", args: { due: "tomorrow" } }]), [{ name: "search_calendar", args: { type: "any", when: "tomorrow", source: "school_calendar" } }]);
+    check("calendar: days until a break", f3("how many days until spring break", [{ name: "today", args: {} }])[0].args, { type: "day_off", when: "upcoming", text: "spring", source: "school_calendar" });
+    check("calendar: is there school on a day", f3("is there school on december 25th?", [{ name: "find_events", args: {} }]), [{ name: "search_calendar", args: { type: "any", date: "december 25", source: "school_calendar" } }]);
+    check("calendar: this month", f3("what's on my calendar this month", []), [{ name: "search_calendar", args: { when: "this_month" } }]);
+    check("calendar: a month isn't monday", f3("is there school this month", [])[0].args.date, undefined);
+    check("calendar: a brain break isn't a day off", f3("can i take a brain break", [{ name: "find_assignments", args: {} }])[0].name, "find_assignments");
+    check("calendar: end of the quarter", f3("when does the quarter end?", [{ name: "find_assignments", args: {} }]), [{ name: "search_calendar", args: { type: "event", when: "any", source: "school_calendar", text: "quarter" } }]);
+    check("calendar: the calendar is searched whole", f3("what's on my calendar next week", [{ name: "find_events", args: {} }]), [{ name: "search_calendar", args: { when: "next_week" } }]);
+    check("calendar: when is an exam: assignments and the calendar", f3("when is the unit 3 exam", [{ name: "find_assignments", args: {} }]).map((c) => c.name), ["find_assignments", "search_calendar"]);
+    check("files: canva files are the drafts", f3("what are my canva files", [{ name: "find_files", args: {} }]), [{ name: "find_drafts", args: { app: "canva" } }]);
+    check("files: google docs are the drafts", f3("show my google docs", [{ name: "find_files", args: {} }]), [{ name: "find_drafts", args: { app: "gdrive" } }]);
+    check("files: all my files, every kind", f3("show me all my files", [{ name: "find_files", args: {} }]), [{ name: "find_files", args: { from: "any" } }]);
+  }
   check("files: assignments with attachments stay", fx("which assignments have attached files?", [{ name: "find_assignments", args: { has_attachments: true } }]), [{ name: "find_assignments", args: { has_attachments: true } }]);
 }
 {

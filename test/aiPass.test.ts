@@ -3,7 +3,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/aiPass.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { boxesFor, makePass, makeToolToken, mayUse, openPass, openToolToken } from "../src/aiPass.ts";
+import { boxesFor, keepSchoolDates, makePass, makeToolToken, mayUse, openPass, openToolToken } from "../src/aiPass.ts";
 import { gatedCreds, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
 import { traceLines } from "../src/askTools.ts";
 import { cmd, parseLine, readCmd, toolCmd } from "../src/shellCmd.ts";
@@ -133,6 +133,17 @@ console.log("\nPOST /ai/sh");
   check("tool search: the tools that fit, by meaning", (await sh('dir /ai/tools search="what is due"', { bearer: pass })).data?.names?.length > 0, true);
   const ls = await sh("ls /ai/outputs", { bearer: pass });
   check("ls /ai/outputs: each lookup under this pass, granted or refused", ls.data?.rows?.slice(0, 2), ["get_gpa  403 Access denied", 'find_assignments class="Spanish 2A"  granted · 1 read']);
+  // the school calendar dates the app sent with the question: kept with the pass, read with a calendar lookup's token
+  const cg = await sh('grant boxes="courses,calendar" ttl=180', { cookie });
+  const cpass = (await openPass(cg.data.pass, SECRET))!;
+  keepSchoolDates(cpass.id, [{ t: "Winter Recess", kind: "off", date: "2026-12-21", desc: "" }]);
+  const ctok = (await sh('use search_calendar type="day_off"', { bearer: cg.data.pass })).data.token;
+  const school = await sh("dir /calendar/school", { bearer: ctok });
+  check("school calendar: what the app sent, with a calendar token", [school.status, school.data?.dates?.[0]?.t], [200, "Winter Recess"]);
+  check("school calendar: a token without the calendar box is refused", (await sh("dir /calendar/school", { bearer: tok })).status, 403);
+  check("school calendar: cat isn't a list", (await sh("cat /calendar/school", { bearer: ctok })).status, 403);
+  check("school calendar: nothing else under /calendar", (await sh("dir /calendar/link", { bearer: ctok })).status, 403);
+  check("school calendar: in ls /ai/outputs", (await sh("ls /ai/outputs", { bearer: cg.data.pass })).data?.outputs?.[0]?.got?.[0]?.data?.dates?.length, 1);
   check("an expired pass: 401", (await sh("ls /ai/outputs", { bearer: await makePass({ uid: U, boxes: [], session: SESSION, id: "x" }, SECRET, -1) })).status, 401);
 }
 

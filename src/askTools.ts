@@ -64,7 +64,7 @@ export type ToolName =
   | "find_drafts"
   | "recent_grades" | "missing_work" | "upcoming_tests" | "next_due" | "workload" | "study_plan" | "class_summary" | "class_schedule"
   | "grade_breakdown" | "what_it_takes" | "what_if" | "grade_trend" | "teacher_comments" | "predicted_grades" | "gpa_what_if" | "letter_for"
-  | "check_turnin" | "find_discussions" | "ask_back"
+  | "check_turnin" | "find_discussions" | "ask_back" | "search_calendar"
   // about Ask A.I. itself: what it can do, and which boxes are ticked (no Schoology request)
   | "list_tools" | "available_permissions";
 type Need = Perm | "messages";
@@ -80,6 +80,7 @@ export const TOOL_PERM: Record<ToolName, Need[]> = {
   workload: ["assignments"], study_plan: ["assignments"], class_summary: ["courses"], class_schedule: ["courses"],
   grade_breakdown: ["courses", "grades"], what_it_takes: ["courses", "grades"], what_if: ["courses", "grades"], grade_trend: ["grades"],
   teacher_comments: ["grades", "assignments"], predicted_grades: ["gpa"], gpa_what_if: ["gpa", "courses"], check_turnin: ["turnins"], find_discussions: ["assignments"],
+  search_calendar: ["calendar"],
 };
 const CLASS = { type: "string", description: "A class named in the question (part of its name is fine). Leave out for every class." };
 const ONE_CLASS = { type: "string", description: "The class (part of its name is fine)" };
@@ -106,8 +107,17 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
     class: CLASS, app: { type: "string", enum: ["any", "canva", "gdrive"], description: "Only Canva designs or only Google Drive files" } } },
   find_events: { description: "Events on the student's calendar (class events, club events and due dates).", properties: {
     class: CLASS, when: { type: "string", enum: ["today", "tomorrow", "this_week", "next_week", "this_month"] } } },
-  find_files: { description: "Files teachers posted in the student's classes (names only, never what is inside them).", properties: {
+  search_calendar: { description: "Search the student's whole calendar: Schoology's (class and club events, due dates, tests) and the school calendar they imported on the Calendar page (breaks, holidays, days off, school events like the end of a quarter or a minimum day). For: when is winter break, next day off, is there school on a day, when does the quarter end, events this month, when is an event.", properties: {
+    source: { type: "string", enum: ["any", "school_calendar", "schoology"], description: "school_calendar: only dates imported from the school's calendar; schoology: only Schoology's calendar" },
+    type: { type: "string", enum: ["any", "day_off", "event", "assignment", "test"], description: "day_off: breaks, holidays and days with no school; event: school, class and club events" },
+    when: { type: "string", enum: ["today", "tomorrow", "this_week", "next_week", "this_month", "next_month", "upcoming", "past_month", "any"], description: "upcoming: from today on (the next 6 months)" },
+    text: { type: "string", description: "Words from the event's name, when the question names one (winter, spring break, quarter)" },
+    date: { type: "string", description: "One day the question asks about (Dec 25, 12/25, 2026-12-25, monday): only that day" },
+    class: CLASS } },
+  find_files: { description: "Search all of the student's files by name (names only, never what is inside them): files teachers posted in their classes, their own Canva designs and Google Drive files started from assignments (drafts), and the files they turned in. For: my files, find a file, my Canva files, my Google Docs, the PDF for a class, files I submitted.", properties: {
     class: CLASS, name: { type: "string", description: "Words from the file's name" },
+    from: { type: "string", enum: ["any", "class", "drafts", "turned_in"], description: "class: files teachers posted; drafts: the student's own Canva and Google Drive files; turned_in: files the student submitted. any: class files and drafts" },
+    app: { type: "string", enum: ["any", "canva", "gdrive"], description: "Only Canva designs or only Google Drive files (the student's drafts)" },
     type: { type: "string", enum: ["any", "pdf", "doc", "slides", "sheet", "image"] } } },
   find_materials: { description: "Course materials teachers posted: documents, pages and folders (titles only).", properties: {
     class: CLASS, name: { type: "string", description: "Words from the title" } } },
@@ -191,7 +201,7 @@ export const TOOL_TITLE: Record<ToolName, string> = {
   next_due: "Found what's due next", workload: "Counted your work per day", study_plan: "Made a study plan", class_summary: "Summed up the class",
   class_schedule: "Read your class periods", grade_breakdown: "Read the grade's categories", what_it_takes: "Worked out what it takes", what_if: "Worked out the what-if",
   grade_trend: "Checked your grade trend", teacher_comments: "Read your teachers' comments", predicted_grades: "Read your predicted grades",
-  gpa_what_if: "Worked out the GPA what-if", check_turnin: "Checked the turn-in", find_discussions: "Listed discussions",
+  gpa_what_if: "Worked out the GPA what-if", check_turnin: "Checked the turn-in", find_discussions: "Listed discussions", search_calendar: "Searched your calendar",
   list_tools: "Listed what Ask A.I. can do", available_permissions: "Checked what Ask A.I. may read",
 };
 
@@ -219,8 +229,8 @@ const ABILITIES: { title: string; tools: ToolName[]; ask: string }[] = [
   { title: "Whether your grades are going up or down", tools: ["grade_trend", "predicted_grades"], ask: "are my grades going up or down?" },
   { title: "Your GPA, and GPA what-ifs", tools: ["get_gpa", "gpa_what_if"], ask: "what's my GPA?" },
   { title: "A study plan and your busiest days", tools: ["study_plan", "workload"], ask: "make me a study plan for this week" },
-  { title: "Your calendar", tools: ["find_events"], ask: "what's on my calendar next week?" },
-  { title: "Class files and course materials", tools: ["find_files", "find_materials"], ask: "what files are in my biology class?" },
+  { title: "Your calendar, and breaks and days off from your school's calendar", tools: ["search_calendar", "find_events"], ask: "when is winter break?" },
+  { title: "All your files: class files, your Canva and Google Drive drafts, what you turned in", tools: ["find_files", "find_materials"], ask: "what are my canva files?" },
   { title: "What you turned in", tools: ["find_turnins", "check_turnin"], ask: "did I turn in the lab report?" },
   { title: "Your teachers and how to reach them", tools: ["find_teachers"], ask: "what's my English teacher's email?" },
   { title: "Teachers' posts and comments on your work", tools: ["find_updates", "teacher_comments"], ask: "any new posts from my teachers?" },
@@ -266,6 +276,23 @@ export interface ToolContext {
   patient: <T>(read: () => Promise<T>) => Promise<T>;
   /** The student's Drafts list (Canva and Google Drive), from our own storage: no Schoology request. */
   drafts?: () => Promise<DraftRow[]>;
+  /** The dates the student imported from their school's calendar (Calendar page), sent by the app: no Schoology request. */
+  schoolDates?: () => Promise<SchoolDate[]>;
+}
+/** One day from the school's calendar the student imported: a day off, or a school event. One per day (a break is several). */
+export interface SchoolDate { t: string; kind: "off" | "event"; date: string; desc: string }
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The app's list (averages_calendar_dates: { id, t, kind, date, desc, file }), checked: at most 600, only well-formed days. */
+export function cleanSchoolDates(raw: unknown): SchoolDate[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: SchoolDate[] = [];
+  for (const x of raw.slice(-600)) {
+    const d = x as Record<string, unknown> | null;
+    if (!d || typeof d !== "object" || typeof d.date !== "string" || !DATE_RE.test(d.date) || typeof d.t !== "string") continue;
+    const t = plain(d.t, 120);
+    if (t) out.push({ t, kind: d.kind === "off" ? "off" : "event", date: d.date, desc: typeof d.desc === "string" ? plain(d.desc, 200) : "" });
+  }
+  return out;
 }
 /** One draft as Ask A.I. sees it: names and when, never what's in it. */
 export interface DraftRow { app: "canva" | "gdrive"; name: string; from: string; section: string; assignment: string; ext: string; createdAt: number; editedAt: number }
@@ -483,20 +510,134 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     })));
   }
 
+  if (name === "search_calendar") {
+    const when = String(a.when ?? "upcoming"), type = String(a.type ?? "any"), source = String(a.source ?? "any");
+    const SPAN: Record<string, [number, number]> = { today: [0, 1], tomorrow: [1, 2], this_week: [0, 7], next_week: [7, 14], this_month: [0, 31], next_month: [31, 62], upcoming: [0, 183], past_month: [-30, 1], any: [-30, 365] };
+    const [s0, s1] = SPAN[when] ?? SPAN.upcoming;
+    // one day asked about ("is there school on Dec 25", "on monday"): only that day
+    const wd = String(a.date ?? "").trim().toLowerCase().slice(0, 3), wdi = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"].indexOf(wd);
+    const oneDay = a.date ? (wdi >= 0 ? today + ((wdi - new Date(today).getUTCDay() + 7) % 7) * DAY : parseDay(a.date, now)) : null;
+    const from = oneDay ?? today + s0 * DAY, to = oneDay !== null ? oneDay + DAY : today + s1 * DAY; // [from, to)
+    const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const words = plain(a.text, 60).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !["the", "and", "of", "my", "is", "day", "days"].includes(w));
+    const hit = (t: string) => !words.length || words.every((w) => t.toLowerCase().includes(w) || (w.length > 4 && t.toLowerCase().includes(w.slice(0, -1))));
+    const TESTY = /\b(tests?|exams?|quiz(zes)?|midterms?|finals?|assessments?)\b/i;
+    const rows: { ms: number; ref: AskRef }[] = [];
+    const facts: string[] = [];
+    const away = (ms: number) => { const n = Math.round((ms - today) / DAY); return n === 0 ? "today" : n === 1 ? "tomorrow" : n === -1 ? "yesterday" : n > 0 ? `in ${n} days` : `${-n} days ago`; };
+    const classAsked = String(a.class ?? "").trim() !== "";
+    // the school calendar the student imported: no Schoology read. Days in a row with the same name are one entry
+    // ("Winter Recess", Dec 21 to Jan 1, weekends skipped)
+    if (source !== "schoology" && type !== "assignment" && type !== "test" && !classAsked) {
+      const dates = ctx.schoolDates ? await ctx.schoolDates().catch(() => null) : null;
+      if (!dates || !dates.length) facts.push("No school calendar has been imported. The student can add their school's calendar on the Calendar page (Import), then ask again about breaks and days off.");
+      else {
+        const runs: { t: string; kind: "off" | "event"; desc: string; days: string[] }[] = [];
+        for (const d of [...dates].sort((x, y) => x.date.localeCompare(y.date) || x.t.localeCompare(y.t))) {
+          const r = runs.find((x) => x.t.toLowerCase() === d.t.toLowerCase() && x.kind === d.kind && Date.parse(d.date) - Date.parse(x.days[x.days.length - 1]) <= 4 * DAY);
+          if (r) { if (!r.days.includes(d.date)) r.days.push(d.date); } else runs.push({ t: d.t, kind: d.kind, desc: d.desc, days: [d.date] });
+        }
+        for (const r of runs) {
+          const k = r.kind === "off" ? "day_off" : "event";
+          if (type !== "any" && type !== k) continue;
+          const first = Date.parse(r.days[0] + "T00:00:00Z"), last = Date.parse(r.days[r.days.length - 1] + "T00:00:00Z");
+          if (last < from || first >= to || !hit(r.t)) continue;
+          const span = r.days.length > 1 ? `${dayLabel(first)} to ${dayLabel(last)} · ${r.days.length} school days` : `${WD[new Date(first).getUTCDay()]}, ${dayLabel(first)}`;
+          const now_ = first <= today && today <= last ? "going on now" : away(first);
+          rows.push({ ms: first, ref: { title: r.t, kind: "event", href: "/IS/calendar", sub: [span, r.kind === "off" ? "No school" : "School event", now_, "School calendar"].join(" · ") } });
+        }
+      }
+    }
+    // Schoology's calendar: class and club events, due dates, tests (nothing to read for days off)
+    if (source !== "school_calendar" && type !== "day_off") {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const one = list.length === 1 && list.length < all.length ? list[0].id : null;
+      const range = { start: iso(Math.max(from, today - 30 * DAY)), end: iso(to - DAY) };
+      const got = await ctx.patient(() => fetchSchoologyEvents(ctx.uid, ctx.creds, range, one)).catch((e) => {
+        // only Schoology's was asked for (or the API refused it): that's the answer's failure, not a gap in it
+        if (source === "schoology" || (e as { status?: number })?.status === 403) throw e;
+        facts.push("Schoology's calendar couldn't be read just now, so only the school calendar's dates are listed.");
+        return { EVENTS: [] };
+      });
+      const mine = new Set(list.map((c) => c.id));
+      for (const e of got.EVENTS) {
+        if (!(list.length === all.length && !one) && !mine.has(e.source)) continue;
+        const k = e.type === "assessment" || TESTY.test(e.title) ? "test" : e.type === "teacher" ? "event" : "assignment";
+        if (type !== "any" && type !== k && !(type === "test" && k === "event" && TESTY.test(e.title))) continue;
+        const ms = Date.parse(e.date + "T00:00:00Z");
+        if (ms < from || ms >= to || !hit(e.title)) continue;
+        rows.push({ ms: ms + (e.allDay ? 0 : 1), ref: {
+          title: e.title, kind: e.assignmentId ? "assignment" : "event",
+          href: e.assignmentId && /^\d+$/.test(e.source) ? `/IS/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/IS/calendar?course=${enc(e.source)}` : "/IS/calendar",
+          sub: [`${WD[new Date(ms).getUTCDay()]}, ${dayLabel(ms)}`, e.allDay ? "" : e.time ?? "", { test: "Test", event: "Event", assignment: "Due" }[k], away(ms), className(e.source, all)].filter(Boolean).join(" · "),
+        } });
+      }
+    }
+    rows.sort((x, y) => (when === "past_month" ? y.ms - x.ms : x.ms - y.ms));
+    const label = { today: "today", tomorrow: "tomorrow", this_week: "in the next 7 days", next_week: "in 7 to 14 days", this_month: "in the next month", next_month: "next month", upcoming: "coming up", past_month: "in the last 30 days", any: "" }[when] ?? "";
+    const what = { day_off: "Days off", event: "Events", assignment: "Due dates", test: "Tests" }[type] ?? "On your calendar";
+    const head = [what, a.text ? `matching "${plain(a.text, 40)}"` : "", source === "school_calendar" ? "from your school's calendar" : source === "schoology" ? "on Schoology" : "", oneDay !== null ? `on ${WD[new Date(oneDay).getUTCDay()]}, ${dayLabel(oneDay)}` : label].filter(Boolean).join(" ");
+    if (a.date && oneDay === null) facts.push(`"${plain(a.date, 40)}" isn't a date I can read.`);
+    // "is there school on Dec 25": a weekday with no day off on the school calendar is a school day; a weekend isn't
+    if (oneDay !== null && type !== "assignment" && type !== "test" && source !== "schoology" && ctx.schoolDates && !facts.some((f) => f.startsWith("No school calendar"))) {
+      const offThen = rows.some((r) => r.ref.sub.includes("No school"));
+      const dow = new Date(oneDay).getUTCDay();
+      facts.push(offThen ? `No school on ${WD[dow]}, ${dayLabel(oneDay)}: it's a day off on the school calendar.` : dow === 0 || dow === 6 ? `${WD[dow]}, ${dayLabel(oneDay)} is a weekend.` : `${WD[dow]}, ${dayLabel(oneDay)} isn't a day off on the school calendar, so it's a school day.`);
+    }
+    if (!rows.length) return none(name, a, `Nothing found: ${head.charAt(0).toLowerCase()}${head.slice(1)}.`, facts);
+    return result(name, a, `${head}, soonest first`.replace("soonest first", when === "past_month" ? "newest first" : "soonest first"), rows.map((r) => r.ref), facts);
+  }
+
   if (name === "find_files") {
     const { all, list, unknown } = await pick();
     if (unknown) return unknownClass(all);
-    const bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }> = {};
-    await Promise.all(list.map(async (c) => {
-      const [documents, assignments] = await Promise.all([rd.documents(c.id).catch(() => null), rd.assignments(c.id).catch(() => null)]);
-      bySection[c.id] = { documents, assignments };
-    }));
+    const app = String(a.app ?? "any"), from = app !== "any" ? "drafts" : String(a.from ?? "any");
     const re = a.type && a.type !== "any" ? FILE_EXT[String(a.type)] : null;
-    const files = adaptCourseFiles(bySection).files.filter((f) => nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))).sort((x, y) => y.at - x.at);
-    const head = `Files${a.type && a.type !== "any" ? ` (${String(a.type).toUpperCase()})` : ""}${a.name ? ` matching "${plain(a.name, 40)}"` : ""}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}, newest first`;
-    if (!files.length) return none(name, a, `No files${a.name ? ` matching "${plain(a.name, 40)}"` : ""} found.`);
-    return result(name, a, head, files.map((f) => ({ title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
-      sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") })));
+    const rows: { at: number; ref: AskRef }[] = [], facts: string[] = [], where: string[] = [];
+    const inList = (sid: string) => list.length === all.length || list.some((c) => c.id === sid);
+    // files teachers posted
+    if (from === "any" || from === "class") {
+      where.push("class files");
+      const bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }> = {};
+      await Promise.all(list.map(async (c) => {
+        const [documents, assignments] = await Promise.all([rd.documents(c.id).catch(() => null), rd.assignments(c.id).catch(() => null)]);
+        bySection[c.id] = { documents, assignments };
+      }));
+      for (const f of adaptCourseFiles(bySection).files) if (nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))) rows.push({ at: f.at, ref: { title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
+        sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", "Class file", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") } });
+    }
+    // the student's own Canva designs and Google Drive files (Drafts): our own storage, no Schoology request
+    if (from === "any" || from === "drafts") {
+      if (!rd.may("drafts")) { if (from === "drafts") facts.push(`Drafts weren't shared with Ask A.I. ("${PERM_LABEL.drafts}" is off in Settings > A.I. Models), so Canva and Google Drive files can't be listed.`); }
+      else {
+        where.push(app === "canva" ? "Canva designs" : app === "gdrive" ? "Google Drive files" : "Canva and Google Drive drafts");
+        const ds = ctx.drafts ? await ctx.drafts().catch(() => null) : [];
+        if (ds === null) facts.push("Your Canva and Google Drive drafts couldn't be read just now.");
+        const DK: Record<string, [string, string]> = { docx: ["Google Doc", "doc"], doc: ["Google Doc", "doc"], pptx: ["Google Slides", "slides"], ppt: ["Google Slides", "slides"], xlsx: ["Google Sheet", "sheet"], xls: ["Google Sheet", "sheet"] };
+        for (const d of ds ?? []) {
+          if ((app !== "any" && d.app !== app) || !nameHit(d.name, a.name) || !inList(d.section)) continue;
+          const [kind, t] = d.app === "canva" ? ["Canva design", "image"] : DK[d.ext] ?? ["Google Drive file", ""];
+          if (a.type && a.type !== "any" && a.type !== t) continue;
+          rows.push({ at: d.editedAt || d.createdAt, ref: { title: d.name, kind: "file" as any, type: d.app === "canva" ? "canva" : d.ext, href: `/IS/course-hub?course=${enc(d.section)}&a=${enc(d.assignment)}`,
+            sub: [kind, className(d.section, all), d.editedAt ? `edited ${dayLabel(d.editedAt)}` : ""].filter(Boolean).join(" · ") } });
+        }
+      }
+    }
+    // files the student turned in: only when asked for (each assignment's history is its own Schoology read)
+    if (from === "turned_in") {
+      if (!rd.may("turnins")) facts.push(`Turn-ins weren't shared with Ask A.I. ("${PERM_LABEL.turnins}" is off in Settings > A.I. Models).`);
+      else {
+        where.push("files you turned in");
+        const t = await runToolInner("find_turnins", { class: a.class, files_only: true }, ctx, rd);
+        facts.push(...t.facts);
+        for (const r of t.items) if (nameHit(r.title, a.name) && (!re || re.test((r.title.split(".").pop() ?? "").toLowerCase()))) rows.push({ at: 0, ref: r });
+      }
+    } else if (from === "any" && rd.may("turnins")) facts.push("Files the student turned in aren't in this list (find_files with from=turned_in lists them).");
+    rows.sort((x, y) => y.at - x.at);
+    const head = `${from === "turned_in" ? "Files you turned in" : app === "canva" ? "Your Canva designs" : app === "gdrive" ? "Your Google Drive files" : from === "drafts" ? "Your Canva and Google Drive files" : from === "class" ? "Class files" : "Your files"}${a.type && a.type !== "any" ? ` (${String(a.type).toUpperCase()})` : ""}${a.name ? ` matching "${plain(a.name, 40)}"` : ""}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`;
+    if (!rows.length) return none(name, a, `No files found (searched ${where.join(" and ") || "nothing"})${a.name ? ` matching "${plain(a.name, 40)}"` : ""}.`, facts);
+    return result(name, a, `${head}, newest first`, rows.map((r) => r.ref), [`Searched ${where.join(" and ")}.`, ...facts]);
   }
 
   if (name === "find_materials") {
