@@ -333,6 +333,18 @@ console.log("\na new question, or one that follows on (Dec 2026)");
   check("files: course materials alone", fx("what course materials do I have?", [{ name: "find_assignments", args: {} }]), [{ name: "find_materials", args: {} }]);
   check("files: pdfs are files", fx("any pdfs in spanish?", [{ name: "search", args: { query: "pdf" } }]), [{ name: "find_files", args: { class: "Spanish 2A" } }]);
   check("files: a class the question names is kept", fx("what files are in my AP class", [{ name: "list_classes", args: {} }]), [{ name: "find_files", args: { class: "AP Human Geog A" } }]);
+  {
+    // Dec 2026: a class that only came up in an earlier answer isn't what's being asked about
+    const M = ["list_classes", "find_assignments", "missing_work", "study_plan", "what_if"];
+    const plan = [{ q: "what assignments should I start on", a: "Begin with Unit 4 Quiz: Polynomials in Algebra 2A, then the Unit 3 Exam." }];
+    const f2 = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist = plan) => { fixCalls(calls, q, hist, CL, M); return calls; };
+    check("overdue: the missing work in every class, not the class the last answer started with", f2("what about my over do assignments", [{ name: "find_assignments", args: { class: "Algebra 2A", status: "past_due" } }]), [{ name: "missing_work", args: {} }]);
+    check("overdue, spelled right, with no chat before it", f2("what assignments are overdue?", [{ name: "find_assignments", args: { status: "past_due" } }], []), [{ name: "missing_work", args: {} }]);
+    check("a class only the last answer named is dropped", f2("what's due this week", [{ name: "find_assignments", args: { class: "Algebra 2A", due: "this_week" } }]), [{ name: "find_assignments", args: { due: "this_week", sort: "soonest" } }]);
+    check("a class the question names in short stays", f2("what's due in algebra", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);
+    check("pointing back at the last answer's class keeps it", f2("what else is due in that class?", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);
+    check("the class the question before named stays", f2("what if I get 40/50 on it?", [{ name: "what_if", args: { class: "Spanish 2A", score: "40/50" } }], [{ q: "what's my grade in Spanish", a: "C+" }]), [{ name: "what_if", args: { class: "Spanish 2A", score: "40/50" } }]);
+  }
   check("files: a class the model made up is dropped", fx("what course materials do I have?", [{ name: "find_materials", args: { class: "AP Human Geog A" } }]), [{ name: "find_materials", args: {} }]);
   check("files: a short name for the class is kept", fx("what materials are in algebra?", [{ name: "find_materials", args: { class: "Algebra 2A" } }]), [{ name: "find_materials", args: { class: "Algebra 2A" } }]);
   check("files: turned-in files are the turn-ins", fx("what files have I turned in?", [{ name: "find_turnins", args: {} }]), [{ name: "find_turnins", args: {} }]);

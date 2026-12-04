@@ -240,6 +240,21 @@ console.log("\nthe steps");
   check("one item read", readCmd("/v1/sections/12/assignments/99"), "$ cat /schoology/sections/12/assignments/99");
 }
 
+console.log("\nwhat to work on next starts with what's overdue (Dec 2026)");
+{
+  // Dec 6: the Vocab Worksheet (Spanish, due Dec 5) is past due with no grade
+  const { ctx, rd } = mk(); ctx.now = Date.UTC(2026, 11, 6, 12);
+  const plan = await runTool("study_plan", {}, ctx, rd);
+  check("the overdue one is first, marked", [plan.items[0]?.title, plan.items[0]?.sub.split(" · ").slice(0, 2)], ["Vocab Worksheet", ["Overdue", "start today"]]);
+  check("then the plan", plan.items[1]?.title, "Unit 3 Essay");
+  check("it says what past due with no grade can mean", plan.facts.some((f) => /1 is past due with no grade.*turned in and isn't graded yet/.test(f)), true);
+  const next = await runTool("next_due", {}, mk().ctx.now ? (() => { const m = mk(); m.ctx.now = ctx.now; return m.ctx; })() : ctx);
+  check("what's due next, too", next.items[0]?.title, "Vocab Worksheet");
+  const m = mk(["courses", "assignments"]); m.ctx.now = ctx.now;
+  const blind = await runTool("study_plan", {}, m.ctx, m.rd);
+  check("without grades, past work is left out and it says why", [titles(blind).includes("Vocab Worksheet"), blind.facts.some((f) => /Past-due work isn't included/.test(f))], [false, true]);
+}
+
 console.log("\nabout Ask A.I. itself (Dec 2026)");
 {
   const run = async (n: string, perms: readonly string[] = ALL) => { const { ctx, rd } = mk(perms); return runTool(n as any, {}, ctx, rd); };

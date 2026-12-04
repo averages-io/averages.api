@@ -657,6 +657,9 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   for (const c of calls) if (wi && c.name === "what_if") { c.args.score = wi[1].replace(/\s+/g, ""); if (wi[1].includes("/")) delete c.args.points; }
   // "most recent grade", "what got graded lately"
   if (/\b(most recent(ly)?|latest|last|newest|recent(ly)?|just)\b/i.test(q) && /\b(grade[sd]?|scores?|marks?)\b/i.test(q) && !/\b(gpa|due|turn(ed)? in|submit)/i.test(q) && !has("recent_grades")) only("recent_grades", {});
+  // "what's overdue", "what about my over do assignments", "am I missing anything": the missing work, every class unless named
+  const OVERDUE = /\b(over\s?due|over\s?do|past\s?due|missing|late work|late assignments?|behind on)\b/i;
+  if (OVERDUE.test(q) && !/\b(turn(ed)?\s+in|submit\w*|grade[sd]?\s+(?:went|dropped)|why)\b/i.test(q) && !has("missing_work")) only("missing_work", {});
   // "who are my teachers", "what's my teacher's email" (not their posts or messages)
   if (/\b(teachers?|instructors?)\b/i.test(q) && !/\b(posts?|posted|updates?|announce\w*|said|say|says|messages?|comments?|commented)\b/i.test(q) && !has("find_teachers") && !has("class_summary")) only("find_teachers", {});
   for (const c of calls) if (c.name === "find_teachers" && /\b(e-?mails?|contact|reach)\b/i.test(q)) c.args.with_email = true;
@@ -756,10 +759,22 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     const want = [...(materialWords || !fileWords ? ["find_materials"] : []), ...(fileWords ? ["find_files"] : [])].filter(can);
     if (want.length) calls.splice(0, calls.length, ...want.map((name) => ({ name, args: named.length === 1 ? { class: named[0] } : {} })));
   }
-  // a class the model filled in that the question doesn't name (and nothing before it in the chat): every class
-  if (!last && !named.length) for (const c of calls) if (["find_files", "find_materials"].includes(c.name) && String(c.args.class ?? "").trim()) {
-    const cw = words(String(c.args.class));
-    if (!cw.some((w) => qw.some((x) => x.length > 2 && (w.startsWith(x) || x.startsWith(w))))) delete c.args.class;
+  // a class the model filled in that nobody asked about: every class. It stays when the question names it ("bio" is Hon
+  // Biology), when the question before it did ("what if I get 45/60 on it?"), or when the question points back at one the
+  // last answer named ("what's due there?"). A class that only came up in an earlier answer ("what about my overdue
+  // assignments?" after a plan that started with Algebra) isn't what's being asked about.
+  const loose = (cls: string, ws: string[]) => words(cls).some((w) => ws.some((x) => x.length > 2 && (w.startsWith(x) || x.startsWith(w))));
+  const pointsBack = /\b(there|that class|that course|this class|that one|in it|for it|on it)\b/i.test(q);
+  for (const c of calls) {
+    const cls = String(c.args.class ?? "").trim();
+    if (!cls || named.includes(cls) || before.includes(cls) || loose(cls, qw)) continue;
+    if (!last) {
+      // nothing before it in the chat: only class files and materials lose a class the question doesn't name
+      if (!named.length && ["find_files", "find_materials"].includes(c.name)) delete c.args.class;
+      continue;
+    }
+    if (loose(cls, words(last.q)) || (pointsBack && loose(cls, words(last.a)))) continue;
+    delete c.args.class;
   }
   // about Ask A.I. itself: "what can you do" is what it can do; "what can you see" is which boxes are on
   const aboutMe = /\b(what|which)\s+(?:can|do|could)\s+(?:you|u|ask a\.?i\.?)\s+(?:do|help(?:\s+(?:me\s+)?with)?|answer|tell me)\b|\bhow\s+(?:can|do|could)\s+(?:you|u)\s+help\b|\bwhat\s+(?:can|should)\s+i\s+ask\b|\bwhat\s+are\s+(?:you|your\s+(?:tools|features|abilities|skills))\b|\b(?:list|show)\s+(?:me\s+)?(?:your|the)\s+tools\b|^\s*(?:help|what can you do)\s*[?!.]*\s*$/i;

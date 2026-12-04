@@ -918,11 +918,20 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const days = name === "workload" ? Math.min(31, Math.max(1, Number(a.days) || 14)) : name === "study_plan" ? Math.min(31, Math.max(1, Number(a.days) || 7))
         : name === "upcoming_tests" ? ({ this_week: 7, next_week: 14, upcoming: 60 } as Record<string, number>)[String(a.when)] ?? 30 : 60;
       const start = name === "upcoming_tests" && a.when === "next_week" ? today + 7 * DAY : now;
-      let xs = (await work(list, rd.may("grades"))).filter((x) => x.due !== undefined && x.due >= start && x.due < today + days * DAY && !x.sc);
+      const all0 = await work(list, rd.may("grades"));
+      let xs = all0.filter((x) => x.due !== undefined && x.due >= start && x.due < today + days * DAY && !x.sc);
+      // what to work on next starts with what's overdue: past due in the last 30 days with no grade (only when grades can
+      // be read; without them every past assignment would look ungraded)
+      const overdue = (name === "study_plan" || name === "next_due") && rd.may("grades")
+        ? all0.filter((x) => x.due !== undefined && x.due < now && x.due >= today - 30 * DAY && !x.sc).sort((p, q) => p.due! - q.due!) : [];
+      const pastNote = overdue.length ? [`${overdue.length} ${overdue.length === 1 ? "is" : "are"} past due with no grade, listed first. Past due with no grade can also mean it was turned in and isn't graded yet.`]
+        : (name === "study_plan" || name === "next_due") && !rd.may("grades") ? [`Past-due work isn't included: without "${PERM_LABEL.grades}" it can't be told what's already graded.`] : [];
       if (name === "upcoming_tests") xs = xs.filter((x) => KIND_RE.test.test(x.title) || KIND_RE.quiz.test(x.title) || String(x.raw?.type) === "assessment");
       xs.sort((p, q) => p.due! - q.due!);
       const pts = (x: Raw) => Number(x?.max_points) || 0;
-      if (!xs.length) return none(name, a, name === "upcoming_tests" ? "No tests or quizzes coming up." : `Nothing due in the next ${days} days.`);
+      if (!xs.length && !overdue.length) return none(name, a, name === "upcoming_tests" ? "No tests or quizzes coming up." : `Nothing due in the next ${days} days.`, pastNote);
+      const late = (x: (typeof overdue)[number]) => ({ title: x.title, kind: "assignment" as const, href: workHref(x.sid, x.aid),
+        sub: ["Overdue · start today", cname(x.sid, all), `was due ${whenLabel(x.due!)} (${fromNow(x.due!, now)})`, pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") });
       if (name === "workload") {
         const by = new Map<number, typeof xs>();
         for (const x of xs) { const d = x.due! - (x.due! % DAY); by.set(d, [...(by.get(d) ?? []), x]); }
@@ -934,12 +943,12 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         // bigger work starts earlier: 100+ points 3 days ahead, 30+ two days, the rest the day before
         const plan = xs.map((x) => { const lead = pts(x.raw) >= 100 ? 3 : pts(x.raw) >= 30 ? 2 : 1; return { x, startOn: Math.max(today, x.due! - (x.due! % DAY) - lead * DAY) }; })
           .sort((p, q) => p.startOn - q.startOn || q.x.raw?.max_points - p.x.raw?.max_points);
-        return result(name, a, `A plan for the next ${days} days, in the order to start`, plan.map(({ x, startOn }) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
-          sub: [`Start ${startOn <= today ? "today" : whenLabel(startOn).split(" · ")[0]}`, cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") })),
-          ["The start days are a suggestion from each one's due date and points (bigger work starts earlier)."]);
+        return result(name, a, `A plan for the next ${days} days, in the order to start${overdue.length ? ", overdue work first" : ""}`, [...overdue.map(late), ...plan.map(({ x, startOn }) => ({ title: x.title, kind: "assignment" as const, href: workHref(x.sid, x.aid),
+          sub: [`Start ${startOn <= today ? "today" : whenLabel(startOn).split(" · ")[0]}`, cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") }))],
+          ["The start days are a suggestion from each one's due date and points (bigger work starts earlier).", ...pastNote]);
       }
-      return result(name, a, name === "upcoming_tests" ? "Tests and quizzes coming up, soonest first" : "Due next, soonest first", xs.map((x) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
-        sub: [cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") })), [], name === "next_due" ? Math.min(15, Math.max(1, Number(a.count) || 5)) : 15);
+      return result(name, a, name === "upcoming_tests" ? "Tests and quizzes coming up, soonest first" : `Due next, soonest first${overdue.length ? ", overdue work first" : ""}`, [...overdue.map(late), ...xs.map((x) => ({ title: x.title, kind: "assignment" as const, href: workHref(x.sid, x.aid),
+        sub: [cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") }))], pastNote, name === "next_due" ? Math.min(15, Math.max(1, Number(a.count) || 5) + overdue.length) : 15);
     }
 
     case "class_summary": case "open_item_class" as any: {
