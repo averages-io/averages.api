@@ -1,7 +1,7 @@
 // Ask A.I.'s lookups (src/askTools.ts) over a made-up Schoology student; Schoology is faked here.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/askTools.test.ts
 
-import { allowedTools, calc, classesNamed, deniedLines, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
+import { allowedTools, calc, classesNamed, deniedOut, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
 import type { TraceEntry } from "../src/schoology.ts";
 import { readCmd, toolCmd } from "../src/shellCmd.ts";
 
@@ -185,16 +185,16 @@ console.log("\nfind_drafts");
 }
 check("a final draft isn't a test", [KIND_RE.test.test("Persuasive Essay: Final Draft"), KIND_RE.test.test("Final Exam"), KIND_RE.test.test("Biology Final")], [false, true, true]);
 
-console.log("\na box that's off: access denied, hard-coded (Dec 2026)");
+console.log("\na box that's off: refused before anything is read (Dec 2026)");
 {
   const { ctx, rd } = mk(["grades"]);
   seen.length = 0;
   const r = await runTool("list_classes", {}, ctx, rd);
   check("refused for the box that's off", r.denied, ["courses"]);
   check("nothing is read from Schoology", [r.reads.length, seen.length], [0, 0]);
-  check("the read fails with access denied", deniedLines(r.denied!), { run: ["$ dir /schoology/courses"], out: ['/schoology/courses: 403 Access denied ("Read your courses" is off in Ask A.I. settings, so nothing was read)'] });
+  check("the API's refusal, as the step says it", deniedOut(r.denied!), '403 Access denied ("Read your courses" is off in Ask A.I. settings, so nothing was read)');
   const two = await runTool("find_turnins", {}, ctx, rd);
-  check("each box that's off is its own error", deniedLines(two.denied!).run, ["$ dir /schoology/turnins"]);
+  check("the box that's off is named", deniedOut(two.denied!), '403 Access denied ("Read your turn-ins" is off in Ask A.I. settings, so nothing was read)');
   check("an allowed lookup isn't refused", (await runTool("list_classes", {}, mk().ctx, mk().rd)).denied, undefined);
 }
 
@@ -220,9 +220,10 @@ console.log("\nthe steps");
   const t = traceLines(r.reads);
   check("each request as it was made", t.run[0], `$ dir /schoology/users/${UID}/sections`);
   check("a request that worked says nothing more", t.out, []);
-  check("a wait goes right after the read Schoology refused", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 429, ms: 30, waitedMs: 1240 }, { method: "GET", path: "/v1/users/7/grades", status: 200, ms: 80 }]).run, ["$ dir /schoology/users/7/grades", "$ sleep 1.2", "$ dir /schoology/users/7/grades"]);
-  check("a read that waited and then worked: read, sleep, read again", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 200, ms: 4300, waitedMs: 4200 }]).run, ["$ dir /schoology/users/7/grades", "$ sleep 4.2", "$ dir /schoology/users/7/grades"]);
-  check("one that failed says how", traceLines([{ method: "GET", path: "/v1/sections/9/assignments", status: 429, ms: 40 }]).out, ["/v1/sections/9/assignments: 429 Too Many Requests"]);
+  check("a wait goes right after the read Schoology refused, and the retry is its own line", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 429, ms: 30, waitedMs: 1240 }, { method: "GET", path: "/v1/users/7/grades", status: 200, ms: 80 }]).run, ["$ dir /schoology/users/7/grades", "$ sleep 1.2", "$ dir /schoology/users/7/grades"]);
+  check("the command that was sent is the line shown", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 200, ms: 8, line: "$ dir /schoology/users/7/grades" }]).run, ["$ dir /schoology/users/7/grades"]);
+  check("one that failed says how", traceLines([{ method: "GET", path: "/v1/sections/9/assignments", status: 429, ms: 40 }]).out, ["/schoology/sections/9/assignments: 429 Too Many Requests"]);
+  check("one the API refused says so", traceLines([{ method: "GET", path: "/v1/sections/9/updates", status: 403, ms: 4, denied: true }]).out, ["/schoology/sections/9/updates: 403 Access denied (outside this question's pass, so nothing was read)"]);
 }
 {
   // every command is a shell line (Dec 2026): lookups as use name key="value", Schoology reads as dir/cat, Ask A.I. itself as /ai paths
@@ -231,6 +232,7 @@ console.log("\nthe steps");
   check("the boxes", toolCmd("available_permissions", {}), "$ dir /ai/users/permissions");
   check("what it can do", toolCmd("list_tools", {}), "$ dir /ai/tools");
   check("the date", toolCmd("today", {}), "$ date");
+  check("days until a date", toolCmd("today", { until: "Dec 18" }), '$ date until="Dec 18"');
   check("a folder", toolCmd("ls", { path: "/classes/AP Biology/assignments" }), '$ ls "/classes/AP Biology/assignments"');
   check("math", toolCmd("calculate", { expression: "(18+15)/40*100" }), "$ calc (18+15)/40*100");
   check("a quote in a value", toolCmd("search", { query: 'the "Gatsby" essay' }), '$ use search query="the \\"Gatsby\\" essay"');

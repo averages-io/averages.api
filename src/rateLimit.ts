@@ -80,6 +80,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (under(path, "/billing")) return RATE_RULES.billing;
   if (path === "/translate") return RATE_RULES.translate;
   if (path === "/ai/ask") return RATE_RULES.ask;
+  if (path === "/ai/perms") return RATE_RULES.data;
   if (under(path, "/calendar")) return method === "GET" && path.endsWith(".ics") ? null : RATE_RULES.billing;
   return null;
 }

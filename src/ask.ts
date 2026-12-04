@@ -60,7 +60,13 @@ export type AskTurn = { q: string; a: string };
 export type AskBody = { question: string; rows: string[]; useMessages: boolean; lang: string; perms: Perm[]; history: AskTurn[] };
 
 /** One thing the server did for the answer, shown under "Used N steps": what it ran and what came back. */
-export interface AskStep { title: string; run: string; out: string[] }
+export interface AskStep {
+  title: string; run: string; out: string[];
+  /** What the API answered each command in `run` (not the sleeps), in order: its status and its whole reply. */
+  res?: AskReply[];
+}
+/** One reply from the API to the runner, as it came (the pass and tokens left out: they never leave the API). */
+export interface AskReply { cmd: string; status: number; body: string; cut?: number }
 
 /** The request, checked: a question up to 500 characters, up to 20 result rows of up to 600, a known language. */
 export function checkAskBody(body: unknown): AskBody | { error: string } {
@@ -78,9 +84,10 @@ export function checkAskBody(body: unknown): AskBody | { error: string } {
   if (b.useMessages !== undefined && typeof b.useMessages !== "boolean") return { error: "invalid_body" };
   const lang = b.lang === undefined ? "en" : b.lang;
   if (typeof lang !== "string" || !LANGS.includes(lang)) return { error: "invalid_body" };
-  // the permissions that are on: a list the app always sends (empty = account details only); unknown names are refused
-  if (!Array.isArray(b.perms) || b.perms.length > PERMS.length || !b.perms.every((x) => typeof x === "string" && (PERMS as readonly string[]).includes(x))) return { error: "invalid_body" };
-  const perms = PERMS.filter((x) => (b.perms as string[]).includes(x));
+  // the permissions that are on: unknown names are refused
+  // (the API keeps the student's choice and uses that; an app from before then still sends it, and it's checked the same)
+  if (b.perms !== undefined && (!Array.isArray(b.perms) || b.perms.length > PERMS.length || !b.perms.every((x) => typeof x === "string" && (PERMS as readonly string[]).includes(x)))) return { error: "invalid_body" };
+  const perms = PERMS.filter((x) => ((b.perms ?? []) as string[]).includes(x));
   // the chat so far (for "but you only listed two"): a few short turns, checked like the question
   const h = (b as { history?: unknown }).history;
   let history: AskTurn[] = [];
@@ -465,6 +472,8 @@ export interface AskToolbox {
   /** The student's class names for picking the tool's filters (when "courses" is on), and the step that read them. */
   context(): Promise<{ text: string; classes: string[]; step?: AskStep }>;
   run(name: string, args: Record<string, unknown>): Promise<{ head: string; items: AskRef[]; more: number; facts: string[]; step: AskStep }>;
+  /** Sends a command to the API with the question's pass (POST /ai/sh), when there is one: what the steps show is what it sent. */
+  sh?: (line: string) => Promise<{ status: number; body: any }>;
 }
 /** The pieces, or how to read them (only when no tool fits the question). */
 export type PieceSource = Piece[] | (() => Promise<{ pieces: Piece[]; steps: AskStep[] }>);
@@ -499,32 +508,42 @@ export async function searchTools(ai: AskAi, q: string, history: AskTurn[], box:
   if (all.length <= CORE_TOOLS.length + TOOLS_OFFERED) return { names: box.names };
   const last = history[history.length - 1];
   const text = last ? `${q} (after: ${last.q})` : q;
+  if (box.sh) {
+    // the API searches the tools: the step shows the command it was sent
+    const line = cmd("dir", { search: text }, "/ai/tools");
+    const r = await box.sh(line.slice(2)).catch(() => null);
+    const names: string[] | undefined = r?.status === 200 && Array.isArray(r.body?.names) ? r.body.names.filter((n: unknown) => box.names.includes(String(n))) : undefined;
+    if (!names?.length) return { names: box.names, step: { title: "Searched the tools", run: line, out: [`${r?.status ?? "no answer"}: every tool is offered`] } };
+    return { names, step: { title: "Searched the tools", run: line, out: Array.isArray(r!.body.out) ? r!.body.out.map(String) : [] } };
+  }
+  const found = await rankTools(ai, text, all, docs, box.names);
+  if (!found) return { names: box.names };
+  return { names: found.names, step: { title: "Searched the tools", run: cmd("dir", { search: text }, "/ai/tools"), out: found.out } };
+}
+/**
+ * The tools that fit a question best (by meaning, with embeddings), after the ones always offered: what `dir /ai/tools
+ * search="…"` answers. Null when the embeddings can't be had.
+ */
+export async function rankTools(ai: AskAi, text: string, all: string[], docs: Record<string, string>, names: string[] = all): Promise<{ names: string[]; out: string[] } | null> {
   const todo = all.filter((n) => !TOOL_VECS.has(docs[n]));
   let r: any;
   try {
     r = await ai.run(EMBED_MODEL, { text: [text, ...todo.map((n) => docs[n])] });
   } catch (e) {
     console.error("[ask] tool search failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return { names: box.names };
+    return null;
   }
   const v: number[][] | undefined = r?.data;
-  if (!Array.isArray(v) || v.length !== todo.length + 1) return { names: box.names };
+  if (!Array.isArray(v) || v.length !== todo.length + 1) return null;
   todo.forEach((n, i) => TOOL_VECS.set(docs[n], v[i + 1]));
   const qv = v[0];
   const dot = (x: number[], y: number[]) => x.reduce((s, xi, i) => s + xi * (y[i] ?? 0), 0);
   const norm = (x: number[]) => Math.sqrt(dot(x, x)) || 1;
   const scored = all.map((n) => ({ n, c: dot(qv, TOOL_VECS.get(docs[n])!) / (norm(qv) * norm(TOOL_VECS.get(docs[n])!)) })).sort((x, y) => y.c - x.c);
-  const core = CORE_TOOLS.filter((n) => box.names.includes(n));
+  const core = CORE_TOOLS.filter((n) => names.includes(n));
   const extra = scored.filter((x) => !core.includes(x.n)).slice(0, TOOLS_OFFERED);
-  return {
-    names: [...core, ...extra.map((x) => x.n)],
-    step: {
-      title: "Searched the tools",
-      run: cmd("dir", { search: text.length > 80 ? text.slice(0, 80) + "…" : text }, "/ai/tools"),
-      // only the tools offered, best match first (not all of them): one a line, like a listing
-      out: [...core.map((n) => `${n}  always`), ...extra.map((x) => `${x.n}  ${x.c.toFixed(2)}`)],
-    },
-  };
+  // only the tools offered, best match first (not all of them): one a line, like a listing
+  return { names: [...core, ...extra.map((x) => x.n)], out: [...core.map((n) => `${n}  always`), ...extra.map((x) => `${x.n}  ${x.c.toFixed(2)}`)] };
 }
 
 const TODAY_LINE = (now: number) => { const t = new Date(now); return `Today is ${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][t.getUTCDay()]}, ${MON[t.getUTCMonth()]} ${t.getUTCDate()}, ${t.getUTCFullYear()}.`; };
@@ -840,6 +859,12 @@ export function aboutAnswer(done: { call: { name: string }; items: AskRef[] }[])
 const LS_OUTPUTS = "$ ls /ai/outputs";
 const outputsLs = (done: { call: Call; head: string; items: unknown[] }[]) => done.map((d) => `${d.call.name}  ${/isn't allowed to read this/.test(d.head) ? ACCESS_DENIED
   : `${d.head}${d.items.length || /\(\d+\)$/.test(d.head) ? "" : " (nothing found)"}`}`);
+/** The listing, from the API when there's a pass (the lookups it granted or refused under it), else from what was found. */
+async function outputsOf(box: AskToolbox, done: Done[]): Promise<{ run: string; out: string[] }> {
+  if (!box.sh) return { run: LS_OUTPUTS, out: outputsLs(done) };
+  const r = await box.sh(LS_OUTPUTS.slice(2)).catch(() => null);
+  return { run: LS_OUTPUTS, out: r?.status === 200 && Array.isArray(r.body?.rows) ? r.body.rows.map(String) : [`${r?.status ?? "no answer"}`] };
+}
 /** The agent's later rounds: at most this many in all, each with at most two more lookups. */
 export const MAX_ROUNDS = 3;
 /** A round of lookups needs at least this many Schoology requests left. */
@@ -855,6 +880,7 @@ const asText = (r: Omit<Done, "call">) => [r.items.length ? `${r.head}:` : r.hea
  */
 async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, offered: string[], done: Done[], round: number, say: Say = quiet): Promise<{ calls: Call[]; step: AskStep }> {
   say({ status: "Thinking" });
+  const ls = await outputsOf(box, done);
   const messages = [
     { role: "system", content: [
       "You are Ask A.I., an assistant inside a student's school planner. You already looked things up for the student's question; the results are below.",
@@ -871,7 +897,7 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   let r: any;
   try { r = await ai.run(ASK_MODEL, { messages, tools, max_tokens: 200 }); } catch (e) {
     console.error("[ask] next round failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return { calls: [], step: { title: "Checked the results", run: LS_OUTPUTS, out: [...outputsLs(done), "the model couldn't be asked, so the answer uses what was found"] } };
+    return { calls: [], step: { title: "Checked the results", run: ls.run, out: [...ls.out, "the model couldn't be asked, so the answer uses what was found"] } };
   }
   const { calls: picked, raw } = parseCalls(r, box.names);
   // new lookups only: a tool not used yet, or one used before that found nothing (tried again with other filters)
@@ -880,8 +906,8 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   return { calls, step: {
     title: calls.length ? `Looked again (round ${round})` : "Checked the results",
     // what the lookups found, listed; then what the model made of it
-    run: LS_OUTPUTS,
-    out: [...outputsLs(done), ...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
+    run: ls.run,
+    out: [...ls.out, ...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
   } };
 }
 
@@ -985,7 +1011,8 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   for (let round = 2; round <= MAX_ROUNDS; round++) {
     // the question's own words settled the lookup and it found something: nothing more to look up
     if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length)) {
-      steps.push({ title: "Checked the results", run: LS_OUTPUTS, out: [...outputsLs(done), "the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
+      const ls = await outputsOf(box, done);
+      steps.push({ title: "Checked the results", run: ls.run, out: [...ls.out, "the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
       say({ step: steps[steps.length - 1] });
       break;
     }
@@ -1079,14 +1106,11 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
   if (clean.length) {
     steps.push({
       title: "Picked what fits your question",
-      // what actually ran: the word match over everything read, then the embedding model when there was more than fits
-      run: [
-        sent.length ? cmd("check", { rows: sent.length }, "/page/rows") : cmd("search", { query: `${search.slice(0, 80)}${search.length > 80 ? "…" : ""}`, pieces: clean.length }, "/ai/pieces"),
-        ...(ranked.embedded ? [cmd("embed", { model: EMBED_MODEL.split("/").pop(), pieces: ranked.embedded })] : []),
-        ...(order ? [cmd("sort", { by: order === "soon" ? "due" : "score", order: order === "soon" ? "soonest" : order === "low" ? "lowest" : "highest", keep: cut ? CUT_WORDS[cut.op](cut.pct).replace(/^of /, "") : undefined })] : []),
-      ].join("\n"),
+      // our own code, not a request to any server: no command
+      run: "",
       out: [
         `Kept ${chosen.length} of ${clean.length}: ${nC} ${nC === 1 ? "class" : "classes"}, ${nA} ${nA === 1 ? "assignment" : "assignments"}`,
+        ...(ranked.embedded ? [`Ranked ${ranked.embedded} by meaning (${EMBED_MODEL.split("/").pop()})`] : []),
         ...(order ? [order === "soon" ? "Sorted by due date, soonest first" : order === "low" ? "Sorted by score, lowest first" : "Sorted by score, highest first"] : []),
         ...(worked ? worked.split("\n").filter((l) => !l.startsWith("- ")).map((l) => l.replace(/:$/, "")) : []),
       ],

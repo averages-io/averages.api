@@ -9,6 +9,7 @@
 import { noteSchoology, noteReused, noteWait } from "./timing.ts";
 import { buildAuthHeader, type Credentials } from "./oauth.ts";
 import { isSandboxCreds, sandboxFetch } from "./reviewSandbox.ts";
+import { readCmd } from "./shellCmd.ts";
 
 export const SCHOOLOGY_BASE = "https://api.schoology.com/v1";
 
@@ -110,8 +111,24 @@ export function forgetAllReads(): void {
  * One Schoology request as it went, for Ask A.I.'s steps: credentials that carry a `trace` list (a per-request copy
  * of the session) get every GET noted, the 429s Schoology's own retries waited out included. Nothing else is kept.
  */
-export interface TraceEntry { method: "GET"; path: string; status: number; ms: number; body?: unknown; reused?: boolean; waitedMs?: number }
-type Traced = Credentials & { trace?: TraceEntry[] };
+export interface TraceEntry {
+  method: "GET"; path: string; status: number; ms: number; body?: unknown; reused?: boolean; waitedMs?: number;
+  /** The command sent to the API for it (Ask A.I.'s gateway), exactly. */
+  line?: string;
+  /** The API refused it: outside the question's pass. */
+  denied?: boolean;
+}
+/**
+ * Ask A.I.'s runner holds no Schoology sign-in: its credentials carry a `gateway` that sends each read to the API as a
+ * command (`dir /schoology/…`) with the lookup's token, and `onWait` for when Schoology says to slow down. `noWait` is
+ * the API's own side of such a read: a 429 goes straight back, and the runner does the waiting.
+ */
+export type Gateway = (line: string) => Promise<Response>;
+type Traced = Credentials & { trace?: TraceEntry[]; gateway?: Gateway; onWait?: (ms: number) => void; noWait?: boolean };
+/** Credentials for one Ask A.I. lookup: no keys or tokens, only the way to ask the API. */
+export type GatedCreds = Credentials & { trace: TraceEntry[]; gateway: Gateway; onWait?: (ms: number) => void };
+export const gatedCreds = (trace: TraceEntry[], gateway: Gateway, onWait?: (ms: number) => void): GatedCreds =>
+  ({ key: "", secret: "", trace, gateway, onWait } as unknown as GatedCreds);
 const pathWithQuery = (path: string, query: Record<string, string | number | undefined>) => {
   const q = Object.entries(query).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${v}`).join("&");
   return `/v1${path}${q ? `?${q}` : ""}`;
@@ -122,6 +139,8 @@ export async function schoologyGet<T = unknown>(
   creds: Credentials,
   query: Record<string, string | number | undefined> = {}
 ): Promise<T> {
+  const gate = (creds as Traced).gateway;
+  if (gate) return gatedGet<T>(path, creds as GatedCreds, query);
   const trace = (creds as Traced).trace;
   if (!trace) return schoologyGetShared<T>(path, creds, query);
   const t0 = Date.now(), entry: TraceEntry = { method: "GET", path: pathWithQuery(path, query), status: 0, ms: 0 };
@@ -135,6 +154,40 @@ export async function schoologyGet<T = unknown>(
     throw e;
   } finally {
     entry.ms = Date.now() - t0;
+  }
+}
+
+/**
+ * A read through the API: the command it shows is the one sent. Schoology's "slow down" (a 429 the API passes back)
+ * is waited out here, as long as it said (at most 6 s), and sent again: at most 3 tries, each its own entry.
+ */
+async function gatedGet<T>(path: string, creds: GatedCreds, query: Record<string, string | number | undefined>): Promise<T> {
+  const pq = pathWithQuery(path, query);
+  const line = readCmd(pq).slice(2);
+  for (let i = 0; ; i++) {
+    const entry: TraceEntry = { method: "GET", path: pq, status: 0, ms: 0, line: `$ ${line}` };
+    creds.trace.push(entry);
+    const t0 = Date.now();
+    let res: Response;
+    try { res = await creds.gateway(line); } catch { entry.ms = Date.now() - t0; throw new SchoologyError(`Could not reach the API for ${path}`, 503); }
+    entry.status = res.status;
+    if (res.headers.get("X-Reused") === "1") entry.reused = true;
+    if (res.ok) {
+      const v = (await res.json()) as T;
+      entry.ms = Date.now() - t0; entry.body = v;
+      return v;
+    }
+    const body = await res.text().catch(() => "");
+    entry.ms = Date.now() - t0;
+    if (res.status === 403 && res.headers.get("X-Access") === "denied") entry.denied = true;
+    const err = new SchoologyError(entry.denied ? `Access denied for ${path}` : `Schoology returned ${res.status} for ${path}`, res.status, body.slice(0, 500));
+    if (res.status !== 429) throw err;
+    err.retryAfterMs = retryAfterMs(res.headers.get("Retry-After"));
+    if (i >= 2) throw err;
+    const ms = Math.min(6000, Math.max(100, err.retryAfterMs ?? RATE_LIMIT_WAITS_MS[i]));
+    entry.waitedMs = ms;
+    creds.onWait?.(ms);
+    await sleep(ms);
   }
 }
 
@@ -190,7 +243,7 @@ async function signedGet(url: URL, path: string, creds: Credentials): Promise<Re
   for (let attempt = 0; ; attempt++) {
     const res = await signedGetOnce(url, path, creds);
     const fallback = RATE_LIMIT_WAITS_MS[attempt];
-    if (res.status !== 429 || fallback === undefined) return res;
+    if (res.status !== 429 || fallback === undefined || (creds as Traced).noWait) return res;
     await res.body?.cancel().catch(() => {});
     // Schoology's own "try again in": exactly when the calls refill, instead of a guess. Between
     // 0.1 and 6 s; the old guesses (1.2, 2.5, 4.5 s) when it doesn't say.
@@ -227,6 +280,8 @@ export async function schoologyRequest<T = unknown>(
   body?: unknown,
   query: Record<string, string | number | undefined> = {}
 ): Promise<T | null> {
+  // Ask A.I. only reads: its credentials can't change anything
+  if ((creds as Traced).gateway) throw new SchoologyError(`Ask A.I. can't change anything in Schoology (${method} ${path})`, 403);
   const url = schoologyUrl(path, query);
   forgetReads(creds);
   const response = await signedFetch(method, url, path, creds, {

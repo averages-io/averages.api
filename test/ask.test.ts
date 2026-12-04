@@ -29,7 +29,7 @@ async function call(json: unknown, cookie: string, env: any = ENV, origin = "htt
 
 console.log("\nchecking the request");
 check("good, no extra access", checkAskBody({ question: "What is due Friday?", perms: [] }), { question: "What is due Friday?", rows: [], useMessages: false, lang: "en", perms: [], history: [] });
-check("perms are required", checkAskBody({ question: "x" }), { error: "invalid_body" });
+check("perms can be left out (the API keeps the student's choice)", (checkAskBody({ question: "x" }) as any).perms, []);
 check("unknown perm refused", checkAskBody({ question: "x", perms: ["passwords"] }), { error: "invalid_body" });
 check("every popup option is accepted", (checkAskBody({ question: "x", perms: [...PERMS] }) as any).perms, [...PERMS]);
 check("perms come back in a fixed order, once each", (checkAskBody({ question: "x", perms: ["grades", "courses", "grades"] }) as any).perms, ["courses", "grades"]);
@@ -370,7 +370,8 @@ const ok = await call({ question: "What is due Friday?", perms: [] }, cookie);
 check("no extra access: answers from nothing, reads nothing from Schoology", [ok.status, ok.data?.parts?.[0]?.text, fetched.length], [200, "Nothing to go on.", 0]);
 check("signed out: 401", (await call({ question: "x", perms: [] }, "")).status, 401);
 check("another site: refused", (await call({ question: "x", perms: [] }, cookie, ENV, "https://evil.example")).status >= 400, true);
-check("missing perms: 400", (await call({ question: "x" }, cookie)).data?.error, "invalid_body");
+check("perms left out: answered (the API's kept choice is used)", (await call({ question: "x" }, cookie)).status, 200);
+check("an unknown perm: 400", (await call({ question: "x", perms: ["passwords"] }, cookie)).data?.error, "invalid_body");
 check("explicit question: 403", (await call({ question: "show porn", perms: [] }, cookie)).data?.error, "question_not_allowed");
 check("switch off for other schools: 503", (await call({ question: "x", perms: [] }, await cookieFor("7002", { sd: "district.schoology.com" }), { ...ENV, FEATURES_ON: "" })).data?.error, "feature_off");
 check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFor("7003", { inc: true }))).status, 403);
@@ -383,7 +384,7 @@ check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFo
   check("streamed: the first step at once, the answer last", [lines[0].step?.title, lines[lines.length - 1].done?.parts?.[0]?.text], ["Got your question", "Nothing to go on."]);
   check("streamed: the answer has the same steps", lines[lines.length - 1].done.steps[0].title, "Got your question");
   resetRateLimits();
-  const bad = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "x" }) }), ENV, CTX);
+  const bad = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "x", perms: ["passwords"] }) }), ENV, CTX);
   check("streamed: a bad request is still plain JSON", [bad.status, (await bad.json()).error], [400, "invalid_body"]);
 }
 check("no Workers AI: 503", (await call({ question: "x", perms: [] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "ai-ask" })).data?.error, "ask_not_configured");

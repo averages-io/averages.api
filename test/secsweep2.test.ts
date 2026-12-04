@@ -82,7 +82,10 @@ console.log("\n2. every signed-in route counts against a rate limit");
 {
   // Public or server-to-server: the health page, public config, the sign-in page's own status, sign-out, Stripe.
   const PUBLIC = new Set(["GET /", "GET /status", "GET /config/schools", "GET /config/cloud", "GET /config/features", "GET /push/config", "GET /auth/schoology/status", "GET /auth/schoology/sandbox-authorize", "DELETE /auth/session", "POST /stripe/webhook", "GET /.well-known/security.txt"]);
-  const none = routes.filter(([m, p]) => !ruleFor(m, fill(p)) && !PUBLIC.has(`${m} ${p}`)).map(([m, p]) => `${m} ${p}`);
+  // Ask A.I.'s commands come from our own /ai/ask (10 a minute), in the same isolate with no IP of their own: each pass
+  // can send at most SH_PER_PASS of them (src/aiPass.ts), and only /ai/ask can get a pass.
+  const PER_PASS = new Set(["POST /ai/sh"]);
+  const none = routes.filter(([m, p]) => !ruleFor(m, fill(p)) && !PUBLIC.has(`${m} ${p}`) && !PER_PASS.has(`${m} ${p}`)).map(([m, p]) => `${m} ${p}`);
   ok("none left out", none.length === 0, none.join(", "));
   ok("the ones that call other services have their own: links, the DNS email check", [ruleFor("GET", "/links/preview")?.name, ruleFor("GET", "/links/image")?.name, ruleFor("POST", "/email/check")?.name].join() === "links,links,data");
 }

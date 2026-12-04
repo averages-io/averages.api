@@ -48,6 +48,7 @@ import {
   getSections,
   schoologyGet,
   SchoologyError,
+  gatedCreds,
 } from "./schoology.ts";
 import {
   adaptAssignmentDetail,
@@ -167,8 +168,9 @@ import {
   safeTimeZone,
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { ALL_TOOLS, allowedTools, deniedLines, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
-import { toolCmd } from "./shellCmd.ts";
+import { ALL_TOOLS, allowedTools, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
+import { ACCESS_DENIED, cmd, parseLine, toolCmd } from "./shellCmd.ts";
+import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputRows, OVERVIEW_TOOL, PASS_TTL, type Box } from "./aiPass.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -177,7 +179,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, memoryCounter, patient, piecesFrom, questionAllowed, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
+import { ask, checkAskBody, memoryCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -1171,6 +1173,8 @@ app.post("/translate", requireSession, async (c) => {
   return c.json({ texts: await translateAll(c.env.AI, req.to, req.texts, req.from) });
 });
 
+/** How much of one reply from the API a step carries: the whole of nearly every one (a long assignment list can be more). */
+const REPLY_MAX = 64_000;
 // Ask A.I. (src/ask.ts): Plus only. Reads only what the student allowed (`perms`), for this one request; keeps nothing.
 const askCounter = memoryCounter();
 app.post("/ai/ask", requireSession, async (c) => {
@@ -1193,26 +1197,88 @@ app.post("/ai/ask", requireSession, async (c) => {
   if ("error" in req) return c.json({ error: req.error }, 400);
   // the question is checked before anything is read or sent on
   if (!questionAllowed(req.question)) return c.json({ error: "question_not_allowed" }, 403);
-  // what was read, for "Used N steps" (shown to this student only, from what they allowed). Every Schoology request
-  // goes through `creds`, a copy of the session that notes each request and what came back.
-  const waits: number[] = [];
+  // What the student allowed is kept by the API (Settings saves it: PUT /ai/perms), and that's what this question gets.
+  // An app from before then sends it with the question instead: the first time, that becomes the kept choice.
+  if (c.env.SYNC) {
+    const kv = syncKV(c.env, session.uid, c.req.url);
+    let choice = await loadAskChoice(kv, session.uid).catch(() => null);
+    if (!choice && (body as { perms?: unknown })?.perms !== undefined && (req.perms.length || req.useMessages)) {
+      choice = await saveAskChoice(kv, session.uid, true, [...req.perms, ...(req.useMessages ? ["messages"] : [])]).catch(() => null);
+    }
+    const boxes = allowedBoxes(choice);
+    req.perms = PERMS.filter((x) => boxes.includes(x));
+    req.useMessages = boxes.includes("messages");
+  }
+  // The runner holds no Schoology sign-in. The API gives this question a pass for the ticked boxes (`grant`), each
+  // lookup gets its own token with it (`use …`), and each read is a command sent with that token (`dir /schoology/…`):
+  // every command a step shows is the one sent to POST /ai/sh, and the API refuses anything outside the pass (403).
+  let ec: any;
+  try { ec = c.executionCtx; } catch { /* no execution context (tests) */ }
+  // every command sent and the API's whole reply, in the order sent, for the steps (each step shows the replies to its own)
+  const wire: (AskReply & { used?: boolean })[] = [];
+  const sh = async (line: string, bearer?: string): Promise<Response> => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    else { headers.cookie = c.req.header("cookie") ?? ""; const o = c.req.header("origin"); if (o) headers.origin = o; }
+    const w: AskReply & { used?: boolean } = { cmd: `$ ${line}`, status: 0, body: "" };
+    wire.push(w);
+    const r = await app.request(new URL("/ai/sh", c.req.url).href, { method: "POST", headers, body: JSON.stringify({ cmd: line }) }, c.env, ec);
+    const text = (await r.clone().text().catch(() => "")).replace(/"(pass|token)":"[^"]*"/g, '"$1":"(sealed; kept by the API)"');
+    w.status = r.status;
+    w.body = text.slice(0, REPLY_MAX);
+    if (text.length > REPLY_MAX) w.cut = text.length - REPLY_MAX;
+    return r;
+  };
+  /** A step with the API's replies to its commands, matched in the order they were sent. */
+  const withReplies = (step: AskStep): AskStep => {
+    if (step.res || !step.run) return step;
+    const res: AskReply[] = [];
+    for (const l of step.run.split("\n")) {
+      if (!l.startsWith("$ ") || l.startsWith("$ sleep ")) continue;
+      const w = wire.find((x) => !x.used && x.cmd === l);
+      if (w) { w.used = true; res.push({ cmd: w.cmd, status: w.status, body: w.body, ...(w.cut ? { cut: w.cut } : {}) }); }
+    }
+    if (res.length) step.res = res;
+    return step;
+  };
+  const shJson = async (line: string, bearer?: string) => { const r = await sh(line, bearer); return { status: r.status, body: (await r.json().catch(() => null)) as any }; };
+  const grantLine = cmd("grant", { boxes: [...req.perms, ...(req.useMessages ? ["messages"] : [])].join(","), ttl: PASS_TTL }).slice(2);
+  const granted = await shJson(grantLine);
+  if (granted.status !== 200 || typeof granted.body?.pass !== "string") return c.json({ error: granted.status === 401 ? "session_expired" : "ask_unavailable" }, granted.status === 401 ? 401 : 503);
+  const pass: string = granted.body.pass;
+  const gotPass: AskStep = { title: "Got a pass for this question", run: `$ ${grantLine}`,
+    out: [`→ pass for ${granted.body.boxes?.length ? granted.body.boxes.join(", ") : "nothing"} (expires in ${Math.round(Number(granted.body.ttl) / 60)} min)`] };
+
+  // what was sent, for the steps (shown to this student only): every read of the question, in order
+  const trace: TraceEntry[] = [];
   // a wait for Schoology is said as it starts, when the answer is streamed
   let onWait: (() => void) | null = null;
-  const pushWait = waits.push.bind(waits);
-  waits.push = (...ms: number[]) => {
-    onWait?.();
-    // the wait goes with the read Schoology refused, so the steps show it as a sleep right after that read
-    const last = creds.trace[creds.trace.length - 1];
-    if (last) last.waitedMs = (last.waitedMs ?? 0) + ms.reduce((a, b) => a + b, 0);
-    return pushWait(...ms);
-  };
-  const creds = { ...session, trace: [] as TraceEntry[] };
   const has = (x: Perm) => req.perms.includes(x);
-  const wait = <T,>(f: () => Promise<T>) => patient(f, waits);
   const errOf = (e: unknown) => { const st = (e as { status?: number })?.status; return st ? `${st} ${st === 429 ? "Too Many Requests" : st === 401 ? "Unauthorized" : st === 403 ? "Forbidden" : st === 404 ? "Not Found" : "error"}` : "no answer"; };
-  const readStep = (title: string, from: number, extra: string[] = []): AskStep => {
-    const t = traceLines(creds.trace.slice(from));
-    return { title, run: t.run.join("\n"), out: [...t.out, ...extra] };
+  const readStep = (title: string, from: number, extra: string[] = [], lead?: string): AskStep => {
+    const t = traceLines(trace.slice(from));
+    return { title, run: [...(lead ? [lead] : []), ...t.run].join("\n"), out: [...t.out, ...extra] };
+  };
+  const now = Date.now();
+  /** One lookup's own credentials and reader: its token, and the way to send commands with it. No sign-in. */
+  const lookup = (token: string) => {
+    const creds = gatedCreds(trace, (line) => sh(line, token), () => onWait?.());
+    const lctx: ToolContext = {
+      creds, uid: session.uid, perms: req.perms, messages: req.useMessages, now,
+      // the reads wait out Schoology's "slow down" themselves (one `$ sleep` each), so nothing waits twice
+      patient: (f) => f(),
+      // the Drafts list, from our own storage, through the API like everything else
+      drafts: async () => {
+        const e: TraceEntry = { method: "GET", path: "/drive/drafts", status: 0, ms: 0, line: "$ dir /drive/drafts" };
+        trace.push(e);
+        const t0 = Date.now(), r = await shJson("dir /drive/drafts", token);
+        e.status = r.status; e.ms = Date.now() - t0;
+        if (r.status === 403) e.denied = true;
+        if (r.status !== 200) throw new SchoologyError(`Drafts returned ${r.status}`, r.status);
+        return Array.isArray(r.body?.drafts) ? r.body.drafts : [];
+      },
+    };
+    return { creds, ctx: lctx, rd: toolReader(lctx) };
   };
 
   // the general read, only when no lookup fits the question: classes, grades and assignments, as allowed
@@ -1222,22 +1288,26 @@ app.post("/ai/ask", requireSession, async (c) => {
     const needCourses = has("courses") || has("assignments");
     const needGrades = has("grades") && needCourses;
     if (!needCourses) return { pieces: [], steps };
+    const use = `$ use ${OVERVIEW_TOOL}`;
+    const g = await shJson(use.slice(2), pass);
+    if (g.status !== 200) { steps.push({ title: "Read your classes", run: use, out: [g.status === 403 ? ACCESS_DENIED : errOf(g)] }); return { pieces: [], steps }; }
+    const { creds } = lookup(g.body.token);
     let gradesOk = true, gradesErr = "";
-    const t0 = creds.trace.length;
+    const t0 = trace.length;
     const [sections, grades] = await Promise.all([
-      wait(() => getSections(session.uid, creds)),
-      needGrades ? wait(() => getGrades(session.uid, creds)).catch((e) => { gradesOk = false; gradesErr = errOf(e); return []; }) : Promise.resolve([]),
+      getSections(session.uid, creds),
+      needGrades ? getGrades(session.uid, creds).catch((e) => { gradesOk = false; gradesErr = errOf(e); return []; }) : Promise.resolve([]),
     ]);
     const { COURSES } = adaptCourses(sections, grades);
     steps.push(readStep(needGrades ? "Read your classes and grades" : "Read your classes", t0, [
       ...(has("courses") ? [`→ ${COURSES.map((x) => `${x.name}${needGrades && gradesOk ? `: ${x.grade && x.grade !== "—" ? `${x.grade}${typeof x.pct === "number" ? ` (${Math.round(x.pct * 100) / 100}%)` : ""}` : "no grade yet"}` : ""}`).join(", ")}`] : ["→ (class names aren't shared with Ask A.I.)"]),
       ...(!gradesOk ? [`grades left out of this answer (${gradesErr})`] : []),
-    ]));
+    ], use));
     const bySection: Record<string, any[]> = {};
     const ids = sectionIds(sections).slice(0, 12);
     if (has("assignments")) {
-      const t1 = creds.trace.length;
-      await Promise.all(ids.map(async (id) => { bySection[id] = await wait(() => getAssignments(id, creds)).catch(() => []); }));
+      const t1 = trace.length;
+      await Promise.all(ids.map(async (id) => { bySection[id] = await getAssignments(id, creds).catch(() => []); }));
       steps.push(readStep("Read your assignments", t1));
     }
     // grades that couldn't be read are left out, not shown as "not graded yet"
@@ -1246,47 +1316,54 @@ app.post("/ai/ask", requireSession, async (c) => {
   };
 
   // every lookup is offered (so a question about something not allowed gets "that's off", not a wrong lookup); one that
-  // wasn't allowed reads nothing. Each allowed one reads only what it needs. Schoology accounts only.
+  // wasn't allowed is refused by the API and reads nothing. Each allowed one reads only what it needs. Schoology accounts only.
   const names = isGoogle(session) ? [] : ALL_TOOLS;
   const allowed = isGoogle(session) ? [] : allowedTools(req.perms, req.useMessages);
-  // the Drafts list (only when "Read your drafts" is ticked): Canva's and Google Drive's, from our own storage
-  const drafts = async (): Promise<DraftRow[]> => {
-    const [canva, drive] = await Promise.all([
-      c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => []) : [],
-      c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => []) : [],
-    ]);
-    return [
-      ...canva.map((d): DraftRow => ({ app: "canva", name: d.title || d.sourceName || "Canva design", from: d.sourceName, section: d.section, assignment: d.assignment, ext: "", createdAt: d.createdAt, editedAt: d.updatedAt })),
-      ...drive.map((d): DraftRow => ({ app: "gdrive", name: d.name, from: "", section: d.section, assignment: d.assignment, ext: d.ext, createdAt: d.createdAt, editedAt: d.modifiedTime })),
-    ];
-  };
-  const ctx = { creds, uid: session.uid, perms: req.perms, messages: req.useMessages, now: Date.now(), patient: wait, drafts };
-  const rd = toolReader(ctx);
   const box: AskToolbox = {
     names, specs: toolSpecs(names),
     docs: Object.fromEntries(names.map((n) => [n, toolText(n)])),
-    left: () => SCHOOLOGY_BUDGET - creds.trace.length,
+    left: () => SCHOOLOGY_BUDGET - trace.length,
+    sh: (line) => shJson(line, pass),
     async context() {
-      // "Read your courses" off: finding the classes fails with access denied, and nothing is read
-      if (!has("courses")) { const t = deniedLines(["courses"]); return { text: "", classes: [], step: { title: "Read your class list", run: t.run.join("\n"), out: t.out } }; }
-      const t0 = creds.trace.length;
+      // the class list for the prompt is a lookup like any other: "Read your courses" off, and the API refuses it
+      const line = toolCmd("list_classes").slice(2);
+      const g = await shJson(line, pass);
+      if (g.status !== 200) return { text: "", classes: [], step: { title: "Read your class list", run: `$ ${line}`, out: [g.status === 403 ? deniedOut(g.body?.off ?? ["courses"]) : errOf(g)] } };
+      const { rd } = lookup(g.body.token);
+      const t0 = trace.length;
       const cs = await rd.classes(false);
-      return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Read your class list", t0) };
+      return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Read your class list", t0, [], `$ ${line}`) };
     },
     async run(name, args) {
-      const t0 = creds.trace.length;
-      const call = toolCmd(name, args);
+      const t0 = trace.length;
+      // `ls /ai/…` is the API's own listing, so a folder lookup there is asked for by name
+      const line = name === "ls" && /^\/ai(\/|$)/.test(String(args.path ?? "")) ? cmd("use", args, "ls").slice(2) : toolCmd(name, args).slice(2);
+      const call = `$ ${line}`, title = TOOL_TITLE[name as ToolName] ?? name;
       try {
-        const r = await runTool(name as ToolName, args, ctx, rd);
-        // a box that's off: the read it would have made fails with access denied (hard-coded; nothing is read)
-        const t = r.denied ? deniedLines(r.denied) : traceLines(r.reads);
-        return { ...r, step: { title: TOOL_TITLE[name as ToolName], run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${r.head}${r.more ? `, ${r.items.length} listed` : ""}`, ...r.facts] } };
+        const g = await shJson(line, pass);
+        if (g.status === 403) {
+          // refused by the API: a box it needs is off, and nothing was read
+          const off = (Array.isArray(g.body?.off) && g.body.off.length ? g.body.off : TOOL_PERM[name as ToolName] ?? []) as Box[];
+          const r = refused(name as ToolName, args, off as any);
+          return { ...r, step: { title, run: call, out: [deniedOut(off as any)] } };
+        }
+        if (g.status !== 200) throw Object.assign(new Error(`/ai/sh answered ${g.status}`), { status: g.status });
+        if (g.body?.result) {
+          // answered by the API itself (the date, math, the boxes, what Ask A.I. can do): nothing else is sent
+          const r = g.body.result;
+          const res = { name, args, head: String(r.head ?? ""), items: Array.isArray(r.items) ? r.items : [], more: Number(r.more) || 0, facts: Array.isArray(r.facts) ? r.facts.map(String) : [] };
+          return { ...res, step: { title, run: call, out: [`→ ${res.head}${res.more ? `, ${res.items.length} listed` : ""}`, ...res.facts] } };
+        }
+        const { ctx: lctx, rd } = lookup(String(g.body?.token ?? ""));
+        const r = await runTool(name as ToolName, args, lctx, rd);
+        const t = traceLines(r.reads);
+        return { ...r, step: { title, run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${r.head}${r.more ? `, ${r.items.length} listed` : ""}`, ...r.facts] } };
       } catch (e) {
         console.error(`[ask] ${name} failed: ` + String((e as Error)?.message ?? e).slice(0, 200));
-        const t = traceLines(creds.trace.slice(t0));
+        const t = traceLines(trace.slice(t0));
         const busy = (e as { status?: number })?.status === 429;
         const head = busy ? "Schoology is busy right now, so this couldn't be read. Try again in a minute." : "This couldn't be read from Schoology just now.";
-        return { head, items: [], more: 0, facts: [], step: { title: TOOL_TITLE[name as ToolName] ?? name, run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${errOf(e)}`] } };
+        return { head, items: [], more: 0, facts: [], step: { title, run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${errOf(e)}`] } };
       }
     },
   };
@@ -1300,15 +1377,15 @@ app.post("/ai/ask", requireSession, async (c) => {
   const answer = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ ai: c.env.AI as any, counter: askCounter, say }, session.uid, req, readAll, [], box);
+      r = await ask({ ai: c.env.AI as any, counter: askCounter, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
     } catch (e) {
       // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
       console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
       return { status: 503, body: { error: (e as { status?: number })?.status === 429 ? "schoology_busy" : "ask_data_unavailable" } };
     }
     if ("error" in r) return { status: r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503, body: { error: r.error } };
-    const head: AskStep[] = [first];
-    return { status: 200, body: { ...r, steps: [...head, ...r.steps] } };
+    const head: AskStep[] = [first, gotPass];
+    return { status: 200, body: { ...r, steps: [...head, ...r.steps].map(withReplies) } };
   };
   if (!(c.req.header("Accept") ?? "").includes("application/x-ndjson")) {
     const o = await answer();
@@ -1321,12 +1398,154 @@ app.post("/ai/ask", requireSession, async (c) => {
   const send = (o: unknown) => { w.write(te.encode(JSON.stringify(o) + "\n")).catch(() => {}); };
   onWait = () => send({ status: "Waiting for Schoology" });
   send({ step: first });
+  send({ step: withReplies(gotPass) });
   const work = answer(send)
     .then((o) => send(o.status === 200 ? { done: o.body } : { error: o.body.error, status: o.status }))
     .catch(() => send({ error: "ask_unavailable", status: 503 }))
     .finally(() => w.close().catch(() => {}));
   try { c.executionCtx.waitUntil(work); } catch { /* no execution context (tests): the stream keeps it going */ }
   return new Response(readable, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+});
+
+/** The student's Drafts list as Ask A.I. sees it (Canva's and Google Drive's, from our own storage): names and when. */
+async function draftRows(c: any, uid: string): Promise<DraftRow[]> {
+  const [canva, drive] = await Promise.all([
+    c.env.CANVA ? canvaStore(c.env, uid, c.req.url).allDrafts().catch(() => []) : [],
+    c.env.CLOUD ? cloudStore(c.env, uid, c.req.url).driveDrafts().catch(() => []) : [],
+  ]);
+  return [
+    ...canva.map((d: any): DraftRow => ({ app: "canva", name: d.title || d.sourceName || "Canva design", from: d.sourceName, section: d.section, assignment: d.assignment, ext: "", createdAt: d.createdAt, editedAt: d.updatedAt })),
+    ...drive.map((d: any): DraftRow => ({ app: "gdrive", name: d.name, from: "", section: d.section, assignment: d.assignment, ext: d.ext, createdAt: d.createdAt, editedAt: d.modifiedTime })),
+  ];
+}
+
+// What the student allows Ask A.I. to read (Settings > A.I. Models): on, and the boxes ticked. Kept by the API, so a
+// question's pass is only ever for these, whatever the request says. Read when Settings opens; saved on Authorize.
+app.get("/ai/perms", requireSession, async (c) => {
+  const session = c.get("session");
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (!c.env.SYNC) return c.json({ error: "not_configured" }, 503);
+  const choice = await loadAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid);
+  return c.json(choice ? { saved: true, on: choice.on, boxes: choice.boxes, at: choice.at } : { saved: false, on: false, boxes: [] });
+});
+app.put("/ai/perms", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "not_available_under_13" }, 403);
+  if (!c.env.SYNC) return c.json({ error: "not_configured" }, 503);
+  let body: any;
+  try { body = await c.req.json(); } catch { return c.json({ error: "invalid_body" }, 400); }
+  if (!body || typeof body.on !== "boolean" || (body.boxes !== undefined && (!Array.isArray(body.boxes) || body.boxes.length > BOX_NAMES.length || !body.boxes.every((b: unknown) => (BOX_NAMES as readonly unknown[]).includes(b))))) return c.json({ error: "invalid_body" }, 400);
+  const choice = await saveAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid, body.on, body.boxes ?? []);
+  return c.json({ saved: true, on: choice.on, boxes: choice.boxes, at: choice.at });
+});
+
+// Ask A.I.'s commands (aiPass.ts): one command line a request, `{"cmd": "use find_assignments class=\"Spanish 2A\""}`,
+// exactly what its step shows. `grant` takes the session cookie (from our own app only) and gives a pass for the boxes
+// asked for, for 3 minutes; everything else takes the pass, or a lookup's token for its reads, as a Bearer token. The
+// runner in /ai/ask holds only those: the Schoology sign-in is sealed inside them, and only this route opens it.
+// Anything outside the pass is 403 Access denied (`X-Access: denied`), before anything is read.
+app.post("/ai/sh", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  // JSON from our own app (or the runner in /ai/ask) only: another site's form can't send a command
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  const secret = c.env.SESSION_SECRET;
+  const denied = (off: Box[] = []) => { c.header("X-Access", "denied"); return c.json({ error: "access_denied", ...(off.length ? { off } : {}) }, 403); };
+  let body: any;
+  try { body = await c.req.json(); } catch { return c.json({ error: "invalid_body" }, 400); }
+  const line = typeof body?.cmd === "string" ? body.cmd : "";
+  const p = parseLine(line);
+  const tooMany = () => { c.header("Retry-After", "60"); return c.json({ error: "rate_limited" }, 429); };
+  if (!p) return c.json({ error: "bad_command" }, 400);
+
+  if (p.name === "grant") {
+    // the one command a session cookie can send: from our own app, with the same checks as /ai/ask
+    const session = await openedSession(c);
+    if (!session) return c.json({ error: "not_authenticated" }, 401);
+    if (isDemo(session) || isIncognito(session)) return denied();
+    if (!schoolFeature(c.env, "ai-ask", session)) return c.json({ error: "feature_off", feature: "ai-ask" }, 503);
+    let plus = !plusRequired(c.env as any);
+    if (!plus) { try { plus = await hasPlusNow(c.env as any, session.uid, c.req.url); } catch { plus = false; } }
+    if (!plus) return c.json({ error: "plus_required" }, 403);
+    // only boxes the student turned on (kept here; Settings saves them), however many are asked for
+    const asked = String(p.kv.boxes ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    const kept = c.env.SYNC ? allowedBoxes(await loadAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => null)) : BOX_NAMES;
+    const boxes = BOX_NAMES.filter((b) => asked.includes(b) && kept.includes(b));
+    const ttl = Math.max(1, Math.min(PASS_TTL, Number(p.kv.ttl) || PASS_TTL));
+    const pass = await makePass({ uid: String(session.uid), boxes, session, id: crypto.randomUUID() }, secret, ttl);
+    return c.json({ pass, boxes, ttl });
+  }
+
+  const bearer = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "")?.[1];
+  if (!bearer) return c.json({ error: "not_authenticated" }, 401);
+  const target = p.pos[0] ?? "";
+
+  // a read, with a lookup's token: checked against the paths its boxes may read
+  if ((p.name === "dir" || p.name === "cat") && /^\/(schoology|drive)\//.test(target)) {
+    const tok = await openToolToken(bearer, secret);
+    if (!tok) return c.json({ error: "not_authenticated" }, 401);
+    if (!countCommand(tok.passId)) return tooMany();
+    if (target === "/drive/drafts") {
+      if (p.name !== "dir" || !tok.boxes.includes("drafts")) return denied();
+      noteRead(tok.passId, tok.row);
+      return c.json({ drafts: await draftRows(c, tok.uid) });
+    }
+    const path = target.slice("/schoology".length);
+    if (!/^(\/[A-Za-z0-9_]+)+$/.test(path) || p.pos.length !== 1 || p.name !== (/\/\d+$/.test(path) ? "cat" : "dir") || !mayRead(path, tok.uid, tok.boxes)) return denied();
+    const query = Object.fromEntries(Object.entries(p.kv).map(([k, v]) => [k, String(v)]));
+    // the student's own sign-in, opened here only; a 429 goes straight back for the runner to wait out
+    const trace: TraceEntry[] = [];
+    const creds = { ...(tok.session as SessionData), trace, noWait: true };
+    try {
+      const v = await schoologyGet(path, creds as any, query);
+      noteRead(tok.passId, tok.row);
+      if (trace[0]?.reused) c.header("X-Reused", "1");
+      return c.json(v as any);
+    } catch (e) {
+      const err = e instanceof SchoologyError ? e : new SchoologyError("Schoology read failed", 502);
+      if (err.status === 429 && err.retryAfterMs !== null) c.header("Retry-After", String(Math.round(err.retryAfterMs / 100) / 10));
+      const st = err.status >= 400 && err.status <= 599 ? err.status : 502;
+      return c.json({ error: "schoology_error", status: err.status, ...(err.status === 429 && err.retryAfterMs !== null ? { retry_after: Math.round(err.retryAfterMs / 100) / 10 } : {}) }, st as any);
+    }
+  }
+
+  const pass = await openPass(bearer, secret);
+  if (!pass) return c.json({ error: "not_authenticated" }, 401);
+  if (!countCommand(pass.id)) return tooMany();
+  const perms = pass.boxes.filter((b) => b !== "messages") as Perm[], messages = pass.boxes.includes("messages");
+  // the date, math, the boxes and the tool list: answered here, with no reads
+  const answerHere = async (tool: ToolName, args: Record<string, unknown>) => {
+    const none: any = async () => new Response(null, { status: 403 });
+    const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: Date.now(), patient: (f) => f() };
+    const r = await runTool(tool, args, ctx);
+    noteUse(pass.id, line, true, true);
+    return c.json({ result: { head: r.head, items: r.items, more: r.more, facts: r.facts } });
+  };
+  if (p.name === "date" && !p.pos.length) return answerHere("today", p.kv);
+  if (p.name === "calc" && p.pos.length <= 1) return answerHere("calculate", { ...p.kv, ...(p.pos.length ? { expression: p.pos[0] } : {}) });
+  if (p.name === "dir" && target === "/ai/users/permissions" && p.pos.length === 1) return answerHere("available_permissions", {});
+  if (p.name === "dir" && target === "/ai/tools" && p.pos.length === 1) {
+    if (p.kv.search === undefined) return answerHere("list_tools", {});
+    if (!c.env.AI) return c.json({ error: "ask_not_configured" }, 503);
+    const docs = Object.fromEntries(ALL_TOOLS.map((n) => [n, toolText(n)]));
+    const found = await rankTools(c.env.AI as any, String(p.kv.search).slice(0, 600), ALL_TOOLS, docs);
+    return found ? c.json(found) : c.json({ error: "tool_search_unavailable" }, 503);
+  }
+  if (p.name === "ls" && target === "/ai/outputs" && p.pos.length === 1) return c.json({ rows: outputRows(pass.id) });
+
+  // a lookup: `use <tool> …` (or `ls <folder>`), checked against the pass; a token for its reads when it's allowed
+  const tool = p.name === "use" ? p.pos[0] : p.name === "ls" ? "ls" : "";
+  const may = tool ? mayUse(tool, pass.boxes) : null;
+  if (!may) return c.json({ error: "unknown_command" }, 400);
+  const row = noteUse(pass.id, line, may.ok);
+  if (!may.ok) return denied(may.off);
+  const token = await makeToolToken({ uid: pass.uid, boxes: pass.boxes, session: pass.session, passId: pass.id, tool, row }, secret);
+  return c.json({ token, tool, boxes: pass.boxes });
 });
 
 app.post("/sync/seen", requireSession, async (c) => {
@@ -1427,6 +1646,7 @@ app.delete("/account", requireSession, async (c) => {
   const results = await Promise.allSettled([
     // No SYNC binding (a local setup without it): nothing was ever stored there.
     c.env.SYNC ? deleteSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
+    c.env.SYNC ? deleteAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
     // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
     deleteAllMedia(c.env.MEDIA as unknown as MediaBucket | undefined, session.uid, true),
     forgetPush(c.env, session.uid, c.req.url, undefined, true),

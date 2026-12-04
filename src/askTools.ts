@@ -174,7 +174,7 @@ export function allowedTools(perms: readonly Perm[], messages: boolean): ToolNam
 }
 
 /** The Settings > A.I. Models box each lookup needs. */
-const PERM_LABEL: Record<Perm | "messages", string> = {
+export const PERM_LABEL: Record<Perm | "messages", string> = {
   courses: "Read your courses", grades: "Read your grades", assignments: "Read your assignments", calendar: "Read your calendar", files: "Read your files and folders",
   materials: "Read your course materials", gpa: "Read your GPA and predictions", turnins: "Read your turn-ins", contacts: "Read your teachers and contacts",
   updates: "Read updates from your teachers", messages: "Read your messages", drafts: "Read your drafts",
@@ -245,18 +245,9 @@ export interface ToolResult {
   denied?: Need[];
 }
 
-/** Where each box's data lives, as the steps name it when a box that's off refuses the read. */
-const AREA: Record<Need, string> = {
-  courses: "/schoology/courses", grades: "/schoology/grades", assignments: "/schoology/assignments", calendar: "/schoology/calendar",
-  files: "/schoology/files", materials: "/schoology/materials", gpa: "/schoology/gpa", turnins: "/schoology/turnins",
-  contacts: "/schoology/contacts", updates: "/schoology/updates", messages: "/schoology/messages", drafts: "/drive/drafts",
-};
-/** A refused read, for the steps: the read it would have made, and the error, by our code (never the model). */
-export function deniedLines(off: readonly Need[]): { run: string[]; out: string[] } {
-  return {
-    run: off.map((n) => cmd("dir", {}, AREA[n])),
-    out: off.map((n) => `${AREA[n]}: ${ACCESS_DENIED} ("${PERM_LABEL[n]}" is off in Ask A.I. settings, so nothing was read)`),
-  };
+/** The API's refusal for a lookup whose box is off, for the steps: which box, and where it's turned on. */
+export function deniedOut(off: readonly Need[]): string {
+  return `${ACCESS_DENIED} (${off.map((n) => `"${PERM_LABEL[n]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Ask A.I. settings, so nothing was read)`;
 }
 
 // ---------- what a tool can read (each once per question) ----------
@@ -346,14 +337,17 @@ const none = (name: ToolName, args: Record<string, unknown>, head: string, facts
 
 // ---------- the tools ----------
 
+/** A lookup refused because a box it needs is off (by the API, or by our own check first): nothing was read. */
+export function refused(name: ToolName, args: Record<string, unknown>, off: Need[]): ToolResult {
+  return { ...none(name, args, `Ask A.I. isn't allowed to read this: ${off.map((x) => `"${PERM_LABEL[x]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Settings > A.I. Models, so nothing was read.`), reads: [], denied: off };
+}
+
 export async function runTool(name: ToolName, args: Record<string, unknown>, ctx: ToolContext, rd: ReturnType<typeof reader> = reader(ctx)): Promise<ToolResult> {
   const before = ctx.creds.trace.length;
   const off = (TOOL_PERM[name] ?? []).filter((x) => !allows([x], ctx.perms, ctx.messages));
   if (!TOOL_PERM[name]) return { ...none(name, args, "That tool isn't available."), reads: [] };
-  if (off.length) {
-    // refused by our code, before Schoology is asked: the same answer every time, whatever the model wanted
-    return { ...none(name, args, `Ask A.I. isn't allowed to read this: ${off.map((x) => `"${PERM_LABEL[x]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Settings > A.I. Models, so nothing was read.`), reads: [], denied: off };
-  }
+  // refused before Schoology is asked: the same answer every time, whatever the model wanted
+  if (off.length) return refused(name, args, off);
   const r = await runToolInner(name, args, ctx, rd);
   return { ...r, reads: ctx.creds.trace.slice(before) };
 }
@@ -639,15 +633,18 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
   return runMore(name, a, ctx, rd);
 }
 
-/** The Schoology requests for the steps: each as its command, and only the ones that failed in what came back. */
+/** Where a read went, as the steps name it: `/schoology/sections/9/assignments?limit=200`. */
+const readTarget = (path: string) => path.replace(/^\/v1(?=\/)/, "/schoology");
+const STATUS: Record<number, string> = { 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests" };
+/**
+ * The requests for the steps: each as the command that was sent, in order, with a wait (`$ sleep 1.2`) right after the
+ * read Schoology refused (its retry is the next entry). Only the ones that didn't work say anything in the output.
+ */
 export function traceLines(reads: TraceEntry[]): { run: string[]; out: string[] } {
   return {
-    // a read Schoology refused is followed by the wait, where it happened; one that then worked on its own retry
-    // is tried again after it (a refused one's retry is its own read, the next line)
-    run: reads.flatMap((r) => !r.waitedMs ? [readCmd(r.path)]
-      : [readCmd(r.path), `$ sleep ${Math.round(r.waitedMs / 100) / 10}`, ...(r.status === 429 ? [] : [readCmd(r.path)])]),
-    // a request that worked says nothing more; one that didn't says how it failed
-    out: reads.filter((r) => r.status !== 200).map((r) => `${r.path}: ${r.status ? `${r.status} ${r.status === 429 ? "Too Many Requests" : r.status === 404 ? "Not Found" : r.status === 403 ? "Forbidden" : "error"}` : "no answer"}${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s)` : ""}`),
+    run: reads.flatMap((r) => [r.line ?? readCmd(r.path), ...(r.waitedMs ? [`$ sleep ${Math.round(r.waitedMs / 100) / 10}`] : [])]),
+    out: reads.filter((r) => r.status !== 200).map((r) => `${readTarget(r.path)}: ${r.denied ? `${ACCESS_DENIED} (outside this question's pass, so nothing was read)`
+      : r.status ? `${r.status} ${STATUS[r.status] ?? "error"}` : "no answer"}${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s)` : ""}`),
   };
 }
 
