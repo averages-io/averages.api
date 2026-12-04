@@ -183,8 +183,37 @@ const DUE_LIST = /\b(what(?:'s| is| do i have| have i got)?\s+(?:\w+\s+)?due|due
 const LOW = /\b(lowest|worst|bad|low|failing|struggling|weakest|poor)\b/i;
 const HIGH = /\b(highest|best|top|strongest|good)\b/i;
 
+/** A score cutoff in the question: "50% or lower", "below 70 percent", "over 90%", "at least 80%". */
+export interface Cut { op: "le" | "lt" | "ge" | "gt"; pct: number }
+const N = String.raw`(\d{1,3}(?:\.\d+)?)\s*(%|percent)?`;
+const CUTS: [RegExp, Cut["op"]][] = [
+  [new RegExp(String.raw`%?${N}\s+or\s+(?:lower|less|below|under|worse)\b`, "i"), "le"],
+  [new RegExp(String.raw`\b(?:at most|no (?:more|higher) than|up to)\s+${N}`, "i"), "le"],
+  [new RegExp(String.raw`%?${N}\s+or\s+(?:higher|more|above|over|better)\b`, "i"), "ge"],
+  [new RegExp(String.raw`\b(?:at least|no (?:less|lower) than)\s+${N}`, "i"), "ge"],
+  [new RegExp(String.raw`\b(?:below|under|less than|lower than|beneath|worse than)\s+(?:an?\s+)?${N}`, "i"), "lt"],
+  [new RegExp(String.raw`\b(?:above|over|more than|higher than|greater than|better than)\s+(?:an?\s+)?${N}`, "i"), "gt"],
+];
+export function cutFor(q: string): Cut | null {
+  for (const [re, op] of CUTS) {
+    const m = q.match(re);
+    if (!m) continue;
+    const pct = Number(m[1]);
+    // "more than 50 points", "under 3 days" are not scores
+    if (/^\s*(points?|pts|days?|weeks?|hours?|assignments?|classes|questions?|times?)\b/i.test(q.slice((m.index ?? 0) + m[0].length))) continue;
+    // a percent sign, or a grades question and a number that reads as a percent ("scores below 50")
+    if (pct > 100 || (!m[2] && !/%\s*\d/.test(q) && !(ABOUT_GRADES.test(q) && pct >= 10))) continue;
+    return { op, pct };
+  }
+  return null;
+}
+const CUT_WORDS = { le: (n: number) => `of ${n}% or lower`, lt: (n: number) => `below ${n}%`, ge: (n: number) => `of ${n}% or higher`, gt: (n: number) => `above ${n}%` };
+const inCut = (c: Cut, x: number) => (c.op === "le" ? x <= c.pct : c.op === "lt" ? x < c.pct : c.op === "ge" ? x >= c.pct : x > c.pct);
+
 /** What order answers the question: our code sorts, so the model only has to read the list from the top. */
 export function orderFor(q: string): "low" | "high" | "soon" | null {
+  const cut = cutFor(q);
+  if (cut) return cut.op === "le" || cut.op === "lt" ? "low" : "high";
   if (ABOUT_GRADES.test(q) && LOW.test(q)) return "low";
   if (ABOUT_GRADES.test(q) && HIGH.test(q)) return "high";
   // "what's due this week" is a list; "when is the essay due" is about one thing
@@ -198,12 +227,12 @@ const ORDER_NOTE = { low: "The graded assignments below are listed lowest score 
  * the prompt): the model copies it instead of doing the sorting and the date math, which a small model gets wrong.
  */
 export interface DigestGroup { head: string; items: Piece[]; more: number }
-export function digestGroups(all: Piece[], order: ReturnType<typeof orderFor>, now = Date.now(), n = 8, about = ""): DigestGroup[] {
+export function digestGroups(all: Piece[], order: ReturnType<typeof orderFor>, now = Date.now(), n = 8, about = "", cut: Cut | null = cutFor(about)): DigestGroup[] {
   if (!order) return [];
   // "my best scores in biology": only that class's work, when the question names one
   const named = about ? all.filter((p) => p.kind === "class" && wordScore(about, { ...p, text: "" }) > 0).map((p) => p.title) : [];
   const work = all.filter((p) => p.kind === "assignment" && (!named.length || named.includes(p.tags ?? "")));
-  const group = (head: string, xs: Piece[]): DigestGroup => ({ head: `${head} (${xs.length})`, items: xs.slice(0, n), more: Math.max(0, xs.length - n) });
+  const group = (head: string, xs: Piece[], k = n): DigestGroup => ({ head: `${head} (${xs.length})`, items: xs.slice(0, k), more: Math.max(0, xs.length - k) });
   if (order === "soon") {
     const start = now - (now % DAY);
     const soon = work.filter((p) => p.due !== undefined && p.due >= start && p.due < start + 7 * DAY).sort((a, b) => a.due! - b.due!);
@@ -215,12 +244,19 @@ export function digestGroups(all: Piece[], order: ReturnType<typeof orderFor>, n
   }
   const scored = work.filter((p) => p.pct !== undefined).sort((a, b) => (order === "low" ? a.pct! - b.pct! : b.pct! - a.pct!));
   if (!scored.length) return [{ head: "No assignment has a score yet.", items: [], more: 0 }];
+  if (cut) {
+    // every one that fits (up to 15), counted exactly; a cutoff nothing meets says so
+    const hit = scored.filter((p) => inCut(cut, p.pct!));
+    const words = CUT_WORDS[cut.op](cut.pct);
+    if (!hit.length) return [{ head: `No assignment has a score ${words} (of ${scored.length} graded).`, items: [], more: 0 }];
+    return [group(`Scores ${words}, of ${scored.length} graded`, hit, Math.max(n, 15))];
+  }
   return [group(`${order === "low" ? "Lowest" : "Highest"} scores, of ${scored.length} graded`, scored)];
 }
 const itemLine = (p: Piece) => `${p.title}${p.sub && p.sub !== "Assignment" ? ` (${p.sub})` : ""}`;
 /** The same lists as text, for the prompt. */
-export function digest(all: Piece[], order: ReturnType<typeof orderFor>, now = Date.now(), n = 8, about = ""): string {
-  return digestGroups(all, order, now, n, about)
+export function digest(all: Piece[], order: ReturnType<typeof orderFor>, now = Date.now(), n = 8, about = "", cut: Cut | null = cutFor(about)): string {
+  return digestGroups(all, order, now, n, about, cut)
     .map((g) => [g.items.length ? `${g.head}:` : g.head, ...g.items.map((p) => `- ${itemLine(p)}`), ...(g.more ? [`- and ${g.more} more`] : [])].join("\n"))
     .join("\n");
 }
@@ -311,6 +347,12 @@ export interface AnswerPart { text: string; sources: AskRef[]; /** one line of a
 
 const refOf = (p: Piece): AskRef => ({ title: p.title, href: p.href, kind: p.kind, sub: p.sub ?? "" });
 
+/** The first two sentences of the model's first paragraph: its lead-in above a list our code made. */
+export function leadIn(text: string): string {
+  const first = text.trim().split(/\n+/)[0] ?? "";
+  return (first.match(/\S.*?[.!?]+(?=\s+(?![a-z0-9])|\s*$)/g) ?? [first]).slice(0, 2).map((x) => x.trim()).join(" ").trim() || first;
+}
+
 /** The answer split into parts (one per paragraph or list line), each with the items it cited. */
 const CITE = /\[(\d{1,2})(?:\s*[-–]\s*(\d{1,2})|((?:\s*,\s*\d{1,2})+))?\]/g;
 /** The piece numbers in one citation: [3], [7-12], [1, 2]. */
@@ -380,10 +422,11 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   const now = deps.now ?? Date.now();
   // a follow-up keeps the order of the question it follows ("and the highest?" asks its own)
   const order = orderFor(body.question) ?? (last ? orderFor(last.q) : null);
+  const cut = cutFor(body.question) ?? (last && !orderFor(body.question) ? cutFor(last.q) : null);
   const chosen = sortPieces(sent.length ? sent : await rankPieces(deps.ai, search, clean, MAX_PIECES_IN_PROMPT, now), order, now);
   const overview = { classes: clean.filter((p) => p.kind === "class").length, assignments: clean.filter((p) => p.kind === "assignment").length };
-  const groups = digestGroups(clean, order, now, 8, body.question);
-  const worked = digest(clean, order, now, 8, body.question);
+  const groups = digestGroups(clean, order, now, 8, body.question, cut);
+  const worked = digest(clean, order, now, 8, body.question, cut);
   const out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
   if (out === null || !out.text) return { error: "ask_unavailable" };
   if (!answerAllowed(out.text)) return { error: "question_not_allowed" };
@@ -414,7 +457,8 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   const listed = groups.flatMap((g) => g.items);
   const refs = [...chosen, ...listed.filter((p) => !chosen.includes(p))].map(refOf);
   // with a list under it, the model's part is the lead-in only: its first two sentences
-  const lead = listParts.length ? (out.text.split(/\n+/)[0].match(/[^.!?]+[.!?]+/g) ?? [out.text.split(/\n+/)[0]]).slice(0, 2).join(" ").trim() : out.text;
+  // (a sentence ends at . ! ? before the end or a space and a new sentence, so "71.43%" and "Ch. 2" stay whole)
+  const lead = listParts.length ? leadIn(out.text) : out.text;
   return { parts: [...answerParts(lead, chosen), ...listParts], refs, steps, remaining: left };
 }
 

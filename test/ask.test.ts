@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -108,6 +108,23 @@ check("a citation is never turned into a name", answerParts("Chem quiz [1], Hist
 check("nor doubles one", answerParts("The best are [1] Chem quiz and History essay.", pcs)[0].text, "The best are Chem quiz and History essay.");
 check("digest: lowest scores from everything, worked out by our code", digest(mix, "low", NOW).split("\n"), ["Lowest scores, of 2 graded (2):", "- Essay", "- Quiz"]);
 check("digest: a class named in the question narrows it", digest([...mix, { id: "a9", kind: "assignment", title: "Sketch", text: "", href: "/", pct: 10, tags: "Art" }, { ...mix[2], tags: "Math" }], "low", NOW, 8, "lowest in art").split("\n"), ["Lowest scores, of 1 graded (1):", "- Sketch"]);
+check("lead-in keeps decimals whole", leadIn("The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A. Then more."), "The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A.");
+check("lead-in keeps Ch. 2 whole", leadIn("Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More."), "Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up.");
+check("lead-in keeps a text with no full stop", leadIn("Here are your lowest scores:\n- a"), "Here are your lowest scores:");
+check("cut: 50% or lower", cutFor("which assignments have scores of 50% or lower"), { op: "le", pct: 50 });
+check("cut: %50 written the other way", cutFor("assignments with a score of %50 or less"), { op: "le", pct: 50 });
+check("cut: below 70 percent", cutFor("what grades are below 70 percent"), { op: "lt", pct: 70 });
+check("cut: scores under 60, no sign", cutFor("my scores under 60"), { op: "lt", pct: 60 });
+check("cut: above 90%", cutFor("which assignments did I get above 90%"), { op: "gt", pct: 90 });
+check("cut: at least 80%", cutFor("assignments with at least 80%"), { op: "ge", pct: 80 });
+check("cut: not points", cutFor("assignments worth more than 50 points"), null);
+check("cut: not days", cutFor("what's due in less than 3 days"), null);
+check("cut: not a plain question", cutFor("how am I doing in Spanish"), null);
+check("order: a low cutoff sorts lowest first", orderFor("assignments with scores of 50% or lower"), "low");
+check("order: a high cutoff highest first", orderFor("scores over 90%"), "high");
+check("digest: only scores that meet the cutoff, all counted", digest(mix, "low", NOW, 8, "scores of 50% or lower").split("\n"), ["Scores of 50% or lower, of 2 graded (1):", "- Essay"]);
+check("digest: above a cutoff", digest(mix, "high", NOW, 8, "scores above 75%").split("\n"), ["Scores above 75%, of 2 graded (1):", "- Quiz"]);
+check("digest: nothing meets it, and says so", digest(mix, "low", NOW, 8, "scores below 20%"), "No assignment has a score below 20% (of 2 graded).");
 check("digest: due in the next 7 days, soonest first", digest(mix, "soon", NOW).split("\n"), ["Due in the next 7 days, soonest first (3):", "- Lab", "- Essay", "- Quiz"]);
 check("digest: nothing for other questions", digest(mix, null, NOW), "");
 check("order: lowest grades", sortPieces(mix, orderFor("my lowest grades"), NOW).map((p) => p.title), ["Math", "Art", "Essay", "Quiz", "Lab"]);
