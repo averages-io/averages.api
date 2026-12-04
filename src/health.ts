@@ -125,7 +125,8 @@ export function healthMessage(down: HealthService[]): string {
   if (list.length === 1) return HEALTH_MESSAGES[list[0]];
   const names = list.map((s) => HEALTH_NAMES[s]);
   const joined = names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `A few things are having trouble right now: ${joined}. Everything else still works.`;
+  // a list that ends in "A.I." already has its full stop
+  return `A few things are having trouble right now: ${joined}${joined.endsWith(".") ? "" : "."} Everything else still works.`;
 }
 
 /* ── the checks ───────────────────────────────────────────────────────── */

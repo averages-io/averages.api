@@ -52,6 +52,7 @@ console.log("\nA.I. search's files");
   check("in a round", (await runChecks({ fetcher: (async () => new Response("", { status: 401 })) as any, signin: null, sync: null, notifications: null, calendar: null, pictures: null, canva: false, gdrive: false, onedrive: false, aiSearch: async () => "down" }))["ai-search"], "down");
   check("its banner line", healthMessage(["ai-search"]), "A.I. search can't download right now. Search works as before.");
   check("with another", healthMessage(["canva", "ai-search"]), "A few things are having trouble right now: Canva and A.I. search. Everything else still works.");
+  check("ending in A.I.: one full stop", healthMessage(["canva", "ai-ask"]), "A few things are having trouble right now: Canva and Ask A.I. Everything else still works.");
 }
 
 console.log("\nthe record");
@@ -86,7 +87,7 @@ console.log("\nthe Worker");
 {
   let saved: HealthRecord | null = null;
   const HEALTH = { idFromName: (n: string) => n, get: () => ({ read: async () => saved, write: async (r: HealthRecord) => { saved = r; } }) };
-  const env: any = { SESSION_SECRET: "health-test-secret-0123456789", HEALTH, FEATURES_ON: "canva-integration", CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback" };
+  const env: any = { SESSION_SECRET: "health-test-secret-0123456789", HEALTH, FEATURES_ON: "canva-integration", CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback", AI_FILES: { head: async () => ({ size: 1 }) } };
   const f = async (url: string) => new Response("", { status: new URL(url).hostname === "api.canva.com" ? 503 : 401 });
   await checkHealth(env, f as any, 0);
   check("first failed round: saved as checking", [!!saved, saved && (saved as HealthRecord).services.canva, saved && (saved as HealthRecord).services.schoology], [true, "checking", "ok"]);
@@ -123,7 +124,7 @@ console.log("\nthe Worker");
   check("/status: A.I. search down, degraded, its line", [stA.status, stA.health["ai-search"], stA.message, stA.features.aiSearch], ["degraded", "down", "A.I. search can't download right now. Search works as before.", false]);
   resetHealthCache();
   const fA = await (await worker.fetch(new Request("https://api.averages.io/config/features", { headers: { Origin: "https://app.averages.io" } }), envA, CTX)).json() as any;
-  check("banner: a student without A.I. search hears nothing", fA.maintenance, null);
+  check("banner: a student without A.I. search hears it too", fA.maintenance, { message: "A.I. search can't download right now. Search works as before.", automatic: true });
   resetHealthCache();
   const envOn = { ...envA, FEATURES_ON: "ai-search" };
   const fOn = await (await worker.fetch(new Request("https://api.averages.io/config/features", { headers: { Origin: "https://app.averages.io" } }), envOn, CTX)).json() as any;
@@ -131,6 +132,20 @@ console.log("\nthe Worker");
   resetHealthCache();
   const fSw = await (await worker.fetch(new Request("https://api.averages.io/config/features"), { ...envOn, FEATURES_ON: "ai-search,maintenance-banner", MAINTENANCE_MESSAGE: "Planned maintenance tonight." }, CTX)).json() as any;
   check("banner: the maintenance switch still wins", fSw.maintenance, { message: "Planned maintenance tonight." });
+
+  // Workers AI failing: everyone hears about it
+  resetHealthCache();
+  const envK: any = { ...env, FEATURES_ON: "", AI: { run: async () => { throw new Error("quota"); } } };
+  saved = null;
+  await checkHealth(envK, (async () => new Response("", { status: 401 })) as any, 0);
+  await checkHealth(envK, (async () => new Response("", { status: 401 })) as any, 0);
+  check("the check: ai-ask down", saved && (saved as HealthRecord).services["ai-ask"], "down");
+  resetHealthCache();
+  const fK = await (await worker.fetch(new Request("https://api.averages.io/config/features", { headers: { Origin: "https://app.averages.io" } }), envK, CTX)).json() as any;
+  check("banner: a student without Ask A.I. hears it too", fK.maintenance?.message, "Ask A.I. isn't answering right now. Search works as before.");
+  resetHealthCache();
+  const fKOn = await (await worker.fetch(new Request("https://api.averages.io/config/features", { headers: { Origin: "https://app.averages.io" } }), { ...envK, FEATURES_ON: "ai-ask" }, CTX)).json() as any;
+  check("banner: with Ask A.I. on, it says so", fKOn.maintenance?.message, "Ask A.I. isn't answering right now. Search works as before.");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

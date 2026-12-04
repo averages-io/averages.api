@@ -1185,8 +1185,10 @@ app.post("/ai/ask", requireSession, async (c) => {
   let pieces: ReturnType<typeof piecesFrom> = [];
   try {
     if (!isGoogle(session) && req.perms.length) {
-      const needCourses = req.perms.includes("courses") || req.perms.includes("grades") || req.perms.includes("assignments");
-      const [sections, grades] = needCourses ? await Promise.all([getSections(session.uid, session), req.perms.includes("grades") || req.perms.includes("courses") ? getGrades(session.uid, session).catch(() => []) : Promise.resolve([])]) : [[], []];
+      // only what was ticked is fetched: sections for classes or assignments, grades only with both "courses" and "grades"
+      const needCourses = req.perms.includes("courses") || req.perms.includes("assignments");
+      const needGrades = req.perms.includes("courses") && req.perms.includes("grades");
+      const [sections, grades] = needCourses ? await Promise.all([getSections(session.uid, session), needGrades ? getGrades(session.uid, session).catch(() => []) : Promise.resolve([])]) : [[], []];
       const { COURSES } = adaptCourses(sections, grades);
       const bySection: Record<string, any[]> = {};
       if (req.perms.includes("assignments")) {
@@ -2092,8 +2094,8 @@ app.get("/config/features", async (c) => {
   const who = perStudent ? await sessionFrom(c) : null;
   if (fsPerStudent) features.fullscreen = fullscreenTester(who, c.env.FULLSCREEN_SCHOOLS ?? "");
   for (const k of schoolKeys) features[k] = schoolFeature(c.env, k, who);
-  // A.I. search's trouble is only news to students who have A.I. search
-  const auto = healthMessage(downList.filter((s) => s !== "ai-search" || features["ai-search"]));
+  // an outage is told to everyone, whether or not they use the part that is down
+  const auto = healthMessage(downList);
   // Fullscreen's answer is never kept (it decides a redirect); the per-school ones alone can be, in this browser only.
   c.header("Cache-Control", fsPerStudent ? "private, no-store" : perStudent ? "private, max-age=30" : "public, max-age=30");
   if (perStudent) c.header("Vary", "Cookie");

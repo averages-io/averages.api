@@ -52,7 +52,11 @@ check("nothing allowed: nothing read", none.length, 0);
 const only = (p: any) => piecesFrom(courses, work, p).map((x) => [x.kind, x.text]);
 check("assignments only: no class name, no grade", only(["assignments"]), [["assignment", "Due 2026-12-11 08:00. Covers moles"]]);
 check("courses only: class named, no grade", only(["courses"]), [["class", "A class you take."]]);
-check("grades: the grade is read", only(["grades"]), [["class", "Current grade: B+ (88%)."]]);
+check("grades alone: nothing read (no class name without courses)", piecesFrom(courses, work, ["grades"]), []);
+check("courses and grades: class named with its grade", piecesFrom(courses, work, ["courses", "grades"]).map((x) => [x.title, x.text]), [["Chemistry", "Current grade: B+ (88%)."]]);
+check("assignments and grades: no class name, no grade", JSON.stringify(piecesFrom(courses, work, ["assignments", "grades"])).match(/Chemistry|B\+|88/), null);
+check("a class with no grade yet isn't called 0%", piecesFrom([{ id: "2", name: "Art", grade: "—", pct: 0 }], {}, ["courses", "grades"])[0].text, "No grade yet.");
+check("messages and the rest never read: nothing from any piece but the ticked kinds", [...new Set(piecesFrom(courses, work, [...PERMS]).map((x) => x.kind))], ["class", "assignment"]);
 check("courses and assignments: the class name is in the work", only(["courses", "assignments"]).map((x) => x[1]), ["A class you take.", "Chemistry. Due 2026-12-11 08:00. Covers moles"]);
 check("calendar, files, materials, GPA, turn-ins, contacts: nothing read yet", only(["calendar", "files", "materials", "gpa", "turnins", "contacts"]).length, 0);
 

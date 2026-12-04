@@ -244,11 +244,11 @@ export function piecesFrom(courses: { id: string; name: string; grade?: unknown;
   const out: Piece[] = [];
   const may = (x: Perm) => perms.includes(x);
   const name = new Map(courses.map((c) => [String(c.id), String(c.name)]));
-  // a class is only named when "courses" is on, and its grade only when "grades" is on
-  if (may("courses") || may("grades")) for (const c of courses) {
-    if (!may("grades") && !may("courses")) continue;
+  // each thing needs its own tick: a class is only named when "courses" is on, and a grade is only read when "grades"
+  // is on too (a grade with no class name says nothing, so "grades" alone reads nothing yet)
+  if (may("courses")) for (const c of courses) {
     if (!may("grades")) { out.push({ id: `c${c.id}`, kind: "class", title: String(c.name), text: "A class you take.", href: "/IS/courses", tags: String(c.name) }); continue; }
-    const g = c.grade ? `Current grade: ${String(c.grade)}${typeof c.pct === "number" ? ` (${c.pct}%)` : ""}.` : "No grade yet.";
+    const g = c.grade && c.grade !== "—" ? `Current grade: ${String(c.grade)}${typeof c.pct === "number" ? ` (${c.pct}%)` : ""}.` : "No grade yet.";
     out.push({ id: `c${c.id}`, kind: "class", title: String(c.name), text: g, href: "/IS/grades", tags: String(c.name) });
   }
   if (may("assignments")) for (const [sid, list] of Object.entries(assignmentsBySection)) {
