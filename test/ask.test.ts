@@ -75,6 +75,11 @@ check("daily cap", [await counter.take("u", 0), await counter.take("u", 0), awai
 calls.length = 0; reply = { response: "Quiz is Friday [1]." };
 const r1: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
 check("answers with sources, uses Granite", [r1.parts[0].sources[0].title, calls.some((c) => c.model === ASK_MODEL), r1.remaining], ["Chem quiz", true, 99]);
+calls.length = 0; reply = { id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }] };
+const rC: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
+check("Granite's real answer shape (choices[0].message.content) is read", rC.parts?.[0]?.text, "Quiz is Friday.");
+reply = { choices: [] };
+check("an answer in no known shape: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");
 reply = new Error("down");
 check("model error: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");
 reply = { response: "porn" };
@@ -92,7 +97,7 @@ check("missing perms: 400", (await call({ question: "x" }, cookie)).data?.error,
 check("explicit question: 403", (await call({ question: "show porn", perms: [] }, cookie)).data?.error, "question_not_allowed");
 check("switch off for other schools: 503", (await call({ question: "x", perms: [] }, await cookieFor("7002", { sd: "district.schoology.com" }), { ...ENV, FEATURES_ON: "" })).data?.error, "feature_off");
 check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFor("7003", { inc: true }))).status, 403);
-check("no Workers AI: 503", (await call({ question: "x", perms: [] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "ai-ask" })).data?.error, "ask_unavailable");
+check("no Workers AI: 503", (await call({ question: "x", perms: [] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "ai-ask" })).data?.error, "ask_not_configured");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

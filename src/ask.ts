@@ -209,9 +209,14 @@ export function answerParts(answer: string, pieces: Piece[]): AnswerPart[] {
 /** Granite's answer for the question over these pieces, or null when the model fails. */
 export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "en"): Promise<string | null> {
   try {
-    const r = (await ai.run(ASK_MODEL, { messages: buildPrompt(q, pieces, lang), max_tokens: MAX_TOKENS_OUT })) as { response?: unknown } | null;
-    return r && typeof r.response === "string" ? r.response.trim() : null;
-  } catch {
+    const r = (await ai.run(ASK_MODEL, { messages: buildPrompt(q, pieces, lang), max_tokens: MAX_TOKENS_OUT })) as { response?: unknown; choices?: { message?: { content?: unknown } }[] } | null;
+    // Granite on Workers AI answers `messages` in the OpenAI shape (choices[0].message.content); older models use `response`
+    const text = typeof r?.response === "string" ? r.response : r?.choices?.[0]?.message?.content;
+    if (typeof text !== "string") { console.error("[ask] model answered in an unknown shape: " + Object.keys(r ?? {}).join(",")); return null; }
+    return text.trim();
+  } catch (e) {
+    // the error only, never the question or the student's data
+    console.error("[ask] model failed: " + String((e as Error)?.message ?? e).slice(0, 200));
     return null;
   }
 }

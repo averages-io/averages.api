@@ -1175,7 +1175,7 @@ app.post("/ai/ask", requireSession, async (c) => {
     try { plus = await hasPlusNow(c.env as any, session.uid, c.req.url); } catch { plus = false; }
   }
   if (!plus) return c.json({ error: "plus_required" }, 403);
-  if (!c.env.AI) return c.json({ error: "ask_unavailable" }, 503);
+  if (!c.env.AI) return c.json({ error: "ask_not_configured" }, 503);
   let body: unknown;
   try { body = await c.req.json(); } catch { return c.json({ error: "invalid_body" }, 400); }
   const req = checkAskBody(body);
@@ -1198,8 +1198,10 @@ app.post("/ai/ask", requireSession, async (c) => {
       }
       pieces = piecesFrom(COURSES, bySection, req.perms);
     }
-  } catch {
-    return c.json({ error: "ask_unavailable" }, 503);
+  } catch (e) {
+    // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
+    console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+    return c.json({ error: "ask_data_unavailable" }, 503);
   }
   const r = await ask({ ai: c.env.AI as any, counter: askCounter }, session.uid, req, pieces);
   if ("error" in r) return c.json({ error: r.error }, r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503);
