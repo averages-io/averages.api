@@ -207,6 +207,8 @@ console.log("\nthe steps");
   const t = traceLines(r.reads);
   check("each request as it was made", t.run[0], `$ dir /schoology/users/${UID}/sections`);
   check("a request that worked says nothing more", t.out, []);
+  check("a wait goes right after the read Schoology refused", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 429, ms: 30, waitedMs: 1240 }, { method: "GET", path: "/v1/users/7/grades", status: 200, ms: 80 }]).run, ["$ dir /schoology/users/7/grades", "$ sleep 1.2", "$ dir /schoology/users/7/grades"]);
+  check("a read that waited and then worked: read, sleep, read again", traceLines([{ method: "GET", path: "/v1/users/7/grades", status: 200, ms: 4300, waitedMs: 4200 }]).run, ["$ dir /schoology/users/7/grades", "$ sleep 4.2", "$ dir /schoology/users/7/grades"]);
   check("one that failed says how", traceLines([{ method: "GET", path: "/v1/sections/9/assignments", status: 429, ms: 40 }]).out, ["/v1/sections/9/assignments: 429 Too Many Requests"]);
 }
 {

@@ -625,7 +625,10 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
 /** The Schoology requests for the steps: each as its command, and only the ones that failed in what came back. */
 export function traceLines(reads: TraceEntry[]): { run: string[]; out: string[] } {
   return {
-    run: reads.map((r) => readCmd(r.path)),
+    // a read Schoology refused is followed by the wait, where it happened; one that then worked on its own retry
+    // is tried again after it (a refused one's retry is its own read, the next line)
+    run: reads.flatMap((r) => !r.waitedMs ? [readCmd(r.path)]
+      : [readCmd(r.path), `$ sleep ${Math.round(r.waitedMs / 100) / 10}`, ...(r.status === 429 ? [] : [readCmd(r.path)])]),
     // a request that worked says nothing more; one that didn't says how it failed
     out: reads.filter((r) => r.status !== 200).map((r) => `${r.path}: ${r.status ? `${r.status} ${r.status === 429 ? "Too Many Requests" : r.status === 404 ? "Not Found" : r.status === 403 ? "Forbidden" : "error"}` : "no answer"}${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s)` : ""}`),
   };

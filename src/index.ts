@@ -1199,7 +1199,13 @@ app.post("/ai/ask", requireSession, async (c) => {
   // a wait for Schoology is said as it starts, when the answer is streamed
   let onWait: (() => void) | null = null;
   const pushWait = waits.push.bind(waits);
-  waits.push = (...ms: number[]) => { onWait?.(); return pushWait(...ms); };
+  waits.push = (...ms: number[]) => {
+    onWait?.();
+    // the wait goes with the read Schoology refused, so the steps show it as a sleep right after that read
+    const last = creds.trace[creds.trace.length - 1];
+    if (last) last.waitedMs = (last.waitedMs ?? 0) + ms.reduce((a, b) => a + b, 0);
+    return pushWait(...ms);
+  };
   const creds = { ...session, trace: [] as TraceEntry[] };
   const has = (x: Perm) => req.perms.includes(x);
   const wait = <T,>(f: () => Promise<T>) => patient(f, waits);
@@ -1300,10 +1306,6 @@ app.post("/ai/ask", requireSession, async (c) => {
     }
     if ("error" in r) return { status: r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503, body: { error: r.error } };
     const head: AskStep[] = [first];
-    if (waits.length) {
-      const longest = Math.max(...waits);
-      head.push({ title: "Waited for Schoology", run: waits.map((w) => `$ sleep ${Math.round(w / 100) / 10}`).join("\n"), out: [`429 Too Many Requests${waits.length > 1 ? ` (${waits.length} times)` : ""}: waited ${Math.round(longest / 100) / 10} s (Retry-After, or 5 s) and tried again`] });
-    }
     return { status: 200, body: { ...r, steps: [...head, ...r.steps] } };
   };
   if (!(c.req.header("Accept") ?? "").includes("application/x-ndjson")) {

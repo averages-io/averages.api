@@ -520,8 +520,9 @@ export async function searchTools(ai: AskAi, q: string, history: AskTurn[], box:
     names: [...core, ...extra.map((x) => x.n)],
     step: {
       title: "Searched the tools",
-      run: cmd("search", { query: text.length > 80 ? text.slice(0, 80) + "…" : text, model: EMBED_MODEL.split("/").pop(), new: todo.length, cached: all.length - todo.length }, "/ai/tools"),
-      out: [`offered: ${[...core.map((n) => `${n} (always)`), ...extra.map((x) => `${x.n} (${x.c.toFixed(2)})`)].join(", ")}`],
+      run: cmd("dir", { search: text.length > 80 ? text.slice(0, 80) + "…" : text }, "/ai/tools"),
+      // only the tools offered, best match first (not all of them): one a line, like a listing
+      out: [...core.map((n) => `${n}  always`), ...extra.map((x) => `${x.n}  ${x.c.toFixed(2)}`)],
     },
   };
 }
@@ -835,6 +836,9 @@ export function aboutAnswer(done: { call: { name: string }; items: AskRef[] }[])
   return { text: said.join(" "), sources: [link] };
 }
 
+/** "Checked the results": what each lookup so far found, as a listing of its outputs. */
+const LS_OUTPUTS = "$ ls /ai/outputs";
+const outputsLs = (done: { call: Call; head: string; items: unknown[] }[]) => done.map((d) => `${d.call.name}  ${d.head}${d.items.length || /\(\d+\)$/.test(d.head) ? "" : " (nothing found)"}`);
 /** The agent's later rounds: at most this many in all, each with at most two more lookups. */
 export const MAX_ROUNDS = 3;
 /** A round of lookups needs at least this many Schoology requests left. */
@@ -866,7 +870,7 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   let r: any;
   try { r = await ai.run(ASK_MODEL, { messages, tools, max_tokens: 200 }); } catch (e) {
     console.error("[ask] next round failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return { calls: [], step: { title: "Checked the results", run: "", out: ["the model couldn't be asked, so the answer uses what was found"] } };
+    return { calls: [], step: { title: "Checked the results", run: LS_OUTPUTS, out: [...outputsLs(done), "the model couldn't be asked, so the answer uses what was found"] } };
   }
   const { calls: picked, raw } = parseCalls(r, box.names);
   // new lookups only: a tool not used yet, or one used before that found nothing (tried again with other filters)
@@ -874,8 +878,9 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
   return { calls, step: {
     title: calls.length ? `Looked again (round ${round})` : "Checked the results",
-    run: "",   // the model thinking: no command
-    out: [...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
+    // what the lookups found, listed; then what the model made of it
+    run: LS_OUTPUTS,
+    out: [...outputsLs(done), ...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
   } };
 }
 
@@ -979,7 +984,7 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   for (let round = 2; round <= MAX_ROUNDS; round++) {
     // the question's own words settled the lookup and it found something: nothing more to look up
     if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length)) {
-      steps.push({ title: "Checked the results", run: "", out: ["the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
+      steps.push({ title: "Checked the results", run: LS_OUTPUTS, out: [...outputsLs(done), "the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
       say({ step: steps[steps.length - 1] });
       break;
     }
