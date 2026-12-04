@@ -7,8 +7,6 @@
 import { cmd, toolLine } from "./shellCmd.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
-/** The model's short name, as the steps' commands say it. */
-const MODEL_NAME = ASK_MODEL.split("/").pop()!;
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 export const DAILY_LIMIT = 100;
 export const MAX_QUESTION = 500;
@@ -590,7 +588,7 @@ export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: n
     calls, offered, decided: changed && calls.length > 0,
     steps: [...(ctx.step ? [ctx.step] : []), ...(found.step ? [found.step] : []), {
       title: "Picked what to look up",
-      run: cmd("ai", { model: MODEL_NAME, task: "pick tools", messages: messages.length, tools: [...offered, OVERVIEW] }),
+      run: "",   // the model thinking: no command
       out: [...rawLines(raw),
         ...(changed && calls.length ? [`our code runs instead (from the question's own words): ${runShown.join("; ")}`] : []),
         ...(calls.length || raw.length ? [] : overview ? [`tool_call: ${OVERVIEW}, so your classes, grades and assignments are read`] : [`no tool call${said ? `: "${said.slice(0, 120)}${said.length > 120 ? "…" : ""}"` : ""}, so your classes, grades and assignments are read`])],
@@ -868,7 +866,7 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   let r: any;
   try { r = await ai.run(ASK_MODEL, { messages, tools, max_tokens: 200 }); } catch (e) {
     console.error("[ask] next round failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return { calls: [], step: { title: "Checked the results", run: cmd("ai", { model: MODEL_NAME, task: "check results" }), out: ["the model couldn't be asked, so the answer uses what was found"] } };
+    return { calls: [], step: { title: "Checked the results", run: "", out: ["the model couldn't be asked, so the answer uses what was found"] } };
   }
   const { calls: picked, raw } = parseCalls(r, box.names);
   // new lookups only: a tool not used yet, or one used before that found nothing (tried again with other filters)
@@ -876,7 +874,7 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
   return { calls, step: {
     title: calls.length ? `Looked again (round ${round})` : "Checked the results",
-    run: cmd("ai", { model: MODEL_NAME, task: "check results", round, messages: messages.length, tools: offered }),
+    run: "",   // the model thinking: no command
     out: [...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
   } };
 }
@@ -1043,7 +1041,7 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   if (!leadParts.length && !listParts.length) return { error: "ask_unavailable" };
   steps.push({
     title: "Wrote the answer",
-    run: cmd("ai", { model: MODEL_NAME, task: "write answer", messages: 2 + history.length * 2, max_tokens: MAX_TOKENS_OUT }),
+    run: "",   // the model thinking: no command
     out: out ? [...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14), ...(checked ? [`checked: ${checked}`] : ["checked: every number and count in it matches what was found"])] : ["no answer from the model; the list is shown as it was found"],
   });
   return { parts: [...leadParts, ...listParts], refs: items, steps, remaining: left };
@@ -1090,7 +1088,7 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
   }
   steps.push({
     title: "Wrote the answer",
-    run: cmd("ai", { model: MODEL_NAME, task: "write answer", messages: 2 + history.length * 2, max_tokens: MAX_TOKENS_OUT }),
+    run: "",   // the model thinking: no command
     // what the model sent back, as it came (before citations are taken out and the list is added)
     out: [
       ...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14),

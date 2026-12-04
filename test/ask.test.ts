@@ -297,6 +297,7 @@ const r1: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question
 check("answers with sources, uses Granite", [r1.parts[0].sources[0].title, calls.some((c) => c.model === ASK_MODEL), r1.remaining], ["Chem quiz", true, 99]);
 check("every piece it was given comes back for linking", r1.refs.map((x: any) => x.title), ["Chem quiz", "History essay"]);
 check("steps: what it picked and what wrote the answer", r1.steps.map((x: any) => x.title), ["Picked what fits your question", "Wrote the answer"]);
+check("steps: writing the answer is the model thinking, with no command", r1.steps.find((x: any) => x.title === "Wrote the answer").run, "");
 calls.length = 0; reply = { id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }] };
 const rC: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
 check("Granite's real answer shape (choices[0].message.content) is read", rC.parts?.[0]?.text, "Quiz is Friday.");

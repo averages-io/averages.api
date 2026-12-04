@@ -168,7 +168,7 @@ import {
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
-import { cmd, toolCmd } from "./shellCmd.ts";
+import { toolCmd } from "./shellCmd.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1285,7 +1285,7 @@ app.post("/ai/ask", requireSession, async (c) => {
 
   const first: AskStep = {
     title: "Got your question",
-    run: cmd("ask", { boxes: [...req.perms, ...(req.useMessages ? ["messages"] : [])], history: req.history.length, lang: req.lang }, req.question.length > 60 ? req.question.slice(0, 60) + "…" : req.question),
+    run: "",   // shown as Thinking: no command
     out: ["Signed in · Averages Plus · ai-ask on", req.perms.length || req.useMessages ? `Allowed to read: ${[...req.perms, ...(req.useMessages ? ["messages"] : [])].join(", ")}` : "Allowed to read nothing (only this page's rows)",
       allowed.length ? `Lookups allowed: ${allowed.join(", ")}` : "No lookups allowed"],
   };
