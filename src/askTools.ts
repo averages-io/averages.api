@@ -4,12 +4,13 @@
 // (a question about one class reads that class). Every Schoology request a tool makes is noted for the steps.
 
 import type { AskRef, Perm } from "./ask.ts";
-import { adaptCourses, adaptCourseFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
+import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
 import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
-import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, getFolder, getGradingCategories, getUserEvents, parseFolder, teacherRows } from "./extras.ts";
+import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, getUserEvents, parseFolder, teacherRows } from "./extras.ts";
 import { getThread } from "./messages.ts";
 import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type SubmittedFile } from "./submit.ts";
 import type { Credentials } from "./oauth.ts";
+import { readCmd } from "./shellCmd.ts";
 
 type Raw = Record<string, any>;
 const DAY = 86_400_000;
@@ -18,6 +19,17 @@ const DAY = 86_400_000;
  * it never waits on itself (and the app's own reads have room). Only the turn-in histories can come near it.
  */
 export const SCHOOLOGY_BUDGET = 45;
+/** A course material's type for its icon, by what kind of thing it is (a document's comes from its file). */
+const ICON_TYPE: Record<string, string> = { folder: "folder", page: "page", link: "link", discussion: "disc", assignment: "assignment" };
+/** A Schoology document's type: its first file's extension, "link" for a link, otherwise none. */
+function typeOfDoc(d: any): string {
+  const f = attachedFiles(d)[0];
+  if (f) return f.ext || f.name;
+  const l = d?.attachments?.links?.link ?? d?.attachments?.links;
+  return (Array.isArray(l) ? l.length : l && typeof l === "object") ? "link" : "";
+}
+/** How many course-material folders one lookup opens: about one class, or about every class. */
+export const MATERIAL_FOLDERS_ONE = 16, MATERIAL_FOLDERS_ALL = 12;
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const enc = encodeURIComponent;
 const num = (n: number) => (Math.round(n * 100) / 100).toString();
@@ -52,7 +64,9 @@ export type ToolName =
   | "find_drafts"
   | "recent_grades" | "missing_work" | "upcoming_tests" | "next_due" | "workload" | "study_plan" | "class_summary" | "class_schedule"
   | "grade_breakdown" | "what_it_takes" | "what_if" | "grade_trend" | "teacher_comments" | "predicted_grades" | "gpa_what_if" | "letter_for"
-  | "check_turnin" | "find_discussions" | "ask_back";
+  | "check_turnin" | "find_discussions" | "ask_back"
+  // about Ask A.I. itself: what it can do, and which boxes are ticked (no Schoology request)
+  | "list_tools" | "available_permissions";
 type Need = Perm | "messages";
 /**
  * The ticks each tool needs (all of them; messages is the separate "Read your messages" switch). Every permission has
@@ -61,7 +75,7 @@ type Need = Perm | "messages";
 export const TOOL_PERM: Record<ToolName, Need[]> = {
   list_classes: ["courses"], find_assignments: ["assignments"], find_events: ["calendar"], find_files: ["files"], find_materials: ["materials"],
   find_drafts: ["drafts"], get_gpa: ["gpa"], find_turnins: ["turnins"], find_teachers: ["contacts"], find_updates: ["updates"], find_messages: ["messages"],
-  ls: [], open_item: [], search: [], today: [], calculate: [], letter_for: [], ask_back: [],
+  ls: [], open_item: [], search: [], today: [], calculate: [], letter_for: [], ask_back: [], list_tools: [], available_permissions: [],
   recent_grades: ["grades", "assignments"], missing_work: ["assignments", "grades"], upcoming_tests: ["assignments"], next_due: ["assignments"],
   workload: ["assignments"], study_plan: ["assignments"], class_summary: ["courses"], class_schedule: ["courses"],
   grade_breakdown: ["courses", "grades"], what_it_takes: ["courses", "grades"], what_if: ["courses", "grades"], grade_trend: ["grades"],
@@ -145,6 +159,8 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
   check_turnin: { description: "Whether the student turned in one assignment, when, and with which files.", properties: {
     name: { type: "string", description: "Words from the assignment's title" }, class: CLASS } },
   find_discussions: { description: "Discussion boards in the student's classes.", properties: { class: CLASS } },
+  list_tools: { description: "What Ask A.I. can do and help with, with an example question for each, and which ones need a box turned on. For: what can you do, how can you help, what can I ask.", properties: {} },
+  available_permissions: { description: "Which Ask A.I. boxes the student ticked in Settings > A.I. Models (what Ask A.I. may read) and which are off. For: what can you see, what do you have access to, my permissions.", properties: {} },
 };
 export function toolSpecs(names: ToolName[]) {
   return names.map((n) => ({ type: "function", function: { name: n, description: SPECS[n].description, parameters: { type: "object", properties: SPECS[n].properties, required: [] } } }));
@@ -176,7 +192,42 @@ export const TOOL_TITLE: Record<ToolName, string> = {
   class_schedule: "Read your class periods", grade_breakdown: "Read the grade's categories", what_it_takes: "Worked out what it takes", what_if: "Worked out the what-if",
   grade_trend: "Checked your grade trend", teacher_comments: "Read your teachers' comments", predicted_grades: "Read your predicted grades",
   gpa_what_if: "Worked out the GPA what-if", check_turnin: "Checked the turn-in", find_discussions: "Listed discussions",
+  list_tools: "Listed what Ask A.I. can do", available_permissions: "Checked what Ask A.I. may read",
 };
+
+/** Where the boxes are (Settings > A.I. Models > Ask A.I.). Same as ask.ts ASK_SETTINGS_URL. */
+const SETTINGS_URL = "https://app.averages.io/IS/settings?section=ai&model=ask-ai";
+/** What each box lets Ask A.I. read, in the student's words (Settings' Authorize list). */
+const PERM_WHAT: Record<Perm | "messages", string> = {
+  courses: "class names, periods, teachers and each class's grade", grades: "scores, letter grades, category weights and teachers' comments",
+  assignments: "titles, descriptions, due dates and whether you turned them in", calendar: "events and due dates on your calendar",
+  files: "file and folder names, never what's inside", materials: "titles of what your teachers post", gpa: "your GPA and the grades you're on track for",
+  turnins: "what you turned in, when, and the file names", contacts: "teacher names, classes and school emails", updates: "posts your teachers make",
+  messages: "your Schoology conversations", drafts: "names of the Canva and Google Drive files you started from assignments",
+};
+/** The boxes, in Settings' order (messages has its own switch, then drafts). */
+const BOXES: (Perm | "messages")[] = ["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates", "messages", "drafts"];
+/** What Ask A.I. can do, in the student's words: the lookups behind each, and a question to try. */
+const ABILITIES: { title: string; tools: ToolName[]; ask: string }[] = [
+  { title: "Your grade in each class", tools: ["list_classes"], ask: "what's my grade in Spanish?" },
+  { title: "Your newest grades and best or worst scores", tools: ["recent_grades", "find_assignments"], ask: "what got graded this week?" },
+  { title: "What's due, and when", tools: ["find_assignments", "next_due"], ask: "what do I have due this week?" },
+  { title: "Tests and quizzes coming up", tools: ["upcoming_tests"], ask: "any tests coming up?" },
+  { title: "Missing work", tools: ["missing_work"], ask: "am I missing anything?" },
+  { title: "What it takes to get a grade, and what-ifs", tools: ["what_it_takes", "what_if"], ask: "what do I need on the final to get an A?" },
+  { title: "How a class's grade is calculated", tools: ["grade_breakdown"], ask: "how is my grade in Algebra calculated?" },
+  { title: "Whether your grades are going up or down", tools: ["grade_trend", "predicted_grades"], ask: "are my grades going up or down?" },
+  { title: "Your GPA, and GPA what-ifs", tools: ["get_gpa", "gpa_what_if"], ask: "what's my GPA?" },
+  { title: "A study plan and your busiest days", tools: ["study_plan", "workload"], ask: "make me a study plan for this week" },
+  { title: "Your calendar", tools: ["find_events"], ask: "what's on my calendar next week?" },
+  { title: "Class files and course materials", tools: ["find_files", "find_materials"], ask: "what files are in my biology class?" },
+  { title: "What you turned in", tools: ["find_turnins", "check_turnin"], ask: "did I turn in the lab report?" },
+  { title: "Your teachers and how to reach them", tools: ["find_teachers"], ask: "what's my English teacher's email?" },
+  { title: "Teachers' posts and comments on your work", tools: ["find_updates", "teacher_comments"], ask: "any new posts from my teachers?" },
+  { title: "Your Schoology messages", tools: ["find_messages"], ask: "do I have any unread messages?" },
+  { title: "Your Canva and Google Drive drafts", tools: ["find_drafts"], ask: "what drafts do I have open?" },
+  { title: "Search everything, and open any assignment, post or message", tools: ["search", "open_item"], ask: "what are the instructions for the Unit 3 essay?" },
+];
 
 export interface ToolResult {
   name: ToolName;
@@ -218,6 +269,7 @@ export function reader(ctx: ToolContext) {
     assignments: (sid: string) => once(`a${sid}`, () => getAssignmentsWithAttachments(sid, ctx.creds)) as Promise<Raw[]>,
     documents: (sid: string) => once(`d${sid}`, () => getDocuments(sid, ctx.creds)) as Promise<Raw[]>,
     folder: (sid: string) => once(`f${sid}`, () => getFolder(sid, "0", ctx.creds)) as Promise<Raw>,
+    folderIn: (sid: string, fid: string) => once(`f${sid}/${fid}`, () => getFolder(sid, fid, ctx.creds)) as Promise<Raw>,
     categories: (sid: string) => once(`c${sid}`, () => getGradingCategories(sid, ctx.creds)) as Promise<Raw[]>,
     assignment: (sid: string, aid: string) => once(`a${sid}/${aid}`, () => getAssignment(sid, aid, ctx.creds)) as Promise<Raw>,
     discussions: (sid: string) => once(`q${sid}`, () => getDiscussions(sid, ctx.creds)) as Promise<Raw[]>,
@@ -430,21 +482,51 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const files = adaptCourseFiles(bySection).files.filter((f) => nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))).sort((x, y) => y.at - x.at);
     const head = `Files${a.type && a.type !== "any" ? ` (${String(a.type).toUpperCase()})` : ""}${a.name ? ` matching "${plain(a.name, 40)}"` : ""}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}, newest first`;
     if (!files.length) return none(name, a, `No files${a.name ? ` matching "${plain(a.name, 40)}"` : ""} found.`);
-    return result(name, a, head, files.map((f) => ({ title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
+    return result(name, a, head, files.map((f) => ({ title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
       sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") })));
   }
 
   if (name === "find_materials") {
     const { all, list, unknown } = await pick();
     if (unknown) return unknownClass(all);
-    const out: AskRef[] = [];
-    await Promise.all(list.map(async (c) => {
+    // each class's materials in its own list, so they come out in class order whichever is read first
+    const byClass: AskRef[][] = list.map(() => []);
+    const LABEL: Record<string, string> = { document: "Document", assignment: "Assignment", page: "Page", link: "Link", discussion: "Discussion", file: "File", folder: "Folder" };
+    // inside the folders too, a few levels down: up to this many folders opened in all (more when one class is asked about)
+    let room = list.length === 1 ? MATERIAL_FOLDERS_ONE : MATERIAL_FOLDERS_ALL;
+    let unopened = 0;
+    await Promise.all(list.map(async (c, ci) => {
+      const seen = new Set<string>(), out = byClass[ci];
+      const add = (title: unknown, kind: string, where: string, type = "") => {
+        const t = plain(title);
+        if (!t || seen.has(`${kind}|${t.toLowerCase()}`)) return;
+        seen.add(`${kind}|${t.toLowerCase()}`);
+        if (nameHit(t, a.name) || (where && nameHit(where, a.name))) out.push({ title: t, kind: "material" as any, type: type || ICON_TYPE[kind] || "", href: `/IS/course-hub?course=${enc(c.id)}#materials`,
+          sub: [className(c.id, all), LABEL[kind] ?? "Item", where ? `in ${where}` : ""].filter(Boolean).join(" · ") });
+      };
+      const queue: { id: string; path: string; depth: number }[] = [];
+      const visit = (payload: unknown, path: string, depth: number) => {
+        for (const f of parseFolder(payload).folders) { add(f.title, "folder", path); if (depth < 3) queue.push({ id: f.id, path: path ? `${path} / ${f.title}` : f.title, depth: depth + 1 }); }
+        for (const [key, title] of Object.entries(folderItemTitles(payload))) add(title, key.split(":")[0], path, key.startsWith("document:") ? docType.get(key.slice(9)) : "");
+      };
       const [docs, root] = await Promise.all([rd.documents(c.id).catch(() => []), rd.folder(c.id).catch(() => null)]);
-      if (root) for (const f of parseFolder(root).folders) if (nameHit(f.title, a.name)) out.push({ title: f.title, kind: "material" as any, href: `/IS/course-hub?course=${enc(c.id)}#materials`, sub: [className(c.id, all), "Folder"].filter(Boolean).join(" · ") });
-      for (const d of docs ?? []) { const t = plain(d?.title); if (t && nameHit(t, a.name)) out.push({ title: t, kind: "material" as any, href: `/IS/course-hub?course=${enc(c.id)}#materials`, sub: [className(c.id, all), "Document"].filter(Boolean).join(" · ") }); }
+      // a document's type is its first file's (a PDF, a Word file), or a link
+      const docType = new Map<string, string>((docs ?? []).map((d: any) => [String(d?.id ?? ""), typeOfDoc(d)]));
+      if (root) visit(root, "", 0);
+      while (queue.length) {
+        if (room <= 0) { unopened += queue.length; break; }
+        room--;
+        const f = queue.shift()!;
+        const inside = await rd.folderIn(c.id, f.id).catch(() => null);
+        if (inside) visit(inside, f.path, f.depth);
+      }
+      // the class's documents that no opened folder had
+      for (const d of docs ?? []) add(d?.title, "document", "", typeOfDoc(d));
     }));
-    if (!out.length) return none(name, a, "No course materials found.");
-    return result(name, a, `Course materials${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, out, [], 20);
+    const out = byClass.flat();
+    if (!out.length) return none(name, a, `No course materials${a.name ? ` matching "${plain(a.name, 40)}"` : ""} found.`);
+    return result(name, a, `Course materials${a.name ? ` matching "${plain(a.name, 40)}"` : ""}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, out,
+      unopened ? [`${unopened} more ${unopened === 1 ? "folder wasn't" : "folders weren't"} opened; ask about one class to see inside them.`] : [], 20);
   }
 
   if (name === "get_gpa") {
@@ -540,21 +622,12 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
   return runMore(name, a, ctx, rd);
 }
 
-/** One Schoology request for the steps: what was asked, and what came back (a few fields of the first items). */
+/** The Schoology requests for the steps: each as its command, and only the ones that failed in what came back. */
 export function traceLines(reads: TraceEntry[]): { run: string[]; out: string[] } {
-  const LIST_KEYS = ["section", "assignment", "document", "event", "update", "message", "enrollment", "revision", "folder-item", "user"];
-  const cut = (v: unknown) => (typeof v === "string" ? (v.length > 36 ? v.slice(0, 36) + "…" : v) : v);
-  const peek = (b: any) => {
-    if (!b || typeof b !== "object") return "";
-    const key = LIST_KEYS.find((k) => Array.isArray(b[k])) ?? (Array.isArray(b) ? "" : null);
-    const list: any[] | null = key === "" ? b : key ? b[key] : null;
-    if (!list) return JSON.stringify(Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v !== "object").slice(0, 3).map(([k, v]) => [k, cut(v)])));
-    const first = list[0] ? JSON.stringify(Object.fromEntries(["id", "title", "course_title", "section_id", "due", "subject", "body", "name_display", "created"].filter((k) => list[0]?.[k] !== undefined).slice(0, 3).map((k) => [k, cut(plain(list[0][k], 60))]))) : "";
-    return `${list.length} ${key ? key + (list.length === 1 ? "" : "s") : "items"}${first ? ` · [${first}${list.length > 1 ? ", …" : ""}]` : ""}`;
-  };
   return {
-    run: reads.map((r) => `schoology GET ${r.path}`),
-    out: reads.map((r) => `${r.status ? `${r.status} ${r.status === 200 ? "OK" : r.status === 429 ? "Too Many Requests" : r.status === 404 ? "Not Found" : r.status === 403 ? "Forbidden" : "error"}` : "no answer"} · ${r.ms} ms${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s for a 429)` : ""}${r.reused ? " (reused from a moment ago)" : ""}${r.status === 200 ? ` · ${peek(r.body)}` : ""}`),
+    run: reads.map((r) => readCmd(r.path)),
+    // a request that worked says nothing more; one that didn't says how it failed
+    out: reads.filter((r) => r.status !== 200).map((r) => `${r.path}: ${r.status ? `${r.status} ${r.status === 429 ? "Too Many Requests" : r.status === 404 ? "Not Found" : r.status === 403 ? "Forbidden" : "error"}` : "no answer"}${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s)` : ""}`),
   };
 }
 
@@ -751,6 +824,31 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
     }
     case "ask_back":
       return none(name, a, plain(a.question, 200) || "Which class do you mean?");
+
+    case "list_tools": {
+      // ready when every box one of its lookups needs is ticked; otherwise the box to turn on
+      const items = ABILITIES.map((x) => {
+        const ready = x.tools.some((t) => allows(TOOL_PERM[t], ctx.perms, ctx.messages));
+        const need = ready ? [] : [...new Set(TOOL_PERM[x.tools[0]].filter((n) => !allows([n], ctx.perms, ctx.messages)))];
+        return { title: x.title, kind: "link" as any, href: SETTINGS_URL, sub: ready ? `Try: "${x.ask}"` : `Off: turn on ${need.map((n) => `"${PERM_LABEL[n]}"`).join(" and ")}` };
+      });
+      const on = items.filter((x) => x.sub.startsWith("Try"));
+      return result(name, a, "What Ask A.I. can do", items, [
+        `Ask A.I. answers questions about the student's own classes, grades, assignments and school work in Schoology, using only the boxes they ticked. ${on.length} of the ${items.length} things it can do are ready; the rest need a box turned on in Settings > A.I. Models.`,
+        "It can't change anything in Schoology, turn work in, or send messages, and it doesn't answer questions about anything other than school work.",
+      ], 20);
+    }
+    case "available_permissions": {
+      const items = BOXES.map((b) => {
+        const yes = b === "messages" ? ctx.messages : ctx.perms.includes(b);
+        return { title: PERM_LABEL[b], kind: "link" as any, href: SETTINGS_URL, sub: yes ? `On · ${PERM_WHAT[b]}` : "Off" };
+      });
+      const n = items.filter((x) => x.sub.startsWith("On")).length;
+      return result(name, a, "Your Ask A.I. boxes", items, [
+        `${n} of the ${items.length} boxes are on. On: ${items.filter((x) => x.sub.startsWith("On")).map((x) => x.title).join(", ") || "none"}. Off: ${items.filter((x) => x.sub === "Off").map((x) => x.title).join(", ") || "none"}.`,
+        "They're changed in Settings > A.I. Models > Ask A.I. Ask A.I. never reads anything a box that's off covers.",
+      ], 20);
+    }
 
     case "recent_grades": {
       const { all, list, unknown } = await pick();

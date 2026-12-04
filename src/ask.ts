@@ -4,7 +4,11 @@
 // links; the model only reads what it is handed and writes. Nothing is stored and no text is ever logged:
 // the daily limit keeps a count and nothing else.
 
+import { cmd, toolLine } from "./shellCmd.ts";
+
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
+/** The model's short name, as the steps' commands say it. */
+const MODEL_NAME = ASK_MODEL.split("/").pop()!;
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 export const DAILY_LIMIT = 100;
 export const MAX_QUESTION = 500;
@@ -379,7 +383,7 @@ export function buildPrompt(q: string, pieces: Piece[], lang = "en", history: As
 }
 
 /** A source card: the item itself in the app, and the line under its title. */
-export interface AskRef { title: string; href: string; kind: Piece["kind"]; sub: string }
+export interface AskRef { title: string; href: string; kind: Piece["kind"]; sub: string; /** a file's type for its icon: an extension ("pdf"), or link, page, disc, folder, assignment */ type?: string }
 export interface AnswerPart { text: string; sources: AskRef[]; /** one line of a list our code made */ item?: boolean }
 
 const refOf = (p: Piece): AskRef => ({ title: p.title, href: p.href, kind: p.kind, sub: p.sub ?? "" });
@@ -442,8 +446,10 @@ export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "
   }
 }
 
+/** What the models used for one question, over every call: shown under the answer. */
+export interface AskUsage { tokensIn: number; tokensOut: number; calls: number }
 export type AskResult =
-  | { parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[]; remaining: number }
+  | { parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[]; remaining: number; usage?: AskUsage }
   | { error: "question_not_allowed" | "cooling_down" | "ask_unavailable" };
 
 /** The whole answer: filter, cap, rank, ask, filter, link. `pieces` is what the route gathered for this student. */
@@ -465,7 +471,6 @@ export interface AskToolbox {
 /** The pieces, or how to read them (only when no tool fits the question). */
 export type PieceSource = Piece[] | (() => Promise<{ pieces: Piece[]; steps: AskStep[] }>);
 
-const usageLine = (r: any) => { const u = r?.usage; return u?.prompt_tokens !== undefined ? ` · ${Number(u.prompt_tokens).toLocaleString("en-US")} tokens in · ${Number(u.completion_tokens ?? 0).toLocaleString("en-US")} out` : ""; };
 const CUT_ARG = { le: "score_at_most", lt: "score_below", ge: "score_at_least", gt: "score_above" } as const;
 /** The general read (classes, grades and assignments, as allowed), as a tool, so the model always picks one. */
 const OVERVIEW = "read_overview";
@@ -517,8 +522,8 @@ export async function searchTools(ai: AskAi, q: string, history: AskTurn[], box:
     names: [...core, ...extra.map((x) => x.n)],
     step: {
       title: "Searched the tools",
-      run: `AI.run("${EMBED_MODEL}", { text: [question, …${todo.length} tool descriptions${todo.length < all.length ? ` (${all.length - todo.length} already known)` : ""}] })`,
-      out: [`200 OK · ${all.length} tools · best match first`, `offered: ${[...core.map((n) => `${n} (always)`), ...extra.map((x) => `${x.n} (${x.c.toFixed(2)})`)].join(", ")}`],
+      run: cmd("search", { query: text.length > 80 ? text.slice(0, 80) + "…" : text, model: EMBED_MODEL.split("/").pop(), new: todo.length, cached: all.length - todo.length }, "/ai/tools"),
+      out: [`offered: ${[...core.map((n) => `${n} (always)`), ...extra.map((x) => `${x.n} (${x.c.toFixed(2)})`)].join(", ")}`],
     },
   };
 }
@@ -537,7 +542,8 @@ const parseCalls = (r: any, allowed: string[]): { calls: Call[]; raw: any[]; ove
   }
   return { calls, raw, overview };
 };
-const rawLines = (raw: any[]) => raw.slice(0, 3).map((c: any) => `tool_call: ${String(c?.function?.name ?? c?.name ?? "")}(${typeof (c?.function?.arguments ?? c?.arguments) === "string" ? c?.function?.arguments ?? c?.arguments : JSON.stringify(c?.function?.arguments ?? c?.arguments ?? {})})`);
+const rawArgs = (a: unknown): Record<string, unknown> => { if (typeof a !== "string") return (a && typeof a === "object" ? a : {}) as Record<string, unknown>; try { const o = JSON.parse(a); return o && typeof o === "object" ? o : { args: a }; } catch { return { args: a }; } };
+const rawLines = (raw: any[]) => raw.slice(0, 3).map((c: any) => `tool_call: ${toolLine(String(c?.function?.name ?? c?.name ?? ""), rawArgs(c?.function?.arguments ?? c?.arguments))}`);
 
 /** The model picks the lookups (at most 3) and their filters; null when it can't be asked. */
 export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, say: Say = quiet): Promise<{ calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean } | null> {
@@ -577,16 +583,17 @@ export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: n
     c.args[CUT_ARG[cut.op]] = cut.pct;
   }
   const run = calls.map(callText);
+  const runShown = calls.map((c) => toolLine(c.name, c.args));
   const changed = run.join("|") !== asSent.join("|");
   const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
   const out = {
     calls, offered, decided: changed && calls.length > 0,
     steps: [...(ctx.step ? [ctx.step] : []), ...(found.step ? [found.step] : []), {
       title: "Picked what to look up",
-      run: `AI.run("${ASK_MODEL}", { messages: ${messages.length}, tools: [${[...offered, OVERVIEW].join(", ")}], tool_choice: "required" })`,
-      out: [`200 OK${usageLine(r)}`, ...rawLines(raw),
-        ...(changed && calls.length ? [`our code runs instead (from the question's own words): ${run.join(", ")}`] : []),
-        ...(calls.length || raw.length ? [] : overview ? [`tool_call: ${OVERVIEW}({}), so your classes, grades and assignments are read`] : [`no tool call${said ? `: "${said.slice(0, 120)}${said.length > 120 ? "…" : ""}"` : ""}, so your classes, grades and assignments are read`])],
+      run: cmd("ai", { model: MODEL_NAME, task: "pick tools", messages: messages.length, tools: [...offered, OVERVIEW] }),
+      out: [...rawLines(raw),
+        ...(changed && calls.length ? [`our code runs instead (from the question's own words): ${runShown.join("; ")}`] : []),
+        ...(calls.length || raw.length ? [] : overview ? [`tool_call: ${OVERVIEW}, so your classes, grades and assignments are read`] : [`no tool call${said ? `: "${said.slice(0, 120)}${said.length > 120 ? "…" : ""}"` : ""}, so your classes, grades and assignments are read`])],
     }],
   };
   say({ step: out.steps[out.steps.length - 1] });
@@ -722,11 +729,57 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
       }
     }
   }
+  // "what course material files do I have?": the class files and course materials, in every class unless the question
+  // names one (the model would answer an older question in the chat, or keep only one class)
+  const filesQ = /\b(course\s+)?materials?\b|\bfiles?\b|\bfolders?\b|\bdocuments?\b|\bhandouts?\b|\bslides?\b|\bpdfs?\b/i.test(q)
+    && !/\b(turn(ed)?\s+in|submit(ted)?|hand(ed)?\s+in|upload(ed)?|drafts?|attach(ed|ments?)|messages?|emails?)\b/i.test(q);
+  if (filesQ && !last && !calls.some((c) => ["find_files", "find_materials", "open_item", "ls"].includes(c.name))) {
+    const fileWords = /\b(files?|pdfs?|slides?)\b/i.test(q), materialWords = /\b(materials?|folders?|documents?|handouts?)\b/i.test(q);
+    const want = [...(materialWords || !fileWords ? ["find_materials"] : []), ...(fileWords ? ["find_files"] : [])].filter(can);
+    if (want.length) calls.splice(0, calls.length, ...want.map((name) => ({ name, args: named.length === 1 ? { class: named[0] } : {} })));
+  }
+  // a class the model filled in that the question doesn't name (and nothing before it in the chat): every class
+  if (!last && !named.length) for (const c of calls) if (["find_files", "find_materials"].includes(c.name) && String(c.args.class ?? "").trim()) {
+    const cw = words(String(c.args.class));
+    if (!cw.some((w) => qw.some((x) => x.length > 2 && (w.startsWith(x) || x.startsWith(w))))) delete c.args.class;
+  }
+  // about Ask A.I. itself: "what can you do" is what it can do; "what can you see" is which boxes are on
+  const aboutMe = /\b(what|which)\s+(?:can|do|could)\s+(?:you|u|ask a\.?i\.?)\s+(?:do|help(?:\s+(?:me\s+)?with)?|answer|tell me)\b|\bhow\s+(?:can|do|could)\s+(?:you|u)\s+help\b|\bwhat\s+(?:can|should)\s+i\s+ask\b|\bwhat\s+are\s+(?:you|your\s+(?:tools|features|abilities|skills))\b|\b(?:list|show)\s+(?:me\s+)?(?:your|the)\s+tools\b|^\s*(?:help|what can you do)\s*[?!.]*\s*$/i;
+  const seesWhat = /\b(?:what|which)\s+(?:can|do|are)\s+(?:you|u)\s+(?:see|read|access|allowed\s+to\s+(?:see|read))\b|\bwhat\s+do\s+(?:you|u)\s+have\s+access\b|\b(?:my|your|ask a\.?i\.?'?s?)\s+(?:permissions?|boxes|access)\b|\bwhich\s+boxes\b|\bwhat\s+(?:permissions?|boxes)\b/i;
+  if (seesWhat.test(q) && can("available_permissions")) only("available_permissions", {});
+  else if (aboutMe.test(q) && can("list_tools")) only("list_tools", {});
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);
 }
 
+/**
+ * Whether a question builds on the one before it: "and in Biology?", "what about English?", "what if I get 45/60 on it?",
+ * "the highest one?", "why?". Anything else is read as a new question.
+ */
+export function followsOn(q: string): boolean {
+  const t = q.trim().toLowerCase();
+  if (/^(and|or|but|so|then|also|now|ok(ay)?|what about|how about|same|why|how come|really)\b/.test(t)) return true;
+  if (/\b(it|its|it's|them|those|these|they|that one|this one|that class|this class|the same|instead|again|else|another|the others?|which one|more of)\b|\b(that|this|those)\s*\??$|\bthat\s+(due|is|was|one|assignment|test|quiz|essay|class|grade|score)\b/.test(t)) return true;
+  // a few words only ("the lowest?", "in Biology?") can't stand on their own
+  return t.split(/\s+/).filter(Boolean).length <= 3;
+}
 export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
+  // every model call for this question is counted: the tokens it read and wrote, as Workers AI reports them
+  const usage: AskUsage = { tokensIn: 0, tokensOut: 0, calls: 0 };
+  const ai: AskAi = { run: async (model, input) => {
+    const r = await deps.ai.run(model, input) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null;
+    usage.calls++;
+    usage.tokensIn += Number(r?.usage?.prompt_tokens) || 0;
+    usage.tokensOut += Number(r?.usage?.completion_tokens) || 0;
+    return r;
+  } };
+  const r = await askOnce({ ...deps, ai }, uid, body, source, names, box);
+  return "error" in r ? r : { ...r, usage };
+}
+async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
+  // a question that stands on its own ("what course materials do I have?") is answered from its own words: the chat
+  // before it would pull the model back to an older question's class or lookup
+  if (body.history?.length && !followsOn(body.question)) body = { ...body, history: [] };
   if (!questionAllowed(body.question)) return { error: "question_not_allowed" };
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
@@ -762,6 +815,28 @@ export function turnOnAnswer(refusals: string[]): AnswerPart {
   return { text: `To answer this, Ask A.I. needs ${list}, which ${labels.length === 1 ? "is" : "are"} off, so nothing was read. Turn ${labels.length === 1 ? "it" : "them"} on in Ask A.I. settings, then ask again.`, sources: [link] };
 }
 
+/** Lookups about Ask A.I. itself: their opening line is written by our code from what they found (the model isn't asked). */
+const ABOUT_TOOLS = ["list_tools", "available_permissions"];
+const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+/** The opening line for "what can you do?" and "what can you see?", from the lookups' own items. */
+export function aboutAnswer(done: { call: { name: string }; items: AskRef[] }[]): AnswerPart {
+  const link: AskRef = { title: "Ask A.I. settings", href: ASK_SETTINGS_URL, kind: "link" as Piece["kind"], sub: "Settings > A.I. Models > Ask A.I." };
+  const said: string[] = [];
+  const tools = done.find((d) => d.call.name === "list_tools");
+  if (tools) {
+    const ready = tools.items.filter((x) => (x.sub ?? "").startsWith("Try")).length, all = tools.items.length;
+    said.push(`I answer questions about your own classes, grades, assignments and school work in Schoology. ${ready === all ? `All ${all} of the things below are ready to try.` : ready ? `${ready} of the ${all} things below are ready to try; the rest need a box turned on in Ask A.I. settings.` : `None of the ${all} things below are ready yet: each needs a box turned on in Ask A.I. settings.`} I can't change anything in Schoology, turn work in or send messages.`);
+  }
+  const boxes = done.find((d) => d.call.name === "available_permissions");
+  if (boxes) {
+    const on = boxes.items.filter((x) => (x.sub ?? "").startsWith("On")).map((x) => `"${x.title}"`), all = boxes.items.length;
+    said.push(!on.length ? `All ${all} of your Ask A.I. boxes are off, so I can't read anything from Schoology yet. Turn some on in Ask A.I. settings.`
+      : on.length === all ? `All ${all} of your Ask A.I. boxes are on, so I can read everything they cover.`
+      : `${on.length} of your ${all} Ask A.I. boxes ${on.length === 1 ? "is" : "are"} on: ${andList(on)}. I only read what ${on.length === 1 ? "that box covers" : "those cover"}; the other ${all - on.length} are off, and you can change them in Ask A.I. settings.`);
+  }
+  return { text: said.join(" "), sources: [link] };
+}
+
 /** The agent's later rounds: at most this many in all, each with at most two more lookups. */
 export const MAX_ROUNDS = 3;
 /** A round of lookups needs at least this many Schoology requests left. */
@@ -793,7 +868,7 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   let r: any;
   try { r = await ai.run(ASK_MODEL, { messages, tools, max_tokens: 200 }); } catch (e) {
     console.error("[ask] next round failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return { calls: [], step: { title: "Checked the results", run: `AI.run("${ASK_MODEL}", …)`, out: ["the model couldn't be asked, so the answer uses what was found"] } };
+    return { calls: [], step: { title: "Checked the results", run: cmd("ai", { model: MODEL_NAME, task: "check results" }), out: ["the model couldn't be asked, so the answer uses what was found"] } };
   }
   const { calls: picked, raw } = parseCalls(r, box.names);
   // new lookups only: a tool not used yet, or one used before that found nothing (tried again with other filters)
@@ -801,8 +876,8 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
   const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
   return { calls, step: {
     title: calls.length ? `Looked again (round ${round})` : "Checked the results",
-    run: `AI.run("${ASK_MODEL}", { messages: ${messages.length}, tools: [${offered.join(", ")}] })`,
-    out: [`200 OK${usageLine(r)}`, ...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
+    run: cmd("ai", { model: MODEL_NAME, task: "check results", round, messages: messages.length, tools: offered }),
+    out: [...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
   } };
 }
 
@@ -877,6 +952,8 @@ export function answerProblem(answer: string, results: { head: string; items: un
   if (/(^|[.!?:]\s+)\[\d+\]\s/.test(answer)) return "it uses a citation number where a name belongs";
   if (/\b(pieces?|the data|lookups?)\b/i.test(answer)) return "it talks about the lookups instead of the answer";
   const counts = new Set(results.map((r) => r.items.length + r.more));
+  // a part the lookup counted itself ("7 of the 12 boxes are on")
+  for (const r of results) for (const f of r.facts) for (const m of f.matchAll(/\b(\d+) of the (\d+)\b/g)) { counts.add(Number(m[1])); counts.add(Number(m[2])); }
   for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}?(${COUNTED})\\b`, "gi"))) {
     const n = /\d/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()];
     if (n === 0 || counts.has(n)) continue;
@@ -932,6 +1009,13 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
     return { parts: [lead, ...list], refs: [...lead.sources, ...items], steps, remaining: left };
   }
+  // "what can you do?" / "what can you see?": said by our code from the lookups
+  if (shown.length && shown.every((r) => ABOUT_TOOLS.includes(r.call.name))) {
+    const lead = aboutAnswer(shown);
+    steps.push({ title: "Wrote the answer", run: "", out: [lead.text, "The question is about Ask A.I. itself, so our code says it from the lookup (the model wasn't asked)"] });
+    const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
+    return { parts: [lead, ...list], refs: [...lead.sources, ...items], steps, remaining: left };
+  }
   say({ status: "Writing the answer" });
   const given = `${worked}\n${body.question}\n${history.map((t) => t.q).join("\n")}\n${TODAY_LINE(now)} ${new Date(now).getUTCFullYear()}`;
   // the answer is checked against what was found: its numbers, its counts, "none" when there are some, no asking for data
@@ -959,8 +1043,8 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   if (!leadParts.length && !listParts.length) return { error: "ask_unavailable" };
   steps.push({
     title: "Wrote the answer",
-    run: `AI.run("${ASK_MODEL}", { messages: ${2 + history.length * 2}, max_tokens: ${MAX_TOKENS_OUT} })`,
-    out: out ? [`200 OK${out.tokensIn !== undefined ? ` · ${out.tokensIn.toLocaleString("en-US")} tokens in · ${(out.tokensOut ?? 0).toLocaleString("en-US")} out` : ""}`, ...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14), ...(checked ? [`checked: ${checked}`] : ["checked: every number and count in it matches what was found"])] : ["no answer from the model; the list is shown as it was found"],
+    run: cmd("ai", { model: MODEL_NAME, task: "write answer", messages: 2 + history.length * 2, max_tokens: MAX_TOKENS_OUT }),
+    out: out ? [...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14), ...(checked ? [`checked: ${checked}`] : ["checked: every number and count in it matches what was found"])] : ["no answer from the model; the list is shown as it was found"],
   });
   return { parts: [...leadParts, ...listParts], refs: items, steps, remaining: left };
 }
@@ -993,12 +1077,11 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
       title: "Picked what fits your question",
       // what actually ran: the word match over everything read, then the embedding model when there was more than fits
       run: [
-        sent.length ? `check ${sent.length} rows from this page` : `search ${clean.length} pieces for "${search.slice(0, 80)}${search.length > 80 ? "…" : ""}"`,
-        ...(ranked.embedded ? [`AI.run("${EMBED_MODEL}", { text: [question, …${ranked.embedded} pieces] })`] : []),
-        ...(order ? [`sort ${order === "soon" ? "by due date" : `by score, ${order === "low" ? "lowest" : "highest"} first`}${cut ? `, keep ${CUT_WORDS[cut.op](cut.pct).replace(/^of /, "")}` : ""}`] : []),
+        sent.length ? cmd("check", { rows: sent.length }, "/page/rows") : cmd("search", { query: `${search.slice(0, 80)}${search.length > 80 ? "…" : ""}`, pieces: clean.length }, "/ai/pieces"),
+        ...(ranked.embedded ? [cmd("embed", { model: EMBED_MODEL.split("/").pop(), pieces: ranked.embedded })] : []),
+        ...(order ? [cmd("sort", { by: order === "soon" ? "due" : "score", order: order === "soon" ? "soonest" : order === "low" ? "lowest" : "highest", keep: cut ? CUT_WORDS[cut.op](cut.pct).replace(/^of /, "") : undefined })] : []),
       ].join("\n"),
       out: [
-        ...(ranked.embedded ? [`200 OK · ${ranked.embedded + 1} vectors of ${ranked.dims} numbers (the question and each piece)`] : []),
         `Kept ${chosen.length} of ${clean.length}: ${nC} ${nC === 1 ? "class" : "classes"}, ${nA} ${nA === 1 ? "assignment" : "assignments"}`,
         ...(order ? [order === "soon" ? "Sorted by due date, soonest first" : order === "low" ? "Sorted by score, lowest first" : "Sorted by score, highest first"] : []),
         ...(worked ? worked.split("\n").filter((l) => !l.startsWith("- ")).map((l) => l.replace(/:$/, "")) : []),
@@ -1007,10 +1090,9 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
   }
   steps.push({
     title: "Wrote the answer",
-    run: `AI.run("${ASK_MODEL}", { messages: ${2 + history.length * 2}, max_tokens: ${MAX_TOKENS_OUT} })`,
+    run: cmd("ai", { model: MODEL_NAME, task: "write answer", messages: 2 + history.length * 2, max_tokens: MAX_TOKENS_OUT }),
     // what the model sent back, as it came (before citations are taken out and the list is added)
     out: [
-      `200 OK${out.tokensIn !== undefined ? ` · ${out.tokensIn.toLocaleString("en-US")} tokens in · ${(out.tokensOut ?? 0).toLocaleString("en-US")} out` : ""}`,
       ...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14),
       ...(out.text.length > 1200 ? ["…"] : []),
     ],

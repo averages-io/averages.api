@@ -168,6 +168,7 @@ import {
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
+import { cmd, toolCmd } from "./shellCmd.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1267,7 +1268,7 @@ app.post("/ai/ask", requireSession, async (c) => {
     },
     async run(name, args) {
       const t0 = creds.trace.length;
-      const call = `${name}(${JSON.stringify(args)})`;
+      const call = toolCmd(name, args);
       try {
         const r = await runTool(name as ToolName, args, ctx, rd);
         const t = traceLines(r.reads);
@@ -1284,7 +1285,7 @@ app.post("/ai/ask", requireSession, async (c) => {
 
   const first: AskStep = {
     title: "Got your question",
-    run: `POST /ai/ask ${JSON.stringify({ question: req.question.length > 60 ? req.question.slice(0, 60) + "…" : req.question, perms: req.perms, useMessages: req.useMessages, history: req.history.length, lang: req.lang })}`,
+    run: cmd("ask", { boxes: [...req.perms, ...(req.useMessages ? ["messages"] : [])], history: req.history.length, lang: req.lang }, req.question.length > 60 ? req.question.slice(0, 60) + "…" : req.question),
     out: ["Signed in · Averages Plus · ai-ask on", req.perms.length || req.useMessages ? `Allowed to read: ${[...req.perms, ...(req.useMessages ? ["messages"] : [])].join(", ")}` : "Allowed to read nothing (only this page's rows)",
       allowed.length ? `Lookups allowed: ${allowed.join(", ")}` : "No lookups allowed"],
   };
@@ -1301,7 +1302,7 @@ app.post("/ai/ask", requireSession, async (c) => {
     const head: AskStep[] = [first];
     if (waits.length) {
       const longest = Math.max(...waits);
-      head.push({ title: "Waited for Schoology", run: waits.map((w) => `sleep ${Math.round(w / 100) / 10}`).join("\n"), out: [`429 Too Many Requests${waits.length > 1 ? ` (${waits.length} times)` : ""}: waited ${Math.round(longest / 100) / 10} s (Retry-After, or 5 s) and tried again`] });
+      head.push({ title: "Waited for Schoology", run: waits.map((w) => `$ sleep ${Math.round(w / 100) / 10}`).join("\n"), out: [`429 Too Many Requests${waits.length > 1 ? ` (${waits.length} times)` : ""}: waited ${Math.round(longest / 100) / 10} s (Retry-After, or 5 s) and tried again`] });
     }
     return { status: 200, body: { ...r, steps: [...head, ...r.steps] } };
   };

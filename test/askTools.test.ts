@@ -3,6 +3,7 @@
 
 import { allowedTools, calc, classesNamed, runTool, reader, toolSpecs, traceLines, KIND_RE } from "../src/askTools.ts";
 import type { TraceEntry } from "../src/schoology.ts";
+import { readCmd, toolCmd } from "../src/shellCmd.ts";
 
 let passed = 0, failed = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -28,6 +29,18 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   const m = u.pathname.match(/^\/v1\/sections\/(\d+)\/assignments$/);
   if (m) return json({ total: WORK[m[1]].length, assignment: WORK[m[1]].map(([title, due, , of, att], i) => ({ id: `${m[1]}0${i}`, title, due: `${due} 23:59:00`, max_points: of,
     attachments: att ? { files: { file: Array.from({ length: att }, (_, k) => ({ id: `${m[1]}${i}${k}`, title: `sheet${k}.pdf` })) } } : undefined })) });
+  // course materials (Dec 2026): a folder in a folder in AP Human Geog A, and the class's documents
+  const F: Record<string, unknown[]> = {
+    "11/0": [{ id: "601", title: "Unit 1", type: "folder" }, { id: "701", title: "Syllabus", type: "document" }],
+    "11/601": [{ id: "702", title: "Unit 1 Notes", type: "document" }, { id: "602", title: "Week 1", type: "folder" }, { id: "709", title: "Hidden", type: "document", published: "0" }],
+    "11/602": [{ id: "703", title: "Map Quiz Review", type: "page" }],
+  };
+  const f = u.pathname.match(/^\/v1\/courses\/(\d+)\/folder\/(\d+)$/);
+  if (f) return json({ "folder-item": F[`${f[1]}/${f[2]}`] ?? [] });
+  const d = u.pathname.match(/^\/v1\/sections\/(\d+)\/documents$/);
+  if (d) return json({ document: d[1] === "11" ? [{ id: "701", title: "Syllabus", attachments: { files: { file: [{ id: "9701", title: "syllabus.pdf", filename: "syllabus.pdf" }] } } },
+    { id: "702", title: "Unit 1 Notes", attachments: { files: { file: [{ id: "9702", title: "Unit 1 Notes.docx", filename: "Unit 1 Notes.docx" }] } } },
+    { id: "704", title: "Loose Handout", attachments: { links: { link: [{ id: "9704", title: "Handout", url: "https://example.com" }] } } }] : d[1] === "13" ? [{ id: "801", title: "Vocab List" }] : [] });
   return json({}, 404);
 }) as typeof fetch;
 
@@ -39,9 +52,9 @@ const mk = (perms: readonly string[] = ALL) => {
 const titles = (r: { items: { title: string }[] }) => r.items.map((x) => x.title);
 
 console.log("\nwhich lookups are offered");
-check("only what was allowed", allowedTools(["courses", "grades"], false).filter((n) => !["ls", "open_item", "search", "today", "calculate", "letter_for", "ask_back"].includes(n)), ["list_classes", "class_summary", "class_schedule", "grade_breakdown", "what_it_takes", "what_if", "grade_trend"]);
+check("only what was allowed", allowedTools(["courses", "grades"], false).filter((n) => !["ls", "open_item", "search", "today", "calculate", "letter_for", "ask_back", "list_tools", "available_permissions"].includes(n)), ["list_classes", "class_summary", "class_schedule", "grade_breakdown", "what_it_takes", "what_if", "grade_trend"]);
 check("messages with its own switch", allowedTools(["assignments"], true).includes("find_messages") && !allowedTools(["assignments"], false).includes("find_messages"), true);
-check("every permission has a lookup", allowedTools(["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates"], true).length, 34);
+check("every permission has a lookup", allowedTools(["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates"], true).length, 36);   // with list_tools and available_permissions
 check("specs in the tools shape", (toolSpecs(["get_gpa"])[0] as any).function.name, "get_gpa");
 
 console.log("\nclass names");
@@ -172,13 +185,59 @@ console.log("\nfind_drafts");
 }
 check("a final draft isn't a test", [KIND_RE.test.test("Persuasive Essay: Final Draft"), KIND_RE.test.test("Final Exam"), KIND_RE.test.test("Biology Final")], [false, true, true]);
 
+console.log("\ncourse materials, inside the folders (Dec 2026)");
+{
+  const { ctx, rd } = mk([...ALL, "materials"]);
+  const r = await runTool("find_materials", {}, ctx, rd);
+  check("every class in class order, inside the folders, each once", r.items.map((x) => `${x.title} | ${x.sub}`), [
+    "Vocab List | Spanish 2A · Document",
+    "Unit 1 | AP Human Geog A · Folder", "Syllabus | AP Human Geog A · Document", "Week 1 | AP Human Geog A · Folder · in Unit 1",
+    "Unit 1 Notes | AP Human Geog A · Document · in Unit 1", "Map Quiz Review | AP Human Geog A · Page · in Unit 1 / Week 1", "Loose Handout | AP Human Geog A · Document"].sort((x, y) => (x.includes("Spanish") ? 1 : 0) - (y.includes("Spanish") ? 1 : 0)));
+  check("an unpublished item isn't listed", titles(r).includes("Hidden"), false);
+  // each one's type, for its icon (a folder stays a folder; a document is its file's type, or a link)
+  check("the types for the icons", r.items.map((x: any) => `${x.title}=${x.type}`), ["Unit 1=folder", "Syllabus=pdf", "Week 1=folder", "Unit 1 Notes=docx", "Map Quiz Review=page", "Loose Handout=link", "Vocab List="]);
+  const one = await runTool("find_materials", { class: "AP", name: "map quiz" }, mk([...ALL, "materials"]).ctx, mk([...ALL, "materials"]).rd);
+  check("a name inside a folder is found", titles(one), ["Map Quiz Review"]);
+}
+
 console.log("\nthe steps");
 {
   const { ctx, rd } = mk();
   const r = await runTool("find_assignments", { has_attachments: true }, ctx, rd);
   const t = traceLines(r.reads);
-  check("each request as it was made", t.run[0], `schoology GET /v1/users/${UID}/sections`);
-  check("and what came back", /^200 OK · \d+ ms · 3 section/.test(t.out[0]), true);
+  check("each request as it was made", t.run[0], `$ dir /schoology/users/${UID}/sections`);
+  check("a request that worked says nothing more", t.out, []);
+  check("one that failed says how", traceLines([{ method: "GET", path: "/v1/sections/9/assignments", status: 429, ms: 40 }]).out, ["/v1/sections/9/assignments: 429 Too Many Requests"]);
+}
+{
+  // every command is a shell line (Dec 2026): lookups as use name key="value", Schoology reads as dir/cat, Ask A.I. itself as /ai paths
+  check("a lookup", toolCmd("find_assignments", { class: "Spanish 2A", sort: "lowest", limit: 5 }), '$ use find_assignments class="Spanish 2A" sort="lowest" limit=5');
+  check("empty values left out", toolCmd("find_assignments", { class: "", graded: undefined, keywords: [] }), "$ use find_assignments");
+  check("the boxes", toolCmd("available_permissions", {}), "$ dir /ai/users/permissions");
+  check("what it can do", toolCmd("list_tools", {}), "$ dir /ai/tools");
+  check("the date", toolCmd("today", {}), "$ date");
+  check("a folder", toolCmd("ls", { path: "/classes/AP Biology/assignments" }), '$ ls "/classes/AP Biology/assignments"');
+  check("math", toolCmd("calculate", { expression: "(18+15)/40*100" }), "$ calc (18+15)/40*100");
+  check("a quote in a value", toolCmd("search", { query: 'the "Gatsby" essay' }), '$ use search query="the \\"Gatsby\\" essay"');
+  check("a list read", readCmd("/v1/sections/12/assignments?start=0&limit=200&with_attachments=true"), "$ dir /schoology/sections/12/assignments start=0 limit=200 with_attachments=true");
+  check("one item read", readCmd("/v1/sections/12/assignments/99"), "$ cat /schoology/sections/12/assignments/99");
+}
+
+console.log("\nabout Ask A.I. itself (Dec 2026)");
+{
+  const run = async (n: string, perms: readonly string[] = ALL) => { const { ctx, rd } = mk(perms); return runTool(n as any, {}, ctx, rd); };
+  const tools = await run("list_tools");
+  check("list_tools: everything it can do, no Schoology request", [tools.items.length, tools.more, tools.reads.length], [18, 0, 0]);
+  check("list_tools: a ready one has a question to try", tools.items[0], { title: "Your grade in each class", kind: "link", href: "https://app.averages.io/IS/settings?section=ai&model=ask-ai", sub: 'Try: "what\'s my grade in Spanish?"' });
+  check("list_tools: an off one names its box", tools.items.find((x) => x.title === "Your calendar")?.sub, 'Off: turn on "Read your calendar"');
+  check("list_tools: the count of ready ones is said", /^Ask A\.I\. answers .* (\d+) of the 18 things it can do are ready/.test(tools.facts[0]), true);
+  check("list_tools: what it can't do", /can't change anything in Schoology/.test(tools.facts[1]), true);
+  const boxes = await run("available_permissions");
+  check("available_permissions: every box, on or off", boxes.items.map((x) => `${x.title}: ${x.sub.split(" · ")[0]}`).slice(0, 4), ["Read your courses: On", "Read your grades: On", "Read your assignments: On", "Read your calendar: Off"]);
+  check("available_permissions: twelve boxes, messages and drafts last", [boxes.items.length, boxes.items[10].title, boxes.items[11].title], [12, "Read your messages", "Read your drafts"]);
+  check("available_permissions: what an on box reads", boxes.items[0].sub, "On · class names, periods, teachers and each class's grade");
+  check("available_permissions: the count", boxes.facts[0].startsWith("3 of the 12 boxes are on. On: Read your courses, Read your grades, Read your assignments. Off: Read your calendar"), true);
+  check("both need no box", [(await run("list_tools", [])).items.length, (await run("available_permissions", [])).items.length], [18, 12]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

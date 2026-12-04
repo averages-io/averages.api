@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -215,6 +215,14 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
       check("answer: 'you need 60/60' when it's out of reach is caught (run 6, Q21)", answerProblem("You need a perfect score of 60/60 on the Unit 3 Exam to get an A in AP Human Geog A.", reach, "what do I need on the Unit 3 Exam to get an A in AP Human Geog? it's 60 points"), "it says the grade can be reached, but every way in the results is out of reach");
       check("answer: saying it's out of reach passes", answerProblem("An A in AP Human Geog A is out of reach with the Unit 3 Exam alone: it would take 117.42% if it's a test.", reach, "what do I need on the Unit 3 Exam to get an A in AP Human Geog? it's 60 points"), "");
     }
+    {
+      const NAMES = ["list_classes", "find_assignments", "class_summary", "list_tools", "available_permissions", "ask_back"];
+      const route = (q: string) => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "list_classes", args: {} }]; fixCalls(c, q, [], ["AP Human Geog A", "Spanish 2A"], NAMES); return c.map((x) => x.name).join(","); };
+      for (const q of ["what can you do", "what can you do?", "how can you help me?", "what can I ask?", "what are your tools", "list your tools", "help", "what can you help me with?"]) check(`about me: "${q}" lists what it can do`, route(q), "list_tools");
+      for (const q of ["what can you see?", "what do you have access to?", "what are my permissions?", "which boxes are on?", "what are you allowed to read?"]) check(`about me: "${q}" lists the boxes`, route(q), "available_permissions");
+      for (const q of ["what's my grade in spanish?", "what can I do to raise my grade in Spanish?", "can you help me with my grades?"]) check(`about me: "${q}" isn't about Ask A.I.`, route(q) === "list_tools" || route(q) === "available_permissions", false);
+      check("answer: 'N of the M' the lookup counted is fine", answerProblem("14 of the 18 things I can do are ready.", [{ head: "What Ask A.I. can do", items: Array.from({ length: 18 }, (_, i) => ({ title: `x${i}`, kind: "link", sub: "" })), more: 0, facts: ["... 14 of the 18 things it can do are ready ..."] }], "what can you do"), "");
+    }
     check("letter: a named class keeps its summary", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: {} }]; fixCalls(c, "how am I doing in Spanish?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "class_summary", args: { class: "Spanish 2A" } }]);
     check("letter: two English classes, either letter is fine", wrongLetter("You have an A in English.", [{ title: "English 101", kind: "class", sub: "Current grade B (85%)" }, { title: "English 102", kind: "class", sub: "Current grade A (94%)" }]), "");
     check("letter: an article 'A' isn't a grade", wrongLetter("A great term in Spanish so far.", five), "");
@@ -292,12 +300,52 @@ check("steps: what it picked and what wrote the answer", r1.steps.map((x: any) =
 calls.length = 0; reply = { id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }] };
 const rC: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
 check("Granite's real answer shape (choices[0].message.content) is read", rC.parts?.[0]?.text, "Quiz is Friday.");
+calls.length = 0; reply = { choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }], usage: { prompt_tokens: 1200, completion_tokens: 34 } };
+const rU: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
+// shown under the answer on hover (Dec 2026): every model call's tokens, added up
+check("tokens used, over every model call", rU.usage, { tokensIn: 1200 * calls.filter((c) => c.model === ASK_MODEL).length, tokensOut: 34 * calls.filter((c) => c.model === ASK_MODEL).length, calls: calls.length });
+check("an answer with no usage reported counts 0 tokens", rC.usage.tokensIn, 0);
 reply = { choices: [] };
 check("an answer in no known shape: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");
 reply = new Error("down");
 check("model error: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");
 reply = { response: "porn" };
 check("answer filter", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "question_not_allowed");
+
+console.log("\na new question, or one that follows on (Dec 2026)");
+{
+  // a question that stands on its own is answered without the chat before it
+  for (const q of ["what course material files do i have", "what is in my calendar", "what's my grade in spanish?", "are there any tests coming up?", "what can you do?"]) check(`stands alone: ${q}`, followsOn(q), false);
+  for (const q of ["and in Hon Biology?", "what about English?", "what if I get 45/60 on it?", "the lowest?", "why?", "when is that due?", "which one is due first?", "and the highest one", "same for algebra"]) check(`follows on: ${q}`, followsOn(q), true);
+  calls.length = 0; reply = { response: "Quiz is Friday [1]." };
+  await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"], history: [{ q: "did i turn in the reading check in my ap class?", a: "Reading Check: Ch. 6: not turned in yet." }] }, pcs);
+  check("a new question: the chat before it isn't sent", calls.filter((c) => c.model === ASK_MODEL).every((c) => !JSON.stringify(c.input).includes("reading check")), true);
+  calls.length = 0;
+  await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "and the history essay?", rows: [], useMessages: false, lang: "en", perms: ["assignments"], history: [{ q: "when is the chem quiz", a: "Quiz is Friday." }] }, pcs);
+  check("a follow-up: it is", calls.filter((c) => c.model === ASK_MODEL).some((c) => JSON.stringify(c.input).includes("when is the chem quiz")), true);
+}
+{
+  const CL = ["AP Human Geog A", "Algebra 2A", "Spanish 2A"];
+  const N = ["list_classes", "find_assignments", "find_files", "find_materials", "check_turnin", "find_turnins", "open_item", "search", "ls"];
+  const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist: { q: string; a: string }[] = []) => { fixCalls(calls, q, hist, CL, N); return calls; };
+  check("files: course material files are the materials and files of every class", fx("what course material files do i have", [{ name: "check_turnin", args: { name: "reading check" } }]), [{ name: "find_materials", args: {} }, { name: "find_files", args: {} }]);
+  check("files: course materials alone", fx("what course materials do I have?", [{ name: "find_assignments", args: {} }]), [{ name: "find_materials", args: {} }]);
+  check("files: pdfs are files", fx("any pdfs in spanish?", [{ name: "search", args: { query: "pdf" } }]), [{ name: "find_files", args: { class: "Spanish 2A" } }]);
+  check("files: a class the question names is kept", fx("what files are in my AP class", [{ name: "list_classes", args: {} }]), [{ name: "find_files", args: { class: "AP Human Geog A" } }]);
+  check("files: a class the model made up is dropped", fx("what course materials do I have?", [{ name: "find_materials", args: { class: "AP Human Geog A" } }]), [{ name: "find_materials", args: {} }]);
+  check("files: a short name for the class is kept", fx("what materials are in algebra?", [{ name: "find_materials", args: { class: "Algebra 2A" } }]), [{ name: "find_materials", args: { class: "Algebra 2A" } }]);
+  check("files: turned-in files are the turn-ins", fx("what files have I turned in?", [{ name: "find_turnins", args: {} }]), [{ name: "find_turnins", args: {} }]);
+  check("files: assignments with attachments stay", fx("which assignments have attached files?", [{ name: "find_assignments", args: { has_attachments: true } }]), [{ name: "find_assignments", args: { has_attachments: true } }]);
+}
+{
+  // "what can you do?" / "what can you see?": the opening line is our code's
+  const tools = { call: { name: "list_tools" }, items: [{ title: "a", sub: 'Try: "x"' }, { title: "b", sub: "Off: turn on y" }] as any };
+  const boxes = { call: { name: "available_permissions" }, items: [{ title: "Read your courses", sub: "On · your classes" }, { title: "Read your grades", sub: "Off" }, { title: "Read your files", sub: "Off" }] as any };
+  check("about: what it can do", aboutAnswer([tools]).text, "I answer questions about your own classes, grades, assignments and school work in Schoology. 1 of the 2 things below are ready to try; the rest need a box turned on in Ask A.I. settings. I can't change anything in Schoology, turn work in or send messages.");
+  check("about: what it can see", aboutAnswer([boxes]).text, 'Only 1 of your 3 Ask A.I. boxes is on: "Read your courses". I only read what that box covers; the other 2 are off, and you can change them in Ask A.I. settings.'.replace("Only 1", "1"));
+  check("about: nothing on", aboutAnswer([{ ...boxes, items: boxes.items.map((x: any) => ({ ...x, sub: "Off" })) }]).text.startsWith("All 3 of your Ask A.I. boxes are off"), true);
+  check("about: the settings link", aboutAnswer([boxes]).sources[0].href, ASK_SETTINGS_URL);
+}
 
 console.log("\nSchoology says slow down");
 const slept: number[] = [];

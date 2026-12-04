@@ -950,7 +950,7 @@ function fileNameOf(f: Raw): { name: string; ext: string } {
 }
 
 /** The file attachments on one document or assignment, named with their extension. */
-function attachedFiles(raw: Raw): { id: string; name: string; ext: string; size: number; at: number; preview?: true }[] {
+export function attachedFiles(raw: Raw): { id: string; name: string; ext: string; size: number; at: number; preview?: true }[] {
   return nestedList(raw?.attachments?.files, "file")
     .map((f) => {
       const { name, ext } = fileNameOf(f);
