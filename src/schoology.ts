@@ -106,17 +106,50 @@ export function forgetAllReads(): void {
   shared.clear();
 }
 
+/**
+ * One Schoology request as it went, for Ask A.I.'s steps: credentials that carry a `trace` list (a per-request copy
+ * of the session) get every GET noted, the 429s Schoology's own retries waited out included. Nothing else is kept.
+ */
+export interface TraceEntry { method: "GET"; path: string; status: number; ms: number; body?: unknown; reused?: boolean; waitedMs?: number }
+type Traced = Credentials & { trace?: TraceEntry[] };
+const pathWithQuery = (path: string, query: Record<string, string | number | undefined>) => {
+  const q = Object.entries(query).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${v}`).join("&");
+  return `/v1${path}${q ? `?${q}` : ""}`;
+};
+
 export async function schoologyGet<T = unknown>(
   path: string,
   creds: Credentials,
   query: Record<string, string | number | undefined> = {}
+): Promise<T> {
+  const trace = (creds as Traced).trace;
+  if (!trace) return schoologyGetShared<T>(path, creds, query);
+  const t0 = Date.now(), entry: TraceEntry = { method: "GET", path: pathWithQuery(path, query), status: 0, ms: 0 };
+  trace.push(entry);
+  try {
+    const v = await schoologyGetShared<T>(path, creds, query, entry);
+    entry.status = 200; entry.body = v;
+    return v;
+  } catch (e) {
+    entry.status = e instanceof SchoologyError ? e.status : 0;
+    throw e;
+  } finally {
+    entry.ms = Date.now() - t0;
+  }
+}
+
+async function schoologyGetShared<T = unknown>(
+  path: string,
+  creds: Credentials,
+  query: Record<string, string | number | undefined> = {},
+  entry?: TraceEntry
 ): Promise<T> {
   if (!READS.on) return schoologyGetFresh<T>(path, creds, query);
   const url = schoologyUrl(path, query);
   const k = `${whoOf(creds)}\u0001${url.href}`;
   const hit = shared.get(k);
   // Kept as text and parsed for each caller, so no request can change another's copy.
-  if (hit && Date.now() - hit.at < READS.shareMs) { noteReused(); return JSON.parse(hit.text) as T; }
+  if (hit && Date.now() - hit.at < READS.shareMs) { noteReused(); if (entry) entry.reused = true; return JSON.parse(hit.text) as T; }
   const value = await schoologyGetFresh<T>(path, creds, query);
   const now = Date.now();
   try { shared.set(k, { at: now, text: JSON.stringify(value) }); } catch { /* not worth keeping */ }
@@ -166,6 +199,8 @@ async function signedGet(url: URL, path: string, creds: Credentials): Promise<Re
     // A little jitter, so the calls that were refused together don't all come back together.
     const ms = wait + Math.floor(Math.random() * (told === null ? 400 : 250));
     noteWait(ms);
+    const trace = (creds as Traced).trace;
+    if (trace) { const last = trace.filter((t) => t.path.startsWith(`/v1${path}`)).pop(); if (last) last.waitedMs = (last.waitedMs ?? 0) + ms; }
     await sleep(ms);
   }
 }

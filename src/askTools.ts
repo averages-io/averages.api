@@ -1,0 +1,1074 @@
+// Ask A.I.'s tools: the same lookups the app's own search has, run by our code over the student's Schoology data.
+// The model only picks a tool and its filters; the reading, filtering, sorting and counting are ours, so the
+// answer's list is exact. Each tool is offered only when its permission was ticked, and reads only what it needs
+// (a question about one class reads that class). Every Schoology request a tool makes is noted for the steps.
+
+import type { AskRef, Perm } from "./ask.ts";
+import { adaptCourses, adaptCourseFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
+import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
+import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, getFolder, getGradingCategories, getUserEvents, parseFolder, teacherRows } from "./extras.ts";
+import { getThread } from "./messages.ts";
+import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type SubmittedFile } from "./submit.ts";
+import type { Credentials } from "./oauth.ts";
+
+type Raw = Record<string, any>;
+const DAY = 86_400_000;
+/**
+ * Schoology gives each student about 50 requests, refilled every 5 seconds: one question uses at most 45 of them, so
+ * it never waits on itself (and the app's own reads have room). Only the turn-in histories can come near it.
+ */
+export const SCHOOLOGY_BUDGET = 45;
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const enc = encodeURIComponent;
+const num = (n: number) => (Math.round(n * 100) / 100).toString();
+const plain = (s: unknown, n = 200) => String(s ?? "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim().slice(0, n);
+const dayLabel = (ms: number) => { const d = new Date(ms); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()}`; };
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** "Tue, Dec 8 · 11:59 PM", the way a person says it (Schoology's times are the student's own clock). */
+const whenLabel = (ms: number) => {
+  const d = new Date(ms), h = d.getUTCHours(), m = d.getUTCMinutes();
+  return `${WD[d.getUTCDay()]}, ${dayLabel(ms)}${h || m ? ` · ${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}` : ""}`;
+};
+/** "in 4 days", "today", "2 days ago". */
+const fromNow = (ms: number, now: number) => {
+  const d = Math.round((Date.UTC(new Date(ms).getUTCFullYear(), new Date(ms).getUTCMonth(), new Date(ms).getUTCDate()) - (now - (now % DAY))) / DAY);
+  return d === 0 ? "today" : d === 1 ? "tomorrow" : d === -1 ? "yesterday" : d > 0 ? `in ${d} days` : `${-d} days ago`;
+};
+/** Schoology's "2026-12-11 08:00:00" (the student's own time) as ms. */
+function dueMs(v: unknown): number | undefined {
+  const m = String(v ?? "").match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (!m) return undefined;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0));
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+// ---------- what the model can call ----------
+
+export type ToolName =
+  | "list_classes" | "find_assignments" | "find_events" | "find_files" | "find_materials" | "get_gpa" | "find_turnins" | "find_teachers" | "find_updates" | "find_messages"
+  // basic tools, like a shell over the student's school data
+  | "ls" | "open_item" | "search" | "today" | "calculate"
+  // what a student asks most
+  | "find_drafts"
+  | "recent_grades" | "missing_work" | "upcoming_tests" | "next_due" | "workload" | "study_plan" | "class_summary" | "class_schedule"
+  | "grade_breakdown" | "what_it_takes" | "what_if" | "grade_trend" | "teacher_comments" | "predicted_grades" | "gpa_what_if" | "letter_for"
+  | "check_turnin" | "find_discussions" | "ask_back";
+type Need = Perm | "messages";
+/**
+ * The ticks each tool needs (all of them; messages is the separate "Read your messages" switch). Every permission has
+ * tools of its own. The basic tools need none themselves: what they open or list checks its own permission.
+ */
+export const TOOL_PERM: Record<ToolName, Need[]> = {
+  list_classes: ["courses"], find_assignments: ["assignments"], find_events: ["calendar"], find_files: ["files"], find_materials: ["materials"],
+  find_drafts: ["drafts"], get_gpa: ["gpa"], find_turnins: ["turnins"], find_teachers: ["contacts"], find_updates: ["updates"], find_messages: ["messages"],
+  ls: [], open_item: [], search: [], today: [], calculate: [], letter_for: [], ask_back: [],
+  recent_grades: ["grades", "assignments"], missing_work: ["assignments", "grades"], upcoming_tests: ["assignments"], next_due: ["assignments"],
+  workload: ["assignments"], study_plan: ["assignments"], class_summary: ["courses"], class_schedule: ["courses"],
+  grade_breakdown: ["courses", "grades"], what_it_takes: ["courses", "grades"], what_if: ["courses", "grades"], grade_trend: ["grades"],
+  teacher_comments: ["grades", "assignments"], predicted_grades: ["gpa"], gpa_what_if: ["gpa", "courses"], check_turnin: ["turnins"], find_discussions: ["assignments"],
+};
+const CLASS = { type: "string", description: "A class named in the question (part of its name is fine). Leave out for every class." };
+const ONE_CLASS = { type: "string", description: "The class (part of its name is fine)" };
+const TARGET = { type: "string", description: "The grade wanted: a letter (A, B+) or a percent (90)" };
+const POINTS = { type: "number", description: "What the assignment is worth in points, when the question says (else 100)" };
+const CATEGORY = { type: "string", description: "Its grading category (Tests, Homework…), when the question says" };
+const SPECS: Record<ToolName, { description: string; properties: Record<string, unknown> }> = {
+  list_classes: { description: "The student's classes and each class's current grade (when allowed). For: a class's grade, my grades, how many or which classes, best or worst class.", properties: {
+    class: CLASS, sort: { type: "string", enum: ["name", "grade_lowest", "grade_highest"] } } },
+  find_assignments: { description: "The student's assignments, filtered and sorted exactly. For assignments, homework, tests, quizzes, labs, essays, projects, due dates, scores on assignments, best or worst scores, and assignments that have attachments.", properties: {
+    class: CLASS,
+    name: { type: "string", description: "Words from the assignment's title, when the question names one" },
+    kind: { type: "string", enum: ["any", "test", "quiz", "homework", "project", "essay", "lab"] },
+    status: { type: "string", enum: ["any", "graded", "not_graded", "past_due"], description: "past_due: the due date has passed and there is no grade yet" },
+    due: { type: "string", enum: ["any", "today", "tomorrow", "this_week", "next_week", "upcoming", "past_week", "past_month"] },
+    has_attachments: { type: "boolean", description: "Only assignments that have files or links attached" },
+    score_below: { type: "number", description: "Only scores below this percent" },
+    score_at_most: { type: "number", description: "Only scores of this percent or lower" },
+    score_above: { type: "number", description: "Only scores above this percent" },
+    score_at_least: { type: "number", description: "Only scores of this percent or higher" },
+    sort: { type: "string", enum: ["lowest", "highest", "soonest", "latest"] },
+    average: { type: "boolean", description: "Also work out the average of the scores found (for: what's my average)" } } },
+  find_drafts: { description: "The student's drafts: Canva designs and Google Drive files (Docs, Slides, Sheets) they started from assignment files with Edit in Canva or Edit in Google Drive, newest edit first. For: what drafts do I have, my open drafts, what am I working on.", properties: {
+    class: CLASS, app: { type: "string", enum: ["any", "canva", "gdrive"], description: "Only Canva designs or only Google Drive files" } } },
+  find_events: { description: "Events on the student's calendar (class events, club events and due dates).", properties: {
+    class: CLASS, when: { type: "string", enum: ["today", "tomorrow", "this_week", "next_week", "this_month"] } } },
+  find_files: { description: "Files teachers posted in the student's classes (names only, never what is inside them).", properties: {
+    class: CLASS, name: { type: "string", description: "Words from the file's name" },
+    type: { type: "string", enum: ["any", "pdf", "doc", "slides", "sheet", "image"] } } },
+  find_materials: { description: "Course materials teachers posted: documents, pages and folders (titles only).", properties: {
+    class: CLASS, name: { type: "string", description: "Words from the title" } } },
+  get_gpa: { description: "The student's GPA from their current grades, and the GPA their predicted grades are on track for.", properties: {} },
+  find_turnins: { description: "What the student turned in or submitted, and when (with the files they submitted).", properties: {
+    class: CLASS, files_only: { type: "boolean", description: "Only the files they submitted" }, late_only: { type: "boolean", description: "Only what was turned in late" },
+    when: { type: "string", enum: ["any", "past_week", "past_month"] } } },
+  find_teachers: { description: "The student's teachers: names, the classes they teach, and their school email.", properties: {
+    class: CLASS, with_email: { type: "boolean", description: "Also their school email (when the question asks how to contact them)" } } },
+  find_updates: { description: "Posts and announcements teachers made in the student's classes.", properties: {
+    class: CLASS, when: { type: "string", enum: ["any", "today", "this_week"] } } },
+  find_messages: { description: "The student's Schoology messages (newest first).", properties: {
+    unread_only: { type: "boolean" }, from: { type: "string", description: "A person's name" } } },
+  ls: { description: "List what is in a place, like a folder: / (everything), /classes, /classes/<class>, /classes/<class>/assignments (or files, materials, posts, teachers, grades, discussions), /calendar, /messages, /turnins, /teachers, /gpa.", properties: {
+    path: { type: "string", description: "The place to list, e.g. /classes/Algebra/assignments" } } },
+  open_item: { description: "Open one thing and read all of it: an assignment (its description, attachments, points, score and teacher comment, whether it was turned in), a teacher's post, a message conversation, or a class.", properties: {
+    kind: { type: "string", enum: ["assignment", "post", "message", "class"] },
+    name: { type: "string", description: "Words from its title (or the person, for a message)" }, class: CLASS } },
+  search: { description: "Search everything the student allowed (assignment titles and descriptions, files, materials, teachers' posts, messages) for words.", properties: {
+    text: { type: "string", description: "The words to look for" }, class: CLASS } },
+  today: { description: "Today's date and weekday, and how many days until a date.", properties: {
+    until: { type: "string", description: "A date to count to (2026-12-18, Dec 18)" } } },
+  calculate: { description: "Work out arithmetic exactly (+ - * / and parentheses), e.g. averages and percents.", properties: {
+    expression: { type: "string", description: "e.g. (18+15+20)/60*100" } } },
+  letter_for: { description: "The letter grade and GPA points for a percent.", properties: { percent: { type: "number" } } },
+  ask_back: { description: "Ask the student a short question back, only when the question can't be answered without knowing something (which class, which assignment).", properties: {
+    question: { type: "string" } } },
+  recent_grades: { description: "The newest grades the student got, most recently graded first. For: most recent grade, latest scores, what got graded, new grades.", properties: {
+    class: CLASS, count: { type: "number" } } },
+  missing_work: { description: "Work that is missing or past due with no grade.", properties: { class: CLASS } },
+  upcoming_tests: { description: "Tests and quizzes coming up, soonest first.", properties: {
+    class: CLASS, when: { type: "string", enum: ["this_week", "next_week", "upcoming"] } } },
+  next_due: { description: "What is due next, soonest first.", properties: { class: CLASS, count: { type: "number" } } },
+  workload: { description: "How busy the coming days are: how much is due each day, busiest first. For: busiest day, how much work this week.", properties: {
+    days: { type: "number", description: "How many days ahead (default 14)" } } },
+  study_plan: { description: "A plan for the work due soon: what to start on which day, most urgent first.", properties: {
+    class: CLASS, days: { type: "number", description: "How many days ahead (default 7)" } } },
+  class_summary: { description: "Everything about one class at a glance: its grade, teacher, graded, missing and upcoming work, and what is due next.", properties: { class: ONE_CLASS } },
+  class_schedule: { description: "The student's class periods and sections, in period order.", properties: {} },
+  grade_breakdown: { description: "How one class's grade is made up: each grading category, its weight and the student's score in it.", properties: { class: ONE_CLASS } },
+  what_it_takes: { description: "The score the student needs on their next assignment to reach a grade in a class. For: what do I need to get an A.", properties: {
+    class: ONE_CLASS, target: TARGET, points: POINTS, category: CATEGORY } },
+  what_if: { description: "What a class grade would become with a certain score on a new assignment. For: what if I get 80 on the test.", properties: {
+    class: ONE_CLASS, score: { type: "string", description: "The score: a percent (80) or points (40/50)" }, points: POINTS, category: CATEGORY } },
+  grade_trend: { description: "Whether the student's grades are going up or down lately, per class (recent scores against the whole term).", properties: { class: CLASS } },
+  teacher_comments: { description: "Comments teachers left on the student's graded work, newest first.", properties: { class: CLASS } },
+  predicted_grades: { description: "The grade each class is on track for, from the student's recent scores.", properties: { class: CLASS } },
+  gpa_what_if: { description: "What the GPA would be if one class ended with a different letter grade.", properties: { class: ONE_CLASS, letter: { type: "string", description: "A, B+, C…" } } },
+  check_turnin: { description: "Whether the student turned in one assignment, when, and with which files.", properties: {
+    name: { type: "string", description: "Words from the assignment's title" }, class: CLASS } },
+  find_discussions: { description: "Discussion boards in the student's classes.", properties: { class: CLASS } },
+};
+export function toolSpecs(names: ToolName[]) {
+  return names.map((n) => ({ type: "function", function: { name: n, description: SPECS[n].description, parameters: { type: "object", properties: SPECS[n].properties, required: [] } } }));
+}
+/** A tool's description, for matching a question to the tools that fit it. */
+export const toolText = (n: ToolName) => `${n.replace(/_/g, " ")}: ${SPECS[n].description}`;
+const allows = (need: Need[], perms: readonly Perm[], messages: boolean) => need.every((x) => (x === "messages" ? messages : perms.includes(x)));
+/** The tools this student allowed. */
+export function allowedTools(perms: readonly Perm[], messages: boolean): ToolName[] {
+  return (Object.keys(TOOL_PERM) as ToolName[]).filter((n) => allows(TOOL_PERM[n], perms, messages));
+}
+
+/** The Settings > A.I. Models box each lookup needs. */
+const PERM_LABEL: Record<Perm | "messages", string> = {
+  courses: "Read your courses", grades: "Read your grades", assignments: "Read your assignments", calendar: "Read your calendar", files: "Read your files and folders",
+  materials: "Read your course materials", gpa: "Read your GPA and predictions", turnins: "Read your turn-ins", contacts: "Read your teachers and contacts",
+  updates: "Read updates from your teachers", messages: "Read your messages", drafts: "Read your drafts",
+};
+export const ALL_TOOLS = Object.keys(TOOL_PERM) as ToolName[];
+
+/** How each lookup is named in the steps. */
+export const TOOL_TITLE: Record<ToolName, string> = {
+  list_classes: "Listed your classes", find_assignments: "Searched your assignments", find_events: "Read your calendar", find_files: "Searched your class files",
+  find_drafts: "Read your drafts", find_materials: "Searched your course materials", get_gpa: "Worked out your GPA", find_turnins: "Read what you turned in", find_teachers: "Looked up your teachers",
+  find_updates: "Read your teachers' posts", find_messages: "Read your messages",
+  ls: "Listed a folder", open_item: "Opened it", search: "Searched everything", today: "Checked the date", calculate: "Did the math", letter_for: "Looked up the letter grade",
+  ask_back: "Asked you back", recent_grades: "Read your newest grades", missing_work: "Looked for missing work", upcoming_tests: "Looked for tests and quizzes",
+  next_due: "Found what's due next", workload: "Counted your work per day", study_plan: "Made a study plan", class_summary: "Summed up the class",
+  class_schedule: "Read your class periods", grade_breakdown: "Read the grade's categories", what_it_takes: "Worked out what it takes", what_if: "Worked out the what-if",
+  grade_trend: "Checked your grade trend", teacher_comments: "Read your teachers' comments", predicted_grades: "Read your predicted grades",
+  gpa_what_if: "Worked out the GPA what-if", check_turnin: "Checked the turn-in", find_discussions: "Listed discussions",
+};
+
+export interface ToolResult {
+  name: ToolName;
+  args: Record<string, unknown>;
+  /** The list's heading, with its count: "Assignments with attachments (9)". */
+  head: string;
+  items: AskRef[];
+  /** How many more matched than are listed. */
+  more: number;
+  /** Anything else the answer needs (a GPA, a message preview), for the model. */
+  facts: string[];
+  /** The Schoology requests it made. */
+  reads: TraceEntry[];
+}
+
+// ---------- what a tool can read (each once per question) ----------
+
+export interface ToolContext {
+  creds: Credentials & { trace: TraceEntry[] };
+  uid: string;
+  perms: readonly Perm[];
+  /** "Read your messages" (its own switch). */
+  messages: boolean;
+  now: number;
+  /** A Schoology read that waits out a 429 (patient() in ask.ts). */
+  patient: <T>(read: () => Promise<T>) => Promise<T>;
+  /** The student's Drafts list (Canva and Google Drive), from our own storage: no Schoology request. */
+  drafts?: () => Promise<DraftRow[]>;
+}
+/** One draft as Ask A.I. sees it: names and when, never what's in it. */
+export interface DraftRow { app: "canva" | "gdrive"; name: string; from: string; section: string; assignment: string; ext: string; createdAt: number; editedAt: number }
+export function reader(ctx: ToolContext) {
+  const memo = new Map<string, Promise<any>>();
+  const once = <T>(k: string, f: () => Promise<T>): Promise<T> => { if (!memo.has(k)) memo.set(k, ctx.patient(f)); return memo.get(k)!; };
+  const may = (p: Perm) => ctx.perms.includes(p);
+  return {
+    sections: () => once("sections", () => getSections(ctx.uid, ctx.creds)) as Promise<Raw[]>,
+    grades: () => once("grades", () => getGrades(ctx.uid, ctx.creds)) as Promise<Raw[]>,
+    assignments: (sid: string) => once(`a${sid}`, () => getAssignmentsWithAttachments(sid, ctx.creds)) as Promise<Raw[]>,
+    documents: (sid: string) => once(`d${sid}`, () => getDocuments(sid, ctx.creds)) as Promise<Raw[]>,
+    folder: (sid: string) => once(`f${sid}`, () => getFolder(sid, "0", ctx.creds)) as Promise<Raw>,
+    categories: (sid: string) => once(`c${sid}`, () => getGradingCategories(sid, ctx.creds)) as Promise<Raw[]>,
+    assignment: (sid: string, aid: string) => once(`a${sid}/${aid}`, () => getAssignment(sid, aid, ctx.creds)) as Promise<Raw>,
+    discussions: (sid: string) => once(`q${sid}`, () => getDiscussions(sid, ctx.creds)) as Promise<Raw[]>,
+    teachersOf: (sid: string) => once(`t${sid}`, async () => teacherRows(await getAdminEnrollments(sid, ctx.creds), ctx.uid)),
+    updates: () => once("updates", () => fetchSchoologyUpdates(ctx.uid, ctx.creds, ctx.now)),
+    inbox: () => once("inbox", () => getMessages("inbox", ctx.creds, 25)) as Promise<Raw[]>,
+    thread: (id: string) => once(`m${id}`, () => getThread(id, ctx.creds, { keepUnread: true })),
+    history: (sid: string, aid: string) => once(`h${sid}/${aid}`, () => getHistory(ctx.creds, sid, aid, ctx.uid)),
+    /** Classes, with their grades only when "grades" (or "gpa", for the GPA) was ticked and `withGrades` asks. */
+    async classes(withGrades = false) {
+      const secs = await this.sections();
+      const g = withGrades ? await this.grades().catch(() => []) : [];
+      return adaptCourses(secs, g).COURSES.slice(0, 12);
+    },
+    may,
+  };
+}
+
+/** The classes a "class" argument means: by name words ("ap" → "AP Human Geog A"); every class when left out. */
+export function classesNamed<T extends { id: string; name: string }>(all: T[], name: unknown): { list: T[]; unknown: boolean } {
+  const q = String(name ?? "").toLowerCase().replace(/\b(class|course|my|the)\b/g, " ").trim();
+  if (!q) return { list: all, unknown: false };
+  const words = q.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 || /\d/.test(w));
+  const score = (c: T) => { const n = c.name.toLowerCase(); return n.includes(q) ? 100 : words.filter((w) => n.split(/[^\p{L}\p{N}]+/u).some((x) => x === w || (w.length > 3 && x.startsWith(w)))).length; };
+  const best = Math.max(0, ...all.map(score));
+  const list = best > 0 ? all.filter((c) => score(c) === best) : [];
+  return { list, unknown: !list.length };
+}
+
+export const KIND_RE: Record<string, RegExp> = {
+  test: /\b(test|exam|midterm|final(?!\s+(?:draft|copy|version|paper|project|essay|presentation|submission))|assessment|examen|prueba|unit test)\b/i,
+  quiz: /\b(quiz|quizzes|cuestionario|reading check)\b/i,
+  homework: /\b(homework|hw|worksheet|practice|tarea|deberes)\b/i,
+  project: /\b(project|proyecto|projet)\b/i,
+  essay: /\b(essay|paper|frq|writing|ensayo|redacci[oó]n)\b/i,
+  lab: /\b(lab|labs|laboratory|laboratorio)\b/i,
+};
+const FILE_EXT: Record<string, RegExp> = { pdf: /^pdf$/, slides: /^(ppt|pptx|key|gslides|odp)$/, doc: /^(doc|docx|txt|rtf|gdoc|pages|odt)$/, sheet: /^(xls|xlsx|csv|gsheet|numbers|ods)$/, image: /^(png|jpe?g|gif|webp|heic|bmp|svg)$/ };
+/** Words a title search ignores ("my essay extension" is "essay extension"). */
+const NAME_SKIP = new Set(["my", "the", "an", "about", "for", "of", "on", "to", "from", "with", "assignment", "due"]);
+const nameHit = (title: string, words: unknown) => {
+  const w = String(words ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((x) => (x.length > 1 || /\d/.test(x)) && !NAME_SKIP.has(x));
+  if (!w.length) return true;
+  const t = title.toLowerCase();
+  return w.every((x) => t.includes(x));
+};
+function attachmentCount(a: Raw): number {
+  const at = a?.attachments ?? {};
+  const n = (v: any, k: string) => (Array.isArray(v?.[k]) ? v[k].length : v?.[k] ? 1 : 0);
+  return n(at.files, "file") + n(at.links, "link") + n(at.videos, "video") + n(at.embeds, "embed");
+}
+const pctNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
+
+/** A list's result: at most `n` listed, the rest counted. */
+const result = (name: ToolName, args: Record<string, unknown>, head: string, all: AskRef[], facts: string[] = [], n = 15): Omit<ToolResult, "reads"> =>
+  ({ name, args, head: `${head} (${all.length})`, items: all.slice(0, n), more: Math.max(0, all.length - n), facts });
+const none = (name: ToolName, args: Record<string, unknown>, head: string, facts: string[] = []): Omit<ToolResult, "reads"> => ({ name, args, head, items: [], more: 0, facts });
+
+// ---------- the tools ----------
+
+export async function runTool(name: ToolName, args: Record<string, unknown>, ctx: ToolContext, rd: ReturnType<typeof reader> = reader(ctx)): Promise<ToolResult> {
+  const before = ctx.creds.trace.length;
+  const off = (TOOL_PERM[name] ?? []).filter((x) => !allows([x], ctx.perms, ctx.messages));
+  if (!TOOL_PERM[name]) return { ...none(name, args, "That tool isn't available."), reads: [] };
+  if (off.length) {
+    return { ...none(name, args, `Ask A.I. isn't allowed to read this: ${off.map((x) => `"${PERM_LABEL[x]}"`).join(" and ")} ${off.length === 1 ? "is" : "are"} off in Settings > A.I. Models, so nothing was read.`), reads: [] };
+  }
+  const r = await runToolInner(name, args, ctx, rd);
+  return { ...r, reads: ctx.creds.trace.slice(before) };
+}
+
+async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: ToolContext, rd: ReturnType<typeof reader>): Promise<Omit<ToolResult, "reads">> {
+  const now = ctx.now, today = now - (now % DAY);
+  const showNames = rd.may("courses");
+  const className = (id: string, cs: { id: string; name: string }[]) => (showNames ? cs.find((c) => c.id === id)?.name ?? "" : "");
+  const pick = async (withGrades = false) => {
+    const all = await rd.classes(withGrades);
+    const { list, unknown } = classesNamed(all, showNames ? a.class : "");
+    return { all, list, unknown };
+  };
+  const unknownClass = (all: { name: string }[]) => none(name, a, `No class matches "${plain(a.class, 60)}".`, showNames ? [`The classes are: ${all.map((c) => c.name).join(", ")}.`] : []);
+
+  if (name === "list_classes") {
+    const grades = rd.may("grades");
+    const every = await rd.classes(grades);
+    const want = classesNamed(every, a.class);
+    if (want.unknown) return unknownClass(every);
+    const cs = want.list;
+    const sort = String(a.sort ?? "name");
+    const graded = (c: any) => typeof c.pct === "number" && c.grade && c.grade !== "—";
+    const list = [...cs].sort((x: any, y: any) => sort === "grade_lowest" ? (graded(x) ? x.pct : 1e9) - (graded(y) ? y.pct : 1e9)
+      : sort === "grade_highest" ? (graded(y) ? y.pct : -1) - (graded(x) ? x.pct : -1) : 0);
+    const noGrades = grades ? [] : [`Grades weren't shared with Ask A.I. ("${PERM_LABEL.grades}" is off in Settings > A.I. Models), so no grade is known.`];
+    return result(name, a, `${cs.length < every.length ? cs.map((c) => c.name).join(", ") : sort === "grade_lowest" ? "Your classes, lowest grade first" : sort === "grade_highest" ? "Your classes, highest grade first" : "Your classes"}${grades ? "" : " (grades not shared)"}`,
+      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `Current grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20);
+  }
+
+  if (name === "find_assignments") {
+    // a cutoff that keeps everything ("0% or higher") is no cutoff
+    for (const [k, keepsAll] of [["score_at_least", (n: number) => n <= 0], ["score_above", (n: number) => n < 0], ["score_at_most", (n: number) => n >= 100], ["score_below", (n: number) => n > 100]] as const)
+      if (typeof a[k] === "number" && keepsAll(a[k] as number)) delete a[k];
+    const scoreArgs = ["score_below", "score_at_most", "score_above", "score_at_least"].filter((k) => typeof a[k] === "number");
+    const sort = String(a.sort ?? "");
+    const status = String(a.status ?? "any");
+    // grades only when the question needs them (and they were allowed)
+    const needScores = rd.may("grades") && (scoreArgs.length > 0 || sort === "lowest" || sort === "highest" || status === "graded" || status === "not_graded" || status === "past_due" || a.average === true);
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    if (scoreArgs.length && !rd.may("grades")) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.grades}" is off in Settings > A.I. Models, so nothing was read.`);
+    const grades = needScores ? await rd.grades().catch(() => null) : null;
+    const quick = ["today", "tomorrow", "this_week", "next_week"].includes(String(a.due)) && !scoreArgs.length && status === "any" && a.has_attachments !== true && list.length > 1;
+    const fromCalendar = quick ? await calendarWork(ctx, String(a.due), list.map((c) => c.id)).catch(() => null) : null;
+    const lists = fromCalendar ? list.map((c) => ({ c, xs: fromCalendar.filter((x) => x.section_id === c.id) }))
+      : await Promise.all(list.map(async (c) => ({ c, xs: await rd.assignments(c.id).catch(() => null) })));
+    const failed = lists.filter((x) => !x.xs).length;
+    const kind = String(a.kind ?? "any"), due = String(a.due ?? "any");
+    const win = (ms?: number) => {
+      if (due === "any") return true;
+      if (ms === undefined) return false;
+      return due === "today" ? ms >= today && ms < today + DAY : due === "tomorrow" ? ms >= today + DAY && ms < today + 2 * DAY
+        : due === "this_week" ? ms >= today && ms < today + 7 * DAY : due === "next_week" ? ms >= today + 7 * DAY && ms < today + 14 * DAY
+        : due === "upcoming" ? ms >= today : due === "past_week" ? ms < today && ms >= today - 7 * DAY : due === "past_month" ? ms < today && ms >= today - 30 * DAY : true;
+    };
+    type Row = { ref: AskRef; due?: number; pct?: number; graded: boolean; e?: number; p?: number };
+    const rows: Row[] = [];
+    for (const { c, xs } of lists) for (const x of xs ?? []) {
+      const title = plain(x?.title) || "Untitled", aid = String(x?.id ?? "");
+      const dms = dueMs(x?.due);
+      const sc = grades && aid ? assignmentScore(grades, c.id, aid) : null;
+      const pct = sc && sc.possible > 0 ? (sc.earned / sc.possible) * 100 : undefined;
+      const nAtt = attachmentCount(x);
+      if (!nameHit(title, a.name)) continue;
+      if (kind !== "any" && !(KIND_RE[kind]?.test(title) || (kind === "test" && String(x?.type) === "assessment"))) continue;
+      if (a.has_attachments === true && !nAtt) continue;
+      if (!win(dms)) continue;
+      if (status === "graded" && !sc) continue;
+      if (status === "not_graded" && sc) continue;
+      if (status === "past_due" && (sc || dms === undefined || dms >= now)) continue;
+      if (typeof a.score_below === "number" && !(pct !== undefined && pct < a.score_below)) continue;
+      if (typeof a.score_at_most === "number" && !(pct !== undefined && pct <= a.score_at_most)) continue;
+      if (typeof a.score_above === "number" && !(pct !== undefined && pct > a.score_above)) continue;
+      if (typeof a.score_at_least === "number" && !(pct !== undefined && pct >= a.score_at_least)) continue;
+      const scTxt = sc ? (sc.possible > 0 ? `${num(sc.earned)}/${num(sc.possible)} (${num(pct!)}%)` : `${num(sc.earned)} points`) : "";
+      rows.push({
+        ref: { title, href: aid ? `/IS/course-hub?course=${enc(c.id)}&a=${enc(aid)}` : `/IS/course-hub?course=${enc(c.id)}`, kind: "assignment",
+          sub: [className(c.id, all), dms !== undefined ? `Due ${whenLabel(dms)}${dms >= today ? ` (${fromNow(dms, now)})` : ""}` : "", scTxt, nAtt ? `${nAtt} ${nAtt === 1 ? "attachment" : "attachments"}` : ""].filter(Boolean).join(" · ") || "Assignment" },
+        due: dms, pct, graded: !!sc, ...(sc && sc.possible > 0 ? { e: sc.earned, p: sc.possible } : {}),
+      });
+    }
+    const by = sort || (scoreArgs.some((k) => k === "score_above" || k === "score_at_least") ? "highest" : scoreArgs.length ? "lowest" : due === "any" || due.startsWith("past") ? "latest" : "soonest");
+    const key = (r: Row) => by === "lowest" ? r.pct ?? 1e9 : by === "highest" ? -(r.pct ?? -1e9) : by === "soonest" ? r.due ?? 9e15 : -(r.due ?? -9e15);
+    rows.sort((x, y) => key(x) - key(y));
+    // the heading says exactly what was asked
+    const what = kind === "any" ? "Assignments" : { test: "Tests", quiz: "Quizzes", homework: "Homework", project: "Projects", essay: "Essays", lab: "Labs" }[kind] ?? "Assignments";
+    const bits = [
+      a.name ? `matching "${plain(a.name, 40)}"` : "",
+      list.length < all.length && showNames ? `in ${list.map((c) => c.name).join(", ")}` : "",
+      a.has_attachments === true ? "with attachments" : "",
+      status === "graded" ? "that are graded" : status === "not_graded" ? "not graded yet" : status === "past_due" ? "past due with no grade" : "",
+      { today: "due today", tomorrow: "due tomorrow", this_week: "due in the next 7 days", next_week: "due in 7 to 14 days", upcoming: "due from today on", past_week: "due in the last 7 days", past_month: "due in the last 30 days" }[due] ?? "",
+      typeof a.score_below === "number" ? `scored below ${a.score_below}%` : "", typeof a.score_at_most === "number" ? `scored ${a.score_at_most}% or lower` : "",
+      typeof a.score_above === "number" ? `scored above ${a.score_above}%` : "", typeof a.score_at_least === "number" ? `scored ${a.score_at_least}% or higher` : "",
+    ].filter(Boolean);
+    const order = { lowest: "lowest score first", highest: "highest score first", soonest: "soonest due first", latest: "latest due first" }[by];
+    const facts = failed ? [`${failed} ${failed === 1 ? "class" : "classes"} couldn't be read.`] : [];
+    // one class: its current grade too, so "how am I doing in Spanish" has the real number
+    if (list.length === 1 && list.length < all.length && showNames && rd.may("grades")) {
+      const g = (await rd.classes(true).catch(() => [])).find((c) => c.id === list[0].id) as any;
+      if (g?.grade && g.grade !== "—") facts.push(`${g.name}'s current grade: ${g.grade}${typeof g.pct === "number" ? ` (${num(g.pct)}%)` : ""}.`);
+    }
+    // "what's my average on the quizzes": every graded one counts, a 0 too
+    const scored = rows.filter((r) => r.pct !== undefined && r.p);
+    if (a.average === true && scored.length) {
+      const mean = scored.reduce((t, r) => t + r.pct!, 0) / scored.length, E = scored.reduce((t, r) => t + r.e!, 0), P = scored.reduce((t, r) => t + r.p!, 0);
+      facts.push(`Average of these ${scored.length} scores: ${num(Math.round(mean * 100) / 100)}% (each counted the same); ${num(E)}/${num(P)} points in all (${num(Math.round((E / P) * 10000) / 100)}%).`);
+    }
+    if (!rows.length) return none(name, a, `No ${what.toLowerCase()} ${bits.join(", ")}`.trim().replace(/\s+$/, "") + ".", facts);
+    return result(name, a, `${what} ${bits.join(", ")}${order ? `, ${order}` : ""}`.replace(/\s+,/g, ","), rows.map((r) => r.ref), facts);
+  }
+
+  if (name === "find_events") {
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    const when = String(a.when ?? "this_week");
+    const span = { today: [0, 1], tomorrow: [1, 2], this_week: [0, 7], next_week: [7, 14], this_month: [0, 31] }[when] ?? [0, 7];
+    const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const range = { start: iso(today + span[0] * DAY), end: iso(today + (span[1] - 1) * DAY) };
+    const one = list.length === 1 && list.length < all.length ? list[0].id : null;
+    const { EVENTS } = await ctx.patient(() => fetchSchoologyEvents(ctx.uid, ctx.creds, range, one));
+    const mine = new Set(list.map((c) => c.id));
+    const ev = EVENTS.filter((e) => !one && list.length === all.length ? true : mine.has(e.source)).sort((x, y) => (x.date + (x.time ?? "")).localeCompare(y.date + (y.time ?? "")));
+    const label = { today: "today", tomorrow: "tomorrow", this_week: "in the next 7 days", next_week: "in 7 to 14 days", this_month: "in the next month" }[when] ?? "";
+    if (!ev.length) return none(name, a, `Nothing on your calendar ${label}.`);
+    return result(name, a, `On your calendar ${label}`, ev.map((e) => ({
+      title: e.title, kind: e.assignmentId ? "assignment" : "class",
+      href: e.assignmentId && /^\d+$/.test(e.source) ? `/IS/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/IS/calendar?course=${enc(e.source)}` : "/IS/calendar",
+      sub: [dayLabel(Date.parse(e.date + "T00:00:00Z")), e.allDay ? "" : e.time ?? "", className(e.source, all)].filter(Boolean).join(" · "),
+    })));
+  }
+
+  if (name === "find_files") {
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    const bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }> = {};
+    await Promise.all(list.map(async (c) => {
+      const [documents, assignments] = await Promise.all([rd.documents(c.id).catch(() => null), rd.assignments(c.id).catch(() => null)]);
+      bySection[c.id] = { documents, assignments };
+    }));
+    const re = a.type && a.type !== "any" ? FILE_EXT[String(a.type)] : null;
+    const files = adaptCourseFiles(bySection).files.filter((f) => nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))).sort((x, y) => y.at - x.at);
+    const head = `Files${a.type && a.type !== "any" ? ` (${String(a.type).toUpperCase()})` : ""}${a.name ? ` matching "${plain(a.name, 40)}"` : ""}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}, newest first`;
+    if (!files.length) return none(name, a, `No files${a.name ? ` matching "${plain(a.name, 40)}"` : ""} found.`);
+    return result(name, a, head, files.map((f) => ({ title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
+      sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") })));
+  }
+
+  if (name === "find_materials") {
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    const out: AskRef[] = [];
+    await Promise.all(list.map(async (c) => {
+      const [docs, root] = await Promise.all([rd.documents(c.id).catch(() => []), rd.folder(c.id).catch(() => null)]);
+      if (root) for (const f of parseFolder(root).folders) if (nameHit(f.title, a.name)) out.push({ title: f.title, kind: "material" as any, href: `/IS/course-hub?course=${enc(c.id)}#materials`, sub: [className(c.id, all), "Folder"].filter(Boolean).join(" · ") });
+      for (const d of docs ?? []) { const t = plain(d?.title); if (t && nameHit(t, a.name)) out.push({ title: t, kind: "material" as any, href: `/IS/course-hub?course=${enc(c.id)}#materials`, sub: [className(c.id, all), "Document"].filter(Boolean).join(" · ") }); }
+    }));
+    if (!out.length) return none(name, a, "No course materials found.");
+    return result(name, a, `Course materials${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, out, [], 20);
+  }
+
+  if (name === "get_gpa") {
+    // "Read your GPA and predictions": the GPA (and each class's letter, with "courses") from the grades
+    const cs = await rd.classes(true);
+    const graded = cs.filter((c: any) => c.grade && Object.prototype.hasOwnProperty.call(GPA_SCALE, c.grade));
+    if (!graded.length) return none(name, a, "No class has a letter grade yet, so there's no GPA.");
+    const gpa = Math.round((graded.reduce((s: number, c: any) => s + GPA_SCALE[c.grade], 0) / graded.length) * 100) / 100;
+    const projected = computeProjectedGPA(cs.filter((c: any) => c.predicted).map((c: any) => ({ predicted: c.predicted })));
+    const facts = [`Estimated GPA: ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"}).`, ...(projected ? [`Projected GPA from predicted grades: ${projected.toFixed(2)}.`] : [])];
+    if (!showNames) return none(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` · projected ${projected.toFixed(2)}` : ""}`, facts);
+    return result(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` (projected ${projected.toFixed(2)})` : ""} · graded classes`, graded.map((c: any) => ({
+      title: c.name, kind: "class", href: `/IS/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20);
+  }
+
+  if (name === "find_turnins") {
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    const bySection: Record<string, Raw[] | null> = {};
+    await Promise.all(list.map(async (c) => { bySection[c.id] = await rd.assignments(c.id).catch(() => null); }));
+    // the assignments that take a turn-in, newest first; at most 25 histories read
+    const dueOf = new Map<string, number>();
+    for (const xs of Object.values(bySection)) for (const x of xs ?? []) { const d = dueMs(x?.due); if (d !== undefined) dueOf.set(String(x?.id), d); }
+    const since0 = a.when === "past_week" ? now - 7 * DAY : a.when === "past_month" ? now - 30 * DAY : 0;
+    // work due more than two weeks before the window can't have been turned in during it (late work aside): not read
+    const all25 = turnInAssignments(bySection, ctx.now).filter((t) => !since0 || (dueOf.get(t.id) ?? now) >= since0 - 14 * DAY);
+    const room = Math.max(0, Math.min(25, SCHOOLOGY_BUDGET - ctx.creds.trace.length));
+    const cand = all25.slice(0, room);
+    const since = a.when === "past_week" ? now - 7 * DAY : a.when === "past_month" ? now - 30 * DAY : 0;
+    const turned: { ref: AskRef; at: number }[] = [];
+    const files: SubmittedFile[] = [];
+    let unread = 0;
+    for (let i = 0; i < cand.length; i += 5) await Promise.all(cand.slice(i, i + 5).map(async (t) => {
+      try {
+        const h = await ctx.patient(() => getHistory(ctx.creds, t.course, t.id, ctx.uid));
+        const newest = adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft);
+        if (!newest || newest.created < since || (a.late_only === true && !newest.late)) return;
+        files.push(...submittedFiles(h, ctx.uid, t).filter((f) => f.at >= since));
+        turned.push({ at: newest.created, ref: { title: t.title || "Untitled", kind: "assignment", href: `/IS/course-hub?course=${enc(t.course)}&a=${enc(t.id)}`,
+          sub: [className(t.course, all), newest.created ? `Turned in ${dayLabel(newest.created)}` : "Turned in", newest.late ? "late" : "", newest.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · ") } });
+      } catch { unread++; }
+    }));
+    const facts = [
+      ...(unread ? [`${unread} turn-in ${unread === 1 ? "history" : "histories"} couldn't be read.`] : []),
+      ...(all25.length > cand.length ? [`Only the newest ${cand.length} of ${all25.length} assignments were checked (to stay within Schoology's request limit).`] : []),
+    ];
+    if (a.files_only === true) {
+      files.sort((x, y) => y.at - x.at);
+      if (!files.length) return none(name, a, "No files turned in.", facts);
+      return result(name, a, "Files you turned in, newest first", files.map((f) => ({ title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}&a=${enc(f.assignment)}`,
+        sub: [`on ${f.assignmentTitle || "an assignment"}`, className(f.course, all), f.at ? `Turned in ${dayLabel(f.at)}` : "", f.late ? "late" : ""].filter(Boolean).join(" · ") })), facts);
+    }
+    turned.sort((x, y) => y.at - x.at);
+    if (!turned.length) return none(name, a, a.late_only === true ? "Nothing turned in late." : "Nothing turned in.", facts);
+    return result(name, a, a.late_only === true ? "What you turned in late, newest first" : "What you turned in, newest first", turned.map((t) => t.ref), facts);
+  }
+
+  if (name === "find_teachers") {
+    // the teachers' emails are one more request each: only when the question wants them
+    const people = await ctx.patient(() => fetchSchoologyPeople(ctx.uid, ctx.creds, { emails: a.with_email === true }));
+    const cs = showNames ? await rd.classes(false) : [];
+    const want = showNames && a.class ? classesNamed(cs, a.class) : null;
+    if (want?.unknown) return unknownClass(cs);
+    const ids = want ? new Set(want.list.map((c) => c.id)) : null;
+    const list = people.CONTACTS.filter((p) => !ids || p.courses.some((c) => ids.has(c)));
+    if (!list.length) return none(name, a, "No teachers found.");
+    return result(name, a, "Your teachers", list.map((p) => ({ title: p.name, kind: "person" as any, href: `/IS/contacts?person=${enc(p.id)}`,
+      sub: [p.role, p.courses.map((c) => className(c, cs)).filter(Boolean).join(", "), p.email].filter(Boolean).join(" · ") })));
+  }
+
+  if (name === "find_updates") {
+    const { all, list, unknown } = await pick();
+    if (unknown) return unknownClass(all);
+    const { COURSE_UPDATES } = await ctx.patient(() => fetchSchoologyUpdates(ctx.uid, ctx.creds, now));
+    const ids = new Set(list.map((c) => c.id));
+    const since = a.when === "today" ? today : a.when === "this_week" ? now - 7 * DAY : 0;
+    const ups = COURSE_UPDATES.filter((u) => ids.has(u.courseId) && u.at >= since);
+    if (!ups.length) return none(name, a, "No posts from your teachers.");
+    return result(name, a, "Posts from your teachers, newest first", ups.map((u) => ({ title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any,
+      href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, className(u.courseId, all), u.when].filter(Boolean).join(" · ") })),
+      ups.slice(0, 8).map((u) => `Post by ${u.from} (${u.when}): ${u.body}`));
+  }
+
+  if (name === "find_messages") {
+    const raw = await ctx.patient(() => getMessages("inbox", ctx.creds, 25));
+    const who = String(a.from ?? "").toLowerCase();
+    const ms = (adaptMessages(raw as Raw[]) as Raw[]).filter((m) => (!a.unread_only || m.unread) && (!who || String(m.from).toLowerCase().includes(who)));
+    if (!ms.length) return none(name, a, a.unread_only ? "No unread messages." : "No messages found.");
+    return result(name, a, a.unread_only ? "Unread messages" : "Your messages, newest first", ms.map((m) => ({ title: m.subject || m.preview || "(No subject)", kind: "message" as any,
+      href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, m.time, m.unread ? "unread" : ""].filter(Boolean).join(" · ") })),
+      ms.slice(0, 8).map((m) => `Message from ${m.from} (${m.time}): ${m.subject ? m.subject + " — " : ""}${m.preview}`));
+  }
+  return runMore(name, a, ctx, rd);
+}
+
+/** One Schoology request for the steps: what was asked, and what came back (a few fields of the first items). */
+export function traceLines(reads: TraceEntry[]): { run: string[]; out: string[] } {
+  const LIST_KEYS = ["section", "assignment", "document", "event", "update", "message", "enrollment", "revision", "folder-item", "user"];
+  const cut = (v: unknown) => (typeof v === "string" ? (v.length > 36 ? v.slice(0, 36) + "…" : v) : v);
+  const peek = (b: any) => {
+    if (!b || typeof b !== "object") return "";
+    const key = LIST_KEYS.find((k) => Array.isArray(b[k])) ?? (Array.isArray(b) ? "" : null);
+    const list: any[] | null = key === "" ? b : key ? b[key] : null;
+    if (!list) return JSON.stringify(Object.fromEntries(Object.entries(b).filter(([, v]) => typeof v !== "object").slice(0, 3).map(([k, v]) => [k, cut(v)])));
+    const first = list[0] ? JSON.stringify(Object.fromEntries(["id", "title", "course_title", "section_id", "due", "subject", "body", "name_display", "created"].filter((k) => list[0]?.[k] !== undefined).slice(0, 3).map((k) => [k, cut(plain(list[0][k], 60))]))) : "";
+    return `${list.length} ${key ? key + (list.length === 1 ? "" : "s") : "items"}${first ? ` · [${first}${list.length > 1 ? ", …" : ""}]` : ""}`;
+  };
+  return {
+    run: reads.map((r) => `schoology GET ${r.path}`),
+    out: reads.map((r) => `${r.status ? `${r.status} ${r.status === 200 ? "OK" : r.status === 429 ? "Too Many Requests" : r.status === 404 ? "Not Found" : r.status === 403 ? "Forbidden" : "error"}` : "no answer"} · ${r.ms} ms${r.waitedMs ? ` (waited ${Math.round(r.waitedMs / 100) / 10} s for a 429)` : ""}${r.reused ? " (reused from a moment ago)" : ""}${r.status === 200 ? ` · ${peek(r.body)}` : ""}`),
+  };
+}
+
+// ---------- the calendar as a quick list of what's due ----------
+
+/** Assignments due in a window, from the student's calendar: one request instead of one per class. Null when it can't stand in. */
+async function calendarWork(ctx: ToolContext, due: string, ids: string[]): Promise<Raw[] | null> {
+  const now = ctx.now, today = now - (now % DAY);
+  const span = { today: [0, 1], tomorrow: [1, 2], this_week: [0, 7], next_week: [7, 14] }[due];
+  if (!span) return null;
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const ev = await ctx.patient(() => getUserEvents(ctx.uid, ctx.creds, { start: iso(today + span[0] * DAY), end: iso(today + (span[1] - 1) * DAY) }));
+  // a calendar with nothing at all may just not carry the class work: read the classes then
+  if (!ev.length) return null;
+  const mine = new Set(ids);
+  return ev.filter((e) => e?.assignment_id && mine.has(String(e?.section_id ?? ""))).map((e) => ({ id: String(e.assignment_id), title: e.title, due: e.start, type: e.type, section_id: String(e.section_id) }));
+}
+
+// ---------- grade math (our code, never the model's) ----------
+
+const LETTER_MIN: Record<string, number> = { "A+": 97, A: 93, "A-": 90, "B+": 87, B: 83, "B-": 80, "C+": 77, C: 73, "C-": 70, "D+": 67, D: 63, "D-": 60, F: 0 };
+/** "B+" → 87, "90" / 90 / "90%" → 90. */
+function targetPct(v: unknown): number | null {
+  const s = String(v ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  if (Object.prototype.hasOwnProperty.call(LETTER_MIN, s)) return LETTER_MIN[s];
+  const n = parseFloat(s.replace("%", ""));
+  return Number.isFinite(n) && n > 0 && n <= 120 ? n : null;
+}
+type GCat = { id: string; name: string; weight: number; e: number; p: number; n: number };
+type GRow = { id: string; title: string; e: number; p: number; at: number; cat: string; comment: string; missing: boolean };
+/** One class's scores by grading category, and the grade our code works out from them. */
+async function gradebookOf(sid: string, rd: ReturnType<typeof reader>) {
+  const [grades, cats0, xs] = await Promise.all([rd.grades(), rd.categories(sid).catch(() => null), rd.may("assignments") ? rd.assignments(sid).catch(() => []) : Promise.resolve([] as Raw[])]);
+  const entry = grades.find((g) => String(g?.section_id ?? g?.id ?? "") === sid);
+  const titles = new Map<string, Raw>();
+  for (const x of xs ?? []) { titles.set(String(x?.id), x); if (x?.grade_item_id) titles.set(String(x.grade_item_id), x); }
+  const rows: GRow[] = [];
+  for (const r of gradeRows(entry)) {
+    const sc = scoreOf(r);
+    const x = titles.get(String(r?.assignment_id ?? ""));
+    const comment = String(r?.comment_status ?? "1") !== "0" ? plain(r?.comment, 300) : "";
+    const missing = Number(r?.exception) === 3;
+    if (!sc && !missing && !comment) continue;
+    rows.push({ id: String(r?.assignment_id ?? ""), title: plain(x?.title) || "Graded work", e: sc?.earned ?? 0, p: sc?.possible ?? 0, at: (Number(r?.timestamp) || 0) * 1000,
+      cat: String(r?.category_id ?? x?.grading_category ?? ""), comment, missing });
+  }
+  const list = (cats0 && cats0.length ? cats0 : Array.isArray(entry?.grading_category) ? entry.grading_category : entry?.grading_category ? [entry.grading_category] : []) as Raw[];
+  let cats: GCat[] = list.map((c) => ({ id: String(c?.id ?? ""), name: plain(c?.title ?? c?.name, 60) || "Category", weight: Number(c?.weight) > 0 ? Number(c.weight) : 0, e: 0, p: 0, n: 0 }));
+  const weighted = cats.some((c) => c.weight > 0);
+  if (!weighted) cats = [{ id: "", name: "All work", weight: 100, e: 0, p: 0, n: 0 }];
+  for (const r of rows) {
+    if (!r.p) continue;
+    const c = weighted ? cats.find((k) => k.id === r.cat) : cats[0];
+    if (c) { c.e += r.e; c.p += r.p; c.n++; }
+  }
+  const counted = cats.filter((c) => c.weight > 0 && c.p > 0);
+  const W = counted.reduce((s, c) => s + c.weight, 0);
+  const mine = W ? (counted.reduce((s, c) => s + c.weight * (c.e / c.p), 0) / W) * 100 : null;
+  return { cats, weighted, rows, mine };
+}
+/** The class's grade with one more score in `cat` (earned of `pts`). */
+function gradeWith(cats: GCat[], cat: GCat, earned: number, pts: number): number {
+  const xs = cats.map((c) => (c === cat ? { ...c, e: c.e + earned, p: c.p + pts } : c)).filter((c) => c.weight > 0 && c.p > 0);
+  const W = xs.reduce((s, c) => s + c.weight, 0);
+  return W ? (xs.reduce((s, c) => s + c.weight * (c.e / c.p), 0) / W) * 100 : 0;
+}
+/** What `pts` more points in `cat` must score (percent) for the class to reach `target` percent. */
+function neededIn(cats: GCat[], cat: GCat, target: number, pts: number): number {
+  const others = cats.filter((c) => c !== cat && c.weight > 0 && c.p > 0);
+  const W = others.reduce((s, c) => s + c.weight, 0) + cat.weight;
+  const rest = others.reduce((s, c) => s + c.weight * (c.e / c.p), 0);
+  const x = (((target / 100) * W - rest) / cat.weight) * (cat.p + pts) - cat.e;
+  return (x / pts) * 100;
+}
+
+/** Arithmetic only: numbers, + - * / %, parentheses. Null when it isn't that. */
+export function calc(expr: string): number | null {
+  const src = String(expr ?? "").replace(/×/g, "*").replace(/÷/g, "/").replace(/\s+/g, "");
+  if (!src || src.length > 200 || /[^0-9.+\-*/()%]/.test(src)) return null;
+  let i = 0;
+  const peek = () => src[i];
+  const numb = (): number => {
+    if (peek() === "(") { i++; const v = sum(); if (src[i++] !== ")") throw 0; return v; }
+    if (peek() === "-") { i++; return -numb(); }
+    if (peek() === "+") { i++; return numb(); }
+    const m = /^\d*\.?\d+/.exec(src.slice(i));
+    if (!m) throw 0;
+    i += m[0].length;
+    let v = Number(m[0]);
+    if (peek() === "%") { i++; v /= 100; }
+    return v;
+  };
+  const prod = (): number => { let v = numb(); while (peek() === "*" || peek() === "/") { const op = src[i++]; const r = numb(); v = op === "*" ? v * r : v / r; } return v; };
+  const sum = (): number => { let v = prod(); while (peek() === "+" || peek() === "-") { const op = src[i++]; const r = prod(); v = op === "+" ? v + r : v - r; } return v; };
+  try { const v = sum(); return i === src.length && Number.isFinite(v) ? v : null; } catch { return null; }
+}
+
+/** A date the student wrote ("2026-12-18", "Dec 18", "12/18") as UTC midnight, the next one from today. */
+function parseDay(v: unknown, now: number): number | null {
+  const s = String(v ?? "").trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const y = new Date(now).getUTCFullYear();
+  m = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})/);
+  const mon = m ? MON.findIndex((x) => x.toLowerCase() === m![1].toLowerCase()) : -1;
+  let ms: number | null = mon >= 0 ? Date.UTC(y, mon, +m![2]) : null;
+  const n = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (n) ms = Date.UTC(y, +n[1] - 1, +n[2]);
+  if (ms !== null && ms < now - (now % DAY) - 60 * DAY) ms = Date.UTC(y + 1, new Date(ms).getUTCMonth(), new Date(ms).getUTCDate());
+  return ms;
+}
+
+// ---------- the other tools ----------
+
+async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolContext, rd: ReturnType<typeof reader>): Promise<Omit<ToolResult, "reads">> {
+  const now = ctx.now, today = now - (now % DAY);
+  const showNames = rd.may("courses");
+  const cname = (id: string, cs: { id: string; name: string }[]) => (showNames ? cs.find((c) => c.id === id)?.name ?? "" : "");
+  const classHref = (id: string, tab = "") => `/IS/course-hub?course=${enc(id)}${tab}`;
+  const workHref = (sid: string, aid: string) => `/IS/course-hub?course=${enc(sid)}&a=${enc(aid)}`;
+  const pick = async (withGrades = false) => {
+    const all = await rd.classes(withGrades);
+    const { list, unknown } = classesNamed(all, showNames ? a.class : "");
+    return { all, list, unknown };
+  };
+  const unknownClass = (all: { name: string }[]) => none(name, a, `No class matches "${plain(a.class, 60)}".`, showNames ? [`The classes are: ${all.map((c) => c.name).join(", ")}.`] : []);
+  /** One class the question is about: asks which one when it's unclear. */
+  const oneClass = async (withGrades = false) => {
+    const all = await rd.classes(withGrades);
+    const { list, unknown } = classesNamed(all, a.class);
+    if (!String(a.class ?? "").trim() || list.length !== 1) {
+      return { err: none(name, a, unknown ? `No class matches "${plain(a.class, 60)}".` : "Which class? Name one to work this out.", [`The classes are: ${all.map((c) => c.name).join(", ")}.`]) };
+    }
+    return { c: list[0] as any, all };
+  };
+  /** Every assignment in these classes, with its due time and (when allowed and needed) its score. */
+  const work = async (list: { id: string }[], scores = false) => {
+    const grades = scores && rd.may("grades") ? await rd.grades().catch(() => null) : null;
+    const out: { sid: string; aid: string; title: string; due?: number; sc: { earned: number; possible: number } | null; raw: Raw }[] = [];
+    await Promise.all(list.map(async (c) => {
+      for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) {
+        const aid = String(x?.id ?? "");
+        out.push({ sid: c.id, aid, title: plain(x?.title) || "Untitled", due: dueMs(x?.due), sc: grades && aid ? assignmentScore(grades, c.id, aid) : null, raw: x });
+      }
+    }));
+    return out;
+  };
+  const scoreTxt = (sc: { earned: number; possible: number }) => (sc.possible > 0 ? `${num(sc.earned)}/${num(sc.possible)} (${num((sc.earned / sc.possible) * 100)}%)` : `${num(sc.earned)} points`);
+  const dueTxt = (ms?: number) => (ms === undefined ? "" : `Due ${whenLabel(ms)}${ms >= today ? ` (${fromNow(ms, now)})` : ""}`);
+
+  switch (name) {
+    case "find_drafts": {
+      // what was started from assignments: names and when, from our own storage (Canva's and Google Drive's lists)
+      const rows = ctx.drafts ? await ctx.drafts().catch(() => null) : [];
+      if (rows === null) return none(name, a, "Your drafts couldn't be read just now.");
+      const app = String(a.app ?? "any");
+      const { all, list, unknown } = rd.may("courses") ? await pick() : { all: [] as { id: string; name: string }[], list: [] as { id: string; name: string }[], unknown: false };
+      if (unknown) return unknownClass(all);
+      const ids = new Set(list.map((c) => c.id));
+      const xs = rows.filter((d) => (app === "any" || d.app === app) && (!rd.may("courses") || list.length === all.length || ids.has(d.section))).sort((p, q) => q.editedAt - p.editedAt);
+      if (!xs.length) return none(name, a, `No ${app === "canva" ? "Canva " : app === "gdrive" ? "Google Drive " : ""}drafts${list.length < all.length && rd.may("courses") ? ` in ${list.map((c) => c.name).join(", ")}` : ""}. Drafts are the Canva designs and Google Drive files you start from an assignment with Edit in Canva or Edit in Google Drive.`);
+      // which assignment each is for, when assignments may be read (from the lists already read for this question)
+      const titles = new Map<string, { title: string; due?: number }>();
+      if (rd.may("assignments")) await Promise.all([...new Set(xs.map((d) => d.section))].slice(0, 8).map(async (sid) => {
+        for (const x of (await rd.assignments(sid).catch(() => [])) ?? []) titles.set(`${sid}/${x?.id}`, { title: plain(x?.title) || "Untitled", due: dueMs(x?.due) });
+      }));
+      const KIND = (d: DraftRow) => d.app === "canva" ? "Canva design" : ({ docx: "Google Doc", doc: "Google Doc", pptx: "Google Slides", ppt: "Google Slides", xlsx: "Google Sheet", xls: "Google Sheet" } as Record<string, string>)[d.ext] ?? "Google Drive file";
+      return result(name, a, `Your drafts${app === "canva" ? " in Canva" : app === "gdrive" ? " in Google Drive" : ""}, newest edit first`, xs.map((d) => {
+        const w = titles.get(`${d.section}/${d.assignment}`);
+        return { title: d.name, kind: "file" as any, href: workHref(d.section, d.assignment),
+          sub: [KIND(d), w ? `for ${w.title}` : "", cname(d.section, all), w?.due !== undefined ? dueTxt(w.due) : "", d.editedAt ? `edited ${fromNow(d.editedAt, now)}` : ""].filter(Boolean).join(" · ") };
+      }), [], 20);
+    }
+    case "today": {
+      const d = new Date(now);
+      const facts = [`Today is ${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d.getUTCDay()]}, ${MON[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}.`];
+      const until = a.until ? parseDay(a.until, now) : null;
+      if (a.until && until === null) facts.push(`"${plain(a.until, 40)}" isn't a date I can read.`);
+      if (until !== null) { const n = Math.round((until - today) / DAY); facts.push(`${whenLabel(until)} is ${n === 0 ? "today" : n > 0 ? `${n} ${n === 1 ? "day" : "days"} from today` : `${-n} days ago`}${n > 0 ? ` (${Math.floor(n / 7)} ${Math.floor(n / 7) === 1 ? "week" : "weeks"} and ${n % 7} ${n % 7 === 1 ? "day" : "days"}; ${Math.round(n * 5 / 7)} school days or so)` : ""}.`); }
+      return none(name, a, facts.join(" "), facts);
+    }
+    case "calculate": {
+      const v = calc(String(a.expression ?? ""));
+      if (v === null) return none(name, a, `That isn't arithmetic I can work out: "${plain(a.expression, 80)}".`);
+      const t = `${plain(a.expression, 120)} = ${Math.round(v * 10000) / 10000}`;
+      return none(name, a, t, [t]);
+    }
+    case "letter_for": {
+      const p = Number(a.percent);
+      if (!Number.isFinite(p)) return none(name, a, "Give a percent to look up.");
+      const L = letterFromPct(p);
+      const t = `${num(p)}% is ${/^[AEFH]/.test(L) ? "an" : "a"} ${L} (${GPA_SCALE[L]?.toFixed(1) ?? "0.0"} GPA points) on the usual US scale; your school's scale may differ a little.`;
+      return none(name, a, t, [t]);
+    }
+    case "ask_back":
+      return none(name, a, plain(a.question, 200) || "Which class do you mean?");
+
+    case "recent_grades": {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const grades = await rd.grades();
+      const titles = new Map<string, string>();
+      await Promise.all(list.map(async (c) => { for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) titles.set(`${c.id}/${x?.id}`, plain(x?.title) || "Untitled"); }));
+      const ids = new Set(list.map((c) => c.id));
+      const rows: { ref: AskRef; at: number; due: number }[] = [];
+      for (const g of grades) {
+        const sid = String(g?.section_id ?? g?.id ?? "");
+        if (!ids.has(sid)) continue;
+        for (const r of gradeRows(g)) {
+          const sc = scoreOf(r), aid = String(r?.assignment_id ?? "");
+          if (!sc) continue;
+          const at = (Number(r?.timestamp) || 0) * 1000;
+          rows.push({ at, due: 0, ref: { title: titles.get(`${sid}/${aid}`) ?? "Graded work", kind: "assignment", href: workHref(sid, aid),
+            sub: [cname(sid, all), scoreTxt(sc), at ? `graded ${fromNow(at, now)}` : ""].filter(Boolean).join(" · ") } });
+        }
+      }
+      // graded time when Schoology gives one; else the due date stands in (and the heading says so)
+      const timed = rows.some((r) => r.at);
+      if (!timed) {
+        const dues = new Map<string, number>();
+        await Promise.all(list.map(async (c) => { for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) { const d = dueMs(x?.due); if (d) dues.set(workHref(c.id, String(x?.id)), d); } }));
+        for (const r of rows) r.due = dues.get(r.ref.href) ?? 0;
+      }
+      rows.sort((x, y) => (timed ? y.at - x.at : y.due - x.due));
+      if (!rows.length) return none(name, a, "No grades yet.");
+      return result(name, a, `${timed ? "Your newest grades, most recently graded first" : "Your graded work, latest due first (Schoology didn't say when each was graded)"}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, rows.map((r) => r.ref), [], Math.min(15, Math.max(1, Number(a.count) || 10)));
+    }
+
+    case "missing_work": {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const grades = await rd.grades();
+      const flagged = new Set<string>();
+      for (const g of grades) for (const r of gradeRows(g)) if (Number(r?.exception) === 3) flagged.add(`${g?.section_id ?? g?.id}/${r?.assignment_id}`);
+      const xs = (await work(list, true)).filter((x) => flagged.has(`${x.sid}/${x.aid}`) || (!x.sc && x.due !== undefined && x.due < now));
+      xs.sort((p, q) => (q.due ?? 0) - (p.due ?? 0));
+      if (!xs.length) return none(name, a, "Nothing missing or past due. 🎉");
+      return result(name, a, "Missing or past due with no grade, newest first", xs.map((x) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
+        sub: [cname(x.sid, all), flagged.has(`${x.sid}/${x.aid}`) ? "Marked missing" : "No grade yet", x.due !== undefined ? `was due ${whenLabel(x.due)}` : ""].filter(Boolean).join(" · ") })),
+        ["Past due with no grade can also mean it was turned in and isn't graded yet."]);
+    }
+
+    case "upcoming_tests": case "next_due": case "workload": case "study_plan": {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const days = name === "workload" ? Math.min(31, Math.max(1, Number(a.days) || 14)) : name === "study_plan" ? Math.min(31, Math.max(1, Number(a.days) || 7))
+        : name === "upcoming_tests" ? ({ this_week: 7, next_week: 14, upcoming: 60 } as Record<string, number>)[String(a.when)] ?? 30 : 60;
+      const start = name === "upcoming_tests" && a.when === "next_week" ? today + 7 * DAY : now;
+      let xs = (await work(list, rd.may("grades"))).filter((x) => x.due !== undefined && x.due >= start && x.due < today + days * DAY && !x.sc);
+      if (name === "upcoming_tests") xs = xs.filter((x) => KIND_RE.test.test(x.title) || KIND_RE.quiz.test(x.title) || String(x.raw?.type) === "assessment");
+      xs.sort((p, q) => p.due! - q.due!);
+      const pts = (x: Raw) => Number(x?.max_points) || 0;
+      if (!xs.length) return none(name, a, name === "upcoming_tests" ? "No tests or quizzes coming up." : `Nothing due in the next ${days} days.`);
+      if (name === "workload") {
+        const by = new Map<number, typeof xs>();
+        for (const x of xs) { const d = x.due! - (x.due! % DAY); by.set(d, [...(by.get(d) ?? []), x]); }
+        const daysList = [...by.entries()].sort((p, q) => q[1].length - p[1].length || p[0] - q[0]);
+        return result(name, a, `How much is due each day in the next ${days} days, busiest first`, daysList.map(([d, ws]) => ({ title: `${whenLabel(d)} (${fromNow(d, now)}): ${ws.length} due`, kind: "event" as any,
+          href: "/IS/calendar", sub: ws.map((w) => `${w.title}${pts(w.raw) ? ` (${pts(w.raw)} pts)` : ""}`).join(", ") })), [`${xs.length} things due in the next ${days} days.`]);
+      }
+      if (name === "study_plan") {
+        // bigger work starts earlier: 100+ points 3 days ahead, 30+ two days, the rest the day before
+        const plan = xs.map((x) => { const lead = pts(x.raw) >= 100 ? 3 : pts(x.raw) >= 30 ? 2 : 1; return { x, startOn: Math.max(today, x.due! - (x.due! % DAY) - lead * DAY) }; })
+          .sort((p, q) => p.startOn - q.startOn || q.x.raw?.max_points - p.x.raw?.max_points);
+        return result(name, a, `A plan for the next ${days} days, in the order to start`, plan.map(({ x, startOn }) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
+          sub: [`Start ${startOn <= today ? "today" : whenLabel(startOn).split(" · ")[0]}`, cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") })),
+          ["The start days are a suggestion from each one's due date and points (bigger work starts earlier)."]);
+      }
+      return result(name, a, name === "upcoming_tests" ? "Tests and quizzes coming up, soonest first" : "Due next, soonest first", xs.map((x) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
+        sub: [cname(x.sid, all), dueTxt(x.due), pts(x.raw) ? `${pts(x.raw)} pts` : ""].filter(Boolean).join(" · ") })), [], name === "next_due" ? Math.min(15, Math.max(1, Number(a.count) || 5)) : 15);
+    }
+
+    case "class_summary": case "open_item_class" as any: {
+      const one = await oneClass(rd.may("grades"));
+      if ("err" in one) return one.err!;
+      const c = one.c;
+      const facts: string[] = [];
+      const refs: AskRef[] = [{ title: c.name, kind: "class", href: classHref(c.id, rd.may("grades") ? "#grades" : ""), sub: rd.may("grades") ? (c.grade && c.grade !== "—" ? `Current grade ${c.grade} (${num(c.pct)}%)${rd.may("gpa") && c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` : "No grade yet") : "Class" }];
+      if (c.period) facts.push(`Period ${c.period}.`);
+      if (rd.may("contacts")) { const t = await rd.teachersOf(c.id).catch(() => []); if (t.length) facts.push(`Teacher: ${t.map((x) => x.name).join(", ")}.`); }
+      if (rd.may("assignments")) {
+        const xs = await work([c], rd.may("grades"));
+        const graded = xs.filter((x) => x.sc).length, upcoming = xs.filter((x) => x.due !== undefined && x.due >= now && !x.sc).sort((p, q) => p.due! - q.due!);
+        const past = xs.filter((x) => !x.sc && x.due !== undefined && x.due < now).length;
+        facts.push(`${xs.length} assignments: ${rd.may("grades") ? `${graded} graded, ` : ""}${upcoming.length} coming up${rd.may("grades") ? `, ${past} past due with no grade` : ""}.`);
+        for (const x of upcoming.slice(0, 3)) refs.push({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: ["Next up", dueTxt(x.due)].join(" · ") });
+      }
+      return { name, args: a, head: `${c.name} at a glance`, items: refs, more: 0, facts };
+    }
+
+    case "class_schedule": {
+      const cs = (await rd.classes(false)) as any[];
+      const list = [...cs].sort((x, y) => (x.period === "" ? 99 : x.period) - (y.period === "" ? 99 : y.period));
+      return result(name, a, list.some((c) => c.period) ? "Your classes by period" : "Your classes (Schoology doesn't list periods for them)", list.map((c) => ({ title: c.name, kind: "class", href: classHref(c.id),
+        sub: c.period ? [`Period ${c.period}`, c.section].filter(Boolean).join(" · ") : "No period listed" })), list.some((c) => c.period) ? [] : ["Schoology doesn't say which period any class is, so the period isn't known."], 20);
+    }
+
+    case "grade_breakdown": case "what_it_takes": case "what_if": {
+      const one = await oneClass(true);
+      if ("err" in one) return one.err!;
+      const c = one.c;
+      const gb = await gradebookOf(c.id, rd);
+      const facts: string[] = [];
+      const reported = typeof c.pct === "number" && c.grade !== "—" ? c.pct : null;
+      if (gb.mine !== null && reported !== null && Math.abs(gb.mine - reported) > 1.5)
+        facts.push(`Worked out from your scores, ${c.name} is at ${num(gb.mine)}%, but Schoology shows ${num(reported)}% (dropped scores, extra credit or a grading setup Schoology doesn't share), so treat this as an estimate.`);
+      if (reported !== null) facts.push(`${c.name}'s current grade: ${c.grade} (${num(reported)}%).`);
+      const catsIn = gb.weighted ? gb.cats.filter((k) => k.weight > 0) : gb.cats;
+      if (name === "grade_breakdown") {
+        return result(name, a, `How ${c.name}'s grade is made up${gb.weighted ? "" : " (every point counts the same)"}`, catsIn.map((k) => ({ title: k.name, kind: "grade" as any, href: classHref(c.id, "#grades"),
+          sub: [gb.weighted ? `${num(k.weight)}% of the grade` : "", k.p ? `${num((k.e / k.p) * 100)}% (${num(k.e)}/${num(k.p)} over ${k.n} graded)` : "nothing graded yet"].filter(Boolean).join(" · ") })), facts, 20);
+      }
+      const pts = Number(a.points) > 0 ? Number(a.points) : 100;
+      const want = String(a.category ?? "").toLowerCase();
+      const catHit = want ? catsIn.filter((k) => k.name.toLowerCase().includes(want) || want.includes(k.name.toLowerCase().replace(/s$/, ""))) : [];
+      const which = catHit.length ? catHit : catsIn;
+      if (name === "what_it_takes") {
+        const target = targetPct(a.target);
+        if (target === null) return none(name, a, "What grade are you aiming for? Say a letter (A, B+) or a percent.", facts);
+        const items = which.map((k) => {
+          const need = neededIn(gb.cats, k, target, pts);
+          const say = need > 100 ? `Out of reach with one ${pts}-point assignment (it would take ${num(need)}%)` : need <= 0 ? "Already there, even with a 0" : `You need ${num(Math.ceil(need * 10) / 10)}% (${num(Math.ceil((need / 100) * pts * 10) / 10)}/${num(pts)})`;
+          return { title: gb.weighted ? `If it's ${k.name}` : `A ${num(pts)}-point assignment`, kind: "grade" as any, href: classHref(c.id, "#grades"), sub: `${say} to reach ${num(target)}%${gb.weighted ? ` · ${k.name} is ${num(k.weight)}% of the grade` : ""}` };
+        });
+        return result(name, a, `What it takes to get ${String(a.target).toUpperCase().replace(/^(\d.*)$/, "$1%")} in ${c.name} with your next ${num(pts)}-point assignment`, items, [...facts, "Worked out from your current scores in each category, assuming nothing else changes."], 20);
+      }
+      // what_if: "80", "80%", "40/50"
+      const s = String(a.score ?? "").trim();
+      const frac = s.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+      const earnedPct = frac ? (Number(frac[1]) / Number(frac[2])) * 100 : parseFloat(s.replace("%", ""));
+      const P = frac ? Number(frac[2]) : pts;
+      if (!Number.isFinite(earnedPct)) return none(name, a, "What score? Say a percent (80) or points (40/50).", facts);
+      const items = which.map((k) => { const g = gradeWith(gb.cats, k, (earnedPct / 100) * P, P); return { title: gb.weighted ? `If it's ${k.name}` : `A ${num(P)}-point assignment`, kind: "grade" as any, href: classHref(c.id, "#grades"),
+        sub: `${c.name} would be ${num(g)}% (${letterFromPct(g)})${gb.mine !== null ? `, ${g >= gb.mine ? "up" : "down"} ${num(Math.abs(g - gb.mine))} points` : ""}` }; });
+      return result(name, a, `If you get ${num(earnedPct)}% on a ${num(P)}-point assignment in ${c.name}`, items, facts, 20);
+    }
+
+    case "grade_trend": case "predicted_grades": {
+      const { all, list, unknown } = await pick(true);
+      if (unknown) return unknownClass(all);
+      const grades = name === "grade_trend" ? await rd.grades() : [];
+      const items: AskRef[] = [];
+      for (const c of list as any[]) {
+        if (name === "predicted_grades") {
+          if (c.predicted && c.predicted !== "—") items.push({ title: c.name, kind: "class", href: classHref(c.id, "#grades"), sub: `On track for ${c.predicted}${typeof c.predictedPct === "number" ? ` (${num(c.predictedPct)}%)` : ""} · now ${c.grade} · trending ${c.trend}` });
+          continue;
+        }
+        const entry = grades.find((g) => String(g?.section_id ?? g?.id ?? "") === c.id);
+        const pts = gradeRows(entry).map((r) => ({ sc: scoreOf(r), at: Number(r?.timestamp) || 0 })).filter((r) => r.sc).sort((x, y) => x.at - y.at).map((r) => (r.sc!.earned / r.sc!.possible) * 100);
+        if (pts.length < 3) continue;
+        const recent = pts.slice(-4), avg = (xs: number[]) => xs.reduce((s, v) => s + v, 0) / xs.length;
+        const d = avg(recent) - avg(pts);
+        items.push({ title: c.name, kind: "class", href: classHref(c.id, "#grades"), sub: `Last ${recent.length} scores average ${num(avg(recent))}% vs ${num(avg(pts))}% for the term · ${d > 2 ? "going up" : d < -2 ? "going down" : "steady"}` });
+      }
+      if (!items.length) return none(name, a, name === "grade_trend" ? "Not enough graded work yet to see a trend." : "No predictions yet.");
+      return result(name, a, name === "grade_trend" ? "How your grades are going lately" : "What each class is on track for", items, [], 20);
+    }
+
+    case "teacher_comments": {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const rows = (await Promise.all(list.map(async (c) => (await gradebookOf(c.id, rd)).rows.filter((r) => r.comment).map((r) => ({ r, c }))))).flat().sort((x, y) => y.r.at - x.r.at);
+      if (!rows.length) return none(name, a, "No comments from your teachers on graded work.");
+      return result(name, a, "Teachers' comments on your work, newest first", rows.map(({ r, c }) => ({ title: r.title, kind: "assignment", href: workHref(c.id, r.id),
+        sub: [cname(c.id, all), r.p ? `${num(r.e)}/${num(r.p)}` : "", `"${r.comment.slice(0, 140)}"`].filter(Boolean).join(" · ") })), rows.slice(0, 8).map(({ r }) => `Comment on ${r.title}: ${r.comment}`));
+    }
+
+    case "gpa_what_if": {
+      const one = await oneClass(true);
+      if ("err" in one) return one.err!;
+      const L = String(a.letter ?? "").toUpperCase().replace(/\s+/g, "");
+      if (!Object.prototype.hasOwnProperty.call(GPA_SCALE, L)) return none(name, a, "Which letter grade? (A, B+, C…)");
+      const graded = (one.all as any[]).filter((c) => Object.prototype.hasOwnProperty.call(GPA_SCALE, c.grade));
+      const gpa = (xs: any[]) => xs.reduce((s, c) => s + (c.id === one.c.id ? GPA_SCALE[L] : GPA_SCALE[c.grade]), 0) / xs.length;
+      const before = graded.reduce((s, c) => s + GPA_SCALE[c.grade], 0) / (graded.length || 1);
+      const withIt = graded.some((c) => c.id === one.c.id) ? graded : [...graded, one.c];
+      const after = gpa(withIt);
+      const t = `With ${L === "A" || L === "A+" || L === "A-" || L === "F" ? "an" : "a"} ${L} in ${one.c.name}, your GPA would be ${after.toFixed(2)} (now ${before.toFixed(2)}, unweighted 4.0 scale).`;
+      return none(name, a, t, [t]);
+    }
+
+    case "check_turnin": {
+      if (!String(a.name ?? "").trim()) return none(name, a, "Which assignment?");
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const xs = (await work(list)).filter((x) => nameHit(x.title, a.name));
+      if (!a.name || !xs.length) return none(name, a, a.name ? `No assignment matching "${plain(a.name, 60)}".` : "Which assignment?");
+      const x = xs.sort((p, q) => Math.abs((p.due ?? now) - now) - Math.abs((q.due ?? now) - now))[0];
+      const h = await rd.history(x.sid, x.aid).catch(() => null);
+      const newest = h ? adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft) : undefined;
+      const ref: AskRef = { title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), newest ? `Turned in ${whenLabel(newest.created)}${newest.late ? " (late)" : ""}` : "Not turned in", newest?.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : "", dueTxt(x.due)].filter(Boolean).join(" · ") };
+      return { name, args: a, head: `${x.title}: ${newest ? "turned in" : h ? "not turned in yet" : "couldn't check"}`, items: [ref], more: 0,
+        facts: newest ? [`Turned in ${whenLabel(newest.created)}${newest.late ? ", late" : ""}${newest.files.length ? `, with ${newest.files.map((f: any) => f.name ?? f.title ?? "a file").join(", ")}` : ""}.`] : [] };
+    }
+
+    case "find_discussions": {
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const out: AskRef[] = [];
+      await Promise.all(list.map(async (c) => { for (const d of (await rd.discussions(c.id).catch(() => [])) ?? []) out.push({ title: plain(d?.title) || "Discussion", kind: "assignment", href: workHref(c.id, String(d?.id ?? "")), sub: [cname(c.id, all), "Discussion", dueMs(d?.due) ? dueTxt(dueMs(d?.due)) : ""].filter(Boolean).join(" · ") }); }));
+      if (!out.length) return none(name, a, "No discussions.");
+      return result(name, a, "Discussions in your classes", out);
+    }
+
+    case "ls": {
+      const path = String(a.path ?? "/").trim().replace(/\/+$/, "") || "/";
+      const parts = path.split("/").filter(Boolean).map((p) => decodeURIComponent(p));
+      const go = (tool: ToolName, args: Record<string, unknown>) => runTool(tool, args, ctx, rd).then(({ reads: _r, ...r }) => ({ ...r, name, args: a }));
+      if (!parts.length) {
+        const dirs: [string, Need[]][] = [["classes", ["courses"]], ["calendar", ["calendar"]], ["messages", ["messages"]], ["turnins", ["turnins"]], ["teachers", ["contacts"]], ["gpa", ["gpa"]]];
+        const open = dirs.filter(([, n]) => allows(n, ctx.perms, ctx.messages));
+        return { name, args: a, head: `/ (${open.length})`, items: open.map(([d]) => ({ title: `/${d}`, kind: "class", href: d === "classes" ? "/IS/courses" : `/IS/${d === "turnins" ? "files" : d === "teachers" ? "contacts" : d === "gpa" ? "grades" : d}`, sub: "Folder" })), more: 0, facts: [] };
+      }
+      const [top, cls, sub] = parts;
+      if (top === "classes" && !cls) return go("list_classes", {});
+      if (top === "classes" && cls && !sub) {
+        const subs: [string, ToolName][] = [["assignments", "find_assignments"], ["grades", "grade_breakdown"], ["files", "find_files"], ["materials", "find_materials"], ["posts", "find_updates"], ["teachers", "find_teachers"], ["discussions", "find_discussions"]];
+        const open = subs.filter(([, t]) => allows(TOOL_PERM[t], ctx.perms, ctx.messages));
+        return { name, args: a, head: `/classes/${cls} (${open.length})`, items: open.map(([d]) => ({ title: `/classes/${cls}/${d}`, kind: "class", href: "/IS/courses", sub: "Folder" })), more: 0, facts: [] };
+      }
+      const map: Record<string, ToolName> = { assignments: "find_assignments", grades: "grade_breakdown", files: "find_files", materials: "find_materials", posts: "find_updates", updates: "find_updates", teachers: "find_teachers", discussions: "find_discussions" };
+      if (top === "classes" && map[sub]) return go(map[sub], { class: cls });
+      const tops: Record<string, [ToolName, Record<string, unknown>]> = { calendar: ["find_events", { when: "this_month" }], messages: ["find_messages", {}], turnins: ["find_turnins", {}], teachers: ["find_teachers", {}], gpa: ["get_gpa", {}], assignments: ["find_assignments", {}], files: ["find_files", {}] };
+      if (tops[top]) return go(tops[top][0], tops[top][1]);
+      return none(name, a, `Nothing at ${plain(path, 80)}. Try /, /classes or /classes/<class>/assignments.`);
+    }
+
+    case "open_item": {
+      const kind = String(a.kind ?? "assignment");
+      if (kind === "class") return runMore("class_summary", { class: a.class ?? a.name }, ctx, rd).then((r) => ({ ...r, name, args: a }));
+      if (kind === "post") {
+        if (!rd.may("updates")) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.updates}" is off in Settings > A.I. Models, so nothing was read.`);
+        const { all, list } = await pick();
+        const ids = new Set(list.map((c) => c.id));
+        const ups = (await rd.updates()).COURSE_UPDATES.filter((u) => ids.has(u.courseId) && nameHit(`${u.body} ${u.from}`, a.name));
+        if (!ups.length) return none(name, a, "No post like that.");
+        const u = ups[0];
+        return { name, args: a, head: `Post by ${u.from}${cname(u.courseId, all) ? ` in ${cname(u.courseId, all)}` : ""}`, items: [{ title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, u.when].filter(Boolean).join(" · ") }], more: 0, facts: [`The whole post: ${u.body}`] };
+      }
+      if (kind === "message") {
+        if (!ctx.messages) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.messages}" is off in Settings > A.I. Models, so nothing was read.`);
+        const ms = (adaptMessages(await rd.inbox()) as Raw[]).filter((m) => nameHit(`${m.subject} ${m.from} ${m.preview}`, a.name));
+        if (!ms.length) return none(name, a, "No message like that.");
+        const m = ms[0];
+        const rows = (await rd.thread(String(m.id)).catch(() => null)) ?? [];
+        const lines = rows.slice(-6).map((r: Raw) => `${plain(r?.author_name ?? r?.name_display, 60) || "Someone"}: ${plain(r?.message, 500)}`);
+        return { name, args: a, head: `Message: ${m.subject || "(No subject)"}`, items: [{ title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, m.time].filter(Boolean).join(" · ") }], more: 0,
+          facts: lines.length ? lines.map((l: string) => `In the conversation: ${l}`) : [`Message from ${m.from}: ${m.preview}`] };
+      }
+      // an assignment: everything about it
+      if (!rd.may("assignments")) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.assignments}" is off in Settings > A.I. Models, so nothing was read.`);
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const xs = (await work(list, rd.may("grades"))).filter((x) => nameHit(x.title, a.name));
+      if (!a.name || !xs.length) return none(name, a, a.name ? `No assignment matching "${plain(a.name, 60)}".` : "Which assignment?");
+      const words = String(a.name).toLowerCase();
+      const x = xs.sort((p, q) => Number(q.title.toLowerCase() === words) - Number(p.title.toLowerCase() === words) || Math.abs((p.due ?? now) - now) - Math.abs((q.due ?? now) - now))[0];
+      const raw = await rd.assignment(x.sid, x.aid).catch(() => x.raw);
+      const d = adaptAssignmentDetail(raw, x.sid);
+      const facts: string[] = [];
+      if (d.description) facts.push(`Description: ${d.description.slice(0, 600)}`);
+      if (d.maxPoints) facts.push(`Worth ${num(d.maxPoints)} points.`);
+      if (x.due !== undefined) facts.push(`${dueTxt(x.due)}.`);
+      if (x.sc) facts.push(`Score: ${scoreTxt(x.sc)}.`);
+      else if (rd.may("grades")) facts.push("Not graded yet.");
+      if (rd.may("grades")) { const gb = await gradebookOf(x.sid, rd).catch(() => null); const r = gb?.rows.find((r) => r.id === x.aid); if (r?.comment) facts.push(`Teacher's comment: ${r.comment}`); if (r?.missing) facts.push("Marked missing."); }
+      if (d.submissions === "none") facts.push("It doesn't take a turn-in on Schoology.");
+      else if (rd.may("turnins")) { const h = await rd.history(x.sid, x.aid).catch(() => null); const n = h ? adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft) : undefined; facts.push(n ? `You turned it in ${whenLabel(n.created)}${n.late ? " (late)" : ""}.` : h ? "You haven't turned it in." : ""); }
+      const items: AskRef[] = [{ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), dueTxt(x.due), x.sc ? scoreTxt(x.sc) : "", d.maxPoints && !x.sc ? `${num(d.maxPoints)} pts` : ""].filter(Boolean).join(" · ") }];
+      if (rd.may("files")) for (const f of d.files.slice(0, 6)) items.push({ title: f.name, kind: "file" as any, href: `${workHref(x.sid, x.aid)}`, sub: `Attached to ${x.title}` });
+      for (const l of d.links.slice(0, 4)) facts.push(`Attached link: ${l.title}`);
+      return { name, args: a, head: x.title, items, more: 0, facts: facts.filter(Boolean) };
+    }
+
+    case "search": {
+      const text = String(a.text ?? "").trim();
+      const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 || /\d/.test(w));
+      if (!words.length) return none(name, a, "What should I search for?");
+      const hits: { ref: AskRef; score: number }[] = [];
+      const score = (t: string) => { const s = t.toLowerCase(); return words.filter((w) => s.includes(w)).length; };
+      const add = (t: string, ref: AskRef) => { const n = score(t); if (n) hits.push({ ref, score: n }); };
+      const { all, list, unknown } = await pick();
+      if (unknown) return unknownClass(all);
+      const room = () => SCHOOLOGY_BUDGET - ctx.creds.trace.length - 2;
+      const looked: string[] = [];
+      if (rd.may("assignments") && room() > list.length) {
+        looked.push("assignments");
+        for (const x of await work(list)) add(`${x.title} ${plain(x.raw?.description, 400)}`, { title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), "Assignment", dueTxt(x.due)].filter(Boolean).join(" · ") });
+      }
+      if (ctx.messages && room() > 1) {
+        looked.push("messages");
+        for (const m of adaptMessages(await rd.inbox().catch(() => [])) as Raw[]) add(`${m.subject} ${m.preview} ${m.from}`, { title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, "Message", m.time].filter(Boolean).join(" · ") });
+      }
+      if (rd.may("updates") && room() > list.length) {
+        looked.push("teachers' posts");
+        const ids = new Set(list.map((c) => c.id));
+        for (const u of (await rd.updates().catch(() => ({ COURSE_UPDATES: [] as any[] }))).COURSE_UPDATES) if (ids.has(u.courseId)) add(`${u.body} ${u.from}`, { title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, cname(u.courseId, all), "Post"].filter(Boolean).join(" · ") });
+      }
+      if ((rd.may("files") || rd.may("materials")) && room() > list.length) {
+        looked.push(rd.may("files") ? "files" : "materials");
+        for (const c of list) for (const d of (await rd.documents(c.id).catch(() => [])) ?? []) add(`${plain(d?.title)}`, { title: plain(d?.title) || "Document", kind: "material" as any, href: classHref(c.id, "#materials"), sub: [cname(c.id, all), "Course material"].filter(Boolean).join(" · ") });
+        if (rd.may("files")) {
+          const bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }> = {};
+          for (const c of list) bySection[c.id] = { documents: await rd.documents(c.id).catch(() => null), assignments: await rd.assignments(c.id).catch(() => null) };
+          for (const f of adaptCourseFiles(bySection).files) add(f.name, { title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`, sub: [cname(f.course, all), "File", f.parentTitle ? `on ${f.parentTitle}` : ""].filter(Boolean).join(" · ") });
+        }
+      }
+      if (!looked.length) return none(name, a, "Nothing that search can read was allowed in Settings > A.I. Models.");
+      hits.sort((x, y) => y.score - x.score);
+      const seen = new Set<string>();
+      const uniq = hits.filter((h) => { const k = h.ref.title + h.ref.href; if (seen.has(k)) return false; seen.add(k); return true; });
+      if (!uniq.length) return none(name, a, `Nothing matches "${plain(text, 60)}" in your ${looked.join(", ")}.`);
+      return result(name, a, `Matches for "${plain(text, 60)}" in your ${looked.join(", ")}, best first`, uniq.map((h) => h.ref));
+    }
+  }
+  return none(name, a, "That tool isn't available.");
+}

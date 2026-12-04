@@ -413,6 +413,49 @@ function own<T>(map: Record<string, T>, key: string): T | null {
 }
 
 const connKey = (app: CloudApp) => `conn:${app}`;
+/** Where the Google Drive drafts list is kept (Edit in Google Drive). */
+const DRIVE_DRAFTS = "drafts:gdrive";
+const MAX_DRIVE_DRAFTS = 200;
+const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A file Edit in Google Drive made from an assignment file: its name and link, never what's in it. */
+export interface DriveDraft {
+  fileId: string;
+  name: string;
+  /** Google's own link to open it (docs.google.com or drive.google.com), or "". */
+  webViewLink: string;
+  /** The assignment file's type (docx, pptx, xlsx…): which Google editor it opens in. */
+  ext: string;
+  section: string;
+  assignment: string;
+  /** The assignment attachment it was made from. */
+  sourceFileId: string;
+  /** Epoch ms. */
+  createdAt: number;
+  modifiedTime: number;
+}
+
+/** A draft as the app sent it, checked field by field; null when it isn't one. */
+export function cleanDriveDraft(x: unknown, now = Date.now()): DriveDraft | null {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+  const d = x as Record<string, unknown>;
+  const fileId = typeof d.fileId === "string" ? d.fileId : "";
+  const section = String(d.section ?? ""), assignment = String(d.assignment ?? "");
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(fileId) || !DRAFT_ID_RE.test(section) || !DRAFT_ID_RE.test(assignment)) return null;
+  let link = "";
+  try {
+    const u = new URL(String(d.webViewLink ?? ""));
+    if (u.protocol === "https:" && (u.hostname === "docs.google.com" || u.hostname === "drive.google.com")) link = u.href.slice(0, 500);
+  } catch {
+    /* no link: the app opens it by its file id */
+  }
+  const ms = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(n, now + 86_400_000) : now; };
+  const name = typeof d.name === "string" ? d.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200) : "";
+  const ext = typeof d.ext === "string" && /^[a-z0-9]{1,8}$/.test(d.ext) ? d.ext : "";
+  const source = typeof d.sourceFileId === "string" && DRAFT_ID_RE.test(d.sourceFileId) ? d.sourceFileId : "";
+  const createdAt = ms(d.createdAt);
+  return { fileId, name: name || "Google file", webViewLink: link, ext, section, assignment, sourceFileId: source, createdAt, modifiedTime: d.modifiedTime === undefined ? createdAt : ms(d.modifiedTime) };
+}
 const lostKey = (app: CloudApp) => `lost:${app}`;
 
 /** One student's Google Drive and OneDrive connections. */
@@ -714,9 +757,42 @@ export class CloudAccount {
     }
     await this.storage.delete(connKey(app));
     await this.storage.delete(lostKey(app));
+    // Disconnecting Google Drive forgets its drafts too; OneDrive's leaves them
+    if (app === "gdrive") await this.storage.delete(DRIVE_DRAFTS);
     const other: CloudApp = app === "gdrive" ? "onedrive" : "gdrive";
-    if ((await this.storage.get(connKey(other))) === undefined && (await this.storage.get(lostKey(other))) === undefined) {
+    if ((await this.storage.get(connKey(other))) === undefined && (await this.storage.get(lostKey(other))) === undefined && (await this.storage.get(DRIVE_DRAFTS)) === undefined) {
       await this.storage.deleteAll();
     }
+  }
+
+  /* ── Google Drive drafts ── */
+
+  /** Every Drive draft, oldest edit first. */
+  async driveDrafts(): Promise<DriveDraft[]> {
+    const v = await this.storage.get<DriveDraft[]>(DRIVE_DRAFTS);
+    return Array.isArray(v) ? v : [];
+  }
+
+  /** Adds or updates drafts (by file id); the newest 200 are kept. */
+  async saveDriveDrafts(list: DriveDraft[]): Promise<number> {
+    const ids = new Set(list.map((d) => d.fileId));
+    const all = [...(await this.driveDrafts()).filter((d) => !ids.has(d.fileId)), ...list];
+    all.sort((a, b) => a.modifiedTime - b.modifiedTime);
+    const kept = all.slice(-MAX_DRIVE_DRAFTS);
+    await this.storage.put(DRIVE_DRAFTS, kept);
+    return kept.length;
+  }
+
+  async removeDriveDraft(fileId: string): Promise<boolean> {
+    const all = await this.driveDrafts();
+    const next = all.filter((d) => d.fileId !== fileId);
+    if (next.length === all.length) return false;
+    if (next.length) await this.storage.put(DRIVE_DRAFTS, next);
+    else await this.storage.delete(DRIVE_DRAFTS);
+    return true;
+  }
+
+  async forgetDriveDrafts(): Promise<void> {
+    await this.storage.delete(DRIVE_DRAFTS);
   }
 }

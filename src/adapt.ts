@@ -1004,7 +1004,7 @@ function trimNumber(n: number): string {
 }
 
 /** Every graded-assignment row in one section's grades entry (all grading periods). */
-function gradeRows(entry: Raw | undefined): Raw[] {
+export function gradeRows(entry: Raw | undefined): Raw[] {
   const rows: Raw[] = [];
   for (const period of asArray(entry?.period)) rows.push(...asArray(period?.assignment));
   return rows;
@@ -1025,7 +1025,7 @@ function termOf(id: string, rowTerms: Map<string, string>, assignment?: Raw): st
 }
 
 /** A row's score, when it has a real one: a number, points possible, and not excused/incomplete. */
-function scoreOf(row: Raw | undefined): { earned: number; possible: number } | null {
+export function scoreOf(row: Raw | undefined): { earned: number; possible: number } | null {
   if (!row) return null;
   const earned = num(row.grade);
   const possible = num(row.max_points);

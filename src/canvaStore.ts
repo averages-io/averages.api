@@ -53,6 +53,10 @@ export class CanvaStore extends DurableObject<CanvaConfig> {
   importedDesign(section: string, assignment: string, fileId: string): Promise<string | null> {
     return this.account.importedDesign(section, assignment, fileId);
   }
+  /** Every Canva draft (Ask A.I.'s Drafts, Download your data). */
+  allDrafts(): Promise<Draft[]> {
+    return this.account.drafts();
+  }
   listDrafts(section: string, assignment: string): Promise<Draft[]> {
     return this.account.listDrafts(section, assignment);
   }

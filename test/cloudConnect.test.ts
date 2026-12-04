@@ -660,6 +660,36 @@ console.log("\ndemo, Incognito, reviewer");
   check("kept under the reviewer's own uid", objects.has(REVIEW_UID), true);
 }
 
+/* ── the Google Drive drafts list ───────────────────────────────────── */
+console.log("\nGoogle Drive drafts");
+{
+  const me = await cookieFor("7100");
+  const D = (fileId: string, extra: Record<string, unknown> = {}) => ({ fileId, name: "Essay draft", webViewLink: `https://docs.google.com/document/d/${fileId}/edit`, ext: "docx", section: "9001", assignment: "90017", sourceFileId: "x1", createdAt: 1_790_000_000_000, modifiedTime: 1_790_000_100_000, ...extra });
+  const save = (drafts: unknown[], cookie = me, headers?: Record<string, string>) => call("/cloud/gdrive/drafts", { method: "POST", cookie, json: { drafts }, headers });
+  check("none at first", (await call("/cloud/gdrive/drafts", { cookie: me })).data, { drafts: [] });
+  check("saved", (await save([D("file-aaaaaaaaaa")])).data, { ok: true, kept: 1 });
+  check("one assignment's", (await call("/cloud/gdrive/drafts?section=9001&assignment=90017", { cookie: me })).data.drafts.map((d: any) => d.fileId), ["file-aaaaaaaaaa"]);
+  check("another assignment's: none", (await call("/cloud/gdrive/drafts?section=9001&assignment=1", { cookie: me })).data.drafts, []);
+  await save([D("file-aaaaaaaaaa", { name: "Renamed", modifiedTime: 1_790_000_200_000 }), D("file-bbbbbbbbbb", { modifiedTime: 1_790_000_300_000 })]);
+  const all = (await call("/cloud/gdrive/drafts", { cookie: me })).data.drafts;
+  check("updated by file id, newest edit first", all.map((d: any) => [d.fileId, d.name]), [["file-bbbbbbbbbb", "Essay draft"], ["file-aaaaaaaaaa", "Renamed"]]);
+  check("only this student's", (await call("/cloud/gdrive/drafts", { cookie: await cookieFor("7101") })).data.drafts, []);
+  check("a link that isn't Google's is dropped", (await save([D("file-cccccccccc", { webViewLink: "https://evil.example/x" })]), (await call("/cloud/gdrive/drafts", { cookie: me })).data.drafts.find((d: any) => d.fileId === "file-cccccccccc").webViewLink), "");
+  check("a bad file id is refused", (await save([D("../x")])).res.status, 400);
+  check("a bad assignment is refused", (await save([D("file-dddddddddd", { section: "9001/../x" })])).res.status, 400);
+  check("too many at once is refused", (await save(Array.from({ length: 201 }, (_, i) => D(`file-${String(i).padStart(10, "0")}`)))).res.status, 400);
+  check("not from our app: refused", (await save([D("file-eeeeeeeeee")], me, { Origin: "https://evil.example" })).res.status, 403);
+  check("Incognito keeps none here", (await call("/cloud/gdrive/drafts", { cookie: await cookieFor("7100", { inc: true }) })).res.status, 403);
+  check("removed", (await call("/cloud/gdrive/drafts/file-cccccccccc", { method: "DELETE", cookie: me })).data, { ok: true, removed: true });
+  // disconnecting OneDrive leaves them; Google Drive's Disconnect (and signing out) forgets them
+  await call("/cloud/onedrive/connection", { method: "DELETE", cookie: me });
+  check("OneDrive's Disconnect leaves them", (await call("/cloud/gdrive/drafts", { cookie: me })).data.drafts.length, 2);
+  await call("/cloud/gdrive/connection", { method: "DELETE", cookie: me });
+  check("Google Drive's Disconnect forgets them", [(await call("/cloud/gdrive/drafts", { cookie: me })).data.drafts, objects.get("7100")!.storage.data.size], [[], 0]);
+  await save([D("file-ffffffffff")]);
+  check("forget all", [(await call("/cloud/gdrive/drafts", { method: "DELETE", cookie: me })).data, (await call("/cloud/gdrive/drafts", { cookie: me })).data.drafts], [{ ok: true }, []]);
+}
+
 /* ── nothing secret leaves in a redirect ───────────────────────────────── */
 console.log("\nleaks");
 {

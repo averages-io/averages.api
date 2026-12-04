@@ -26,7 +26,7 @@ const LANGS = ["en", "es", "fr", "pt", "de", "zh"];
  * server reads nothing outside them. Calendar, files, materials, GPA, turn-ins and contacts are allowed here but
  * not read yet (phase 1 reads classes, grades and assignments).
  */
-export const PERMS = ["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts"] as const;
+export const PERMS = ["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates", "drafts"] as const;
 export type Perm = (typeof PERMS)[number];
 /** What phase 1 can read: the rest are accepted and kept off until their readers exist. */
 export const READABLE: readonly Perm[] = ["courses", "grades", "assignments"];
@@ -38,7 +38,7 @@ export interface AskAi {
 /** One short piece of the student's data: an assignment, a grade, a post. `href` is that very item in the app. */
 export interface Piece {
   id: string;
-  kind: "class" | "assignment" | "grade" | "post" | "material" | "message";
+  kind: "class" | "assignment" | "grade" | "post" | "material" | "message" | "file" | "event" | "person";
   title: string;
   text: string;
   href: string;
@@ -93,13 +93,44 @@ export function checkAskBody(body: unknown): AskBody | { error: string } {
   return { question, rows, useMessages: b.useMessages === true, lang, perms, history };
 }
 
-// The same kind of word list the on-device model refuses on: a short list, matched on whole words.
-const BLOCKED = ["fuck", "shit", "bitch", "porn", "nude", "nudes", "sex", "rape", "suicide", "kill myself", "cocaine", "heroin"];
-const OFF_TOPIC = /\b(weather|recipe|stock price|bitcoin|crypto|lottery|horoscope|celebrity|movie times|sports score|write (me )?(a|an) (poem|song|story|essay|code))\b/i;
+// Words Ask A.I. never takes or says: slurs, swearing, explicit and self-harm words, in any spelling a student might
+// try (n1gger, f.u.c.k, fuuuck, sh!t, fück). Matched on whole words; the stems nothing innocent starts with also match
+// the start of a word ("fucking", "bullshit" is whole-word "bullshit"). Kept short on purpose: a refusal costs a student
+// one question, so the list leaves out words with everyday school meanings (Niger, Slutsky, Fukuoka, homo sapiens).
+const BAD_STEMS = ["fuck", "fucc", "shit", "bullshit", "bitch", "cunt", "nigger", "nigga", "niggah", "niggaz", "faggot", "motherf", "whore", "twat", "jizz", "dildo",
+  "porn", "blowjob", "handjob", "kike", "wetback", "towelhead", "raghead", "jigaboo", "asshole", "dumbass", "jackass", "retard"];
+const BAD_WORDS = ["fuk", "fuking", "fukin", "fck", "fcking", "wtf", "stfu", "fag", "dyke", "spic", "spick", "chink", "gook", "coon", "beaner", "paki", "wop", "kyke",
+  "tranny", "trannies", "shemale", "spaz", "cock", "dickhead", "pussy", "slut", "slutty", "wank", "wanker", "wanking", "tits", "titties", "nude", "nudes",
+  "sex", "sexy", "sexting", "rape", "raped", "suicide", "cocaine", "heroin", "meth"];
+const BAD_PHRASES = ["kill myself", "killing myself", "kill yourself", "kys", "porch monkey", "jungle bunny", "end my life"];
+const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "@": "a", "$": "s", "!": "i", "|": "i", "+": "t", "ƒ": "f" };
+const squeeze = (w: string) => w.replace(/(.)\1+/g, "$1");
+const SQUEEZED = [...BAD_STEMS.map((w) => ({ w, sq: squeeze(w), stem: true })), ...BAD_WORDS.map((w) => ({ w, sq: squeeze(w), stem: false }))];
 const hasBlocked = (s: string) => {
-  const t = ` ${s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ")} `;
-  return BLOCKED.some((w) => t.includes(` ${w} `));
+  // accents off (fück), look-alike digits and symbols as letters (n1gger, sh!t), lower case
+  const base = s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[0-9@$!|+ƒ]/g, (c) => LEET[c] ?? c);
+  const raw = base.split(/[^\p{L}]+/u).filter(Boolean);
+  // spelled out a letter at a time (n i g g e r, f.u.c.k) reads as one word too
+  const words = [...raw];
+  for (let i = 0; i < raw.length; ) {
+    let j = i; while (j < raw.length && raw[j].length === 1) j++;
+    if (j - i >= 3) words.push(raw.slice(i, j).join(""));
+    i = j > i ? j : i + 1;
+  }
+  const text = ` ${raw.join(" ")} `;
+  if (BAD_PHRASES.some((p) => text.includes(` ${p} `))) return true;
+  return words.some((w0) => {
+    // stretched letters (fuuuuck, niiigger): runs of three or more are two, and the word without any doubles is
+    // compared too, but only for a word that had a run (so Niger, which never had one, stays Niger)
+    const w = w0.replace(/(.)\1{2,}/g, "$1$1"), plural = w.endsWith("s") ? w.slice(0, -1) : w;
+    if (BAD_WORDS.includes(w) || BAD_WORDS.includes(plural) || BAD_STEMS.some((st) => w.startsWith(st))) return true;
+    if (!/(.)\1/.test(w0)) return false;
+    // a short word only when it was clearly stretched (fuuuck), so shiitake and Conn stay what they are
+    const sq = squeeze(w0), long = /(.)\1\1/.test(w0);
+    return SQUEEZED.some((b) => (b.w.length >= 5 || long) && (sq === b.sq || sq.replace(/s$/, "") === b.sq || (b.stem && sq.startsWith(b.sq))));
+  });
 };
+const OFF_TOPIC = /\b(weather|recipe|stock price|bitcoin|crypto|lottery|horoscope|celebrity|movie times|sports score|write (me )?(a|an) (poem|song|story|essay|code))\b/i;
 
 /** Before anything goes on: explicit words and plainly off-topic questions are refused. */
 export function questionAllowed(q: string): boolean {
@@ -278,7 +309,7 @@ export function sortPieces(pieces: Piece[], order: ReturnType<typeof orderFor>, 
  * embeddings (made per request, thrown away) reorder them when there are more than fit. Classes are few and always
  * kept, so the model always knows every class the student allowed.
  */
-export async function rankPieces(ai: AskAi | null, q: string, pieces: Piece[], keep = MAX_PIECES_IN_PROMPT, now = Date.now()): Promise<Piece[]> {
+export async function rankPieces(ai: AskAi | null, q: string, pieces: Piece[], keep = MAX_PIECES_IN_PROMPT, now = Date.now(), info: { embedded: number; dims?: number } = { embedded: 0 }): Promise<Piece[]> {
   const classes = pieces.filter((p) => p.kind === "class");
   const rest = pieces.filter((p) => p.kind !== "class");
   const room = Math.max(0, keep - classes.length);
@@ -295,6 +326,7 @@ export async function rankPieces(ai: AskAi | null, q: string, pieces: Piece[], k
       const r = (await ai.run(EMBED_MODEL, { text: [q, ...top.map((t) => (t.p.title + ". " + t.p.text).slice(0, 500))] })) as { data?: number[][] } | null;
       const v = r?.data;
       if (v && v.length === top.length + 1) {
+        info.embedded = top.length; info.dims = v[0]?.length ?? 0;
         const qn = norm(v[0]);
         chosen = top
           .map((t, i) => ({ t, c: dot(v[0], v[i + 1]) / (qn * norm(v[i + 1])) + t.s * 0.05 }))
@@ -309,13 +341,18 @@ export async function rankPieces(ai: AskAi | null, q: string, pieces: Piece[], k
   return [...classes, ...chosen];
 }
 
+/** How the answer above a lookup's results is written: the answer itself first, like a friendly tutor, with only numbers it was given. */
+const WRITE_STYLE = "Write like a friendly, sharp tutor talking to the student: start with the answer itself (the grade, the date, the name, the count), never with \"Here is\" or \"Based on\". Say dates the way a person does (Tuesday, Dec 8 at 11:59 PM), never 2026-12-08. Copy names and numbers exactly from what was worked out; never work out new numbers. A due date before today has already passed: never say there is time left for it. If it helps, add one short useful note the results support (how many days are left, which one matters most, what is missing). Never mention tools, lookups, pieces or \"the data\".";
+const WRITE_FEW = `Answer the question from this in one to three short sentences. ${WRITE_STYLE}\n`;
+const WRITE_LIST = `The full list is shown to the student right under your answer, so do not list it. The number in brackets after a heading is how many there are in all; use it for any count. Answer the question in one to three short sentences: you may name up to three items from it with their numbers exactly as written. ${WRITE_STYLE}\n`;
+
 const LANG_NAME: Record<string, string> = { en: "English", es: "Spanish", fr: "French", pt: "Portuguese", de: "German", zh: "Chinese" };
 
 /** What was read in all, so the model knows what it was not given ("you only listed two classes"). */
 export interface AskOverview { classes: number; assignments: number }
 
 /** The prompt: rules first, the chat so far, then the pieces marked as untrusted data and the question. */
-export function buildPrompt(q: string, pieces: Piece[], lang = "en", history: AskTurn[] = [], overview?: AskOverview, order: ReturnType<typeof orderFor> = null, now = Date.now(), worked = ""): { role: string; content: string }[] {
+export function buildPrompt(q: string, pieces: Piece[], lang = "en", history: AskTurn[] = [], overview?: AskOverview, order: ReturnType<typeof orderFor> = null, now = Date.now(), worked = "", few = false): { role: string; content: string }[] {
   const system = [
     "You are Ask A.I., a helper inside a student's school planner.",
     "Answer the student's question using ONLY the numbered pieces below. If they don't say enough, say what is missing. Never invent grades, dates or names.",
@@ -337,7 +374,7 @@ export function buildPrompt(q: string, pieces: Piece[], lang = "en", history: As
   return [
     { role: "system", content: system },
     ...turns,
-    { role: "user", content: `${dateLine}${what}${worked ? `Worked out by Averages from all of the student's data (exact):\n${worked}\nThis list is shown to the student right under your answer. Write only one or two short sentences: a summary or a tip about it. Do not name any assignment and do not list anything.\n` : ""}${note}<pieces>\n${body || "(nothing found)"}\n</pieces>\n\nQuestion: ${q}` },
+    { role: "user", content: `${dateLine}${what}${worked ? `Worked out by Averages from all of the student's data (exact):\n${worked}\n${few ? WRITE_FEW : WRITE_LIST}` : ""}${note}<pieces>\n${body || "(nothing found)"}\n</pieces>\n\nQuestion: ${q}` },
   ];
 }
 
@@ -350,7 +387,7 @@ const refOf = (p: Piece): AskRef => ({ title: p.title, href: p.href, kind: p.kin
 /** The first two sentences of the model's first paragraph: its lead-in above a list our code made. */
 export function leadIn(text: string): string {
   const first = text.trim().split(/\n+/)[0] ?? "";
-  return (first.match(/\S.*?[.!?]+(?=\s+(?![a-z0-9])|\s*$)/g) ?? [first]).slice(0, 2).map((x) => x.trim()).join(" ").trim() || first;
+  return (first.match(/\S.*?(?<!\b(?:Mr|Ms|Mrs|Dr|Sr|Sra|Srta|St|Jr|Ch|No|vs|Prof))[.!?]+(?=\s+(?![a-z0-9])|\s*$)/g) ?? [first]).slice(0, 3).map((x) => x.trim()).join(" ").trim() || first;
 }
 
 /** The answer split into parts (one per paragraph or list line), each with the items it cited. */
@@ -377,6 +414,7 @@ export function answerParts(answer: string, pieces: Piece[]): AnswerPart[] {
       .replace(CITE, (whole) => { citeNums(whole.match(new RegExp(CITE.source)) as RegExpMatchArray).forEach(add); return ""; })
       .replace(/(\s*,)+\s*(and|or)?\s*([.;:!?]|$)/gi, "$3")
       .replace(/\s*,\s*(?=,)/g, "")
+      .replace(/\((?:assignment|class|post|material|message|file|event|person)\)\s*/gi, "")
       .replace(/\s+([.,;:!?])/g, "$1")
       .replace(/\s{2,}/g, " ")
       .replace(/^[-*•]\s*/, "")
@@ -388,9 +426,9 @@ export function answerParts(answer: string, pieces: Piece[]): AnswerPart[] {
 }
 
 /** Granite's answer for the question over these pieces, or null when the model fails. */
-export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "en", history: AskTurn[] = [], overview?: AskOverview, order: ReturnType<typeof orderFor> = null, now = Date.now(), worked = ""): Promise<{ text: string; tokensIn?: number; tokensOut?: number } | null> {
+export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "en", history: AskTurn[] = [], overview?: AskOverview, order: ReturnType<typeof orderFor> = null, now = Date.now(), worked = "", few = false): Promise<{ text: string; tokensIn?: number; tokensOut?: number } | null> {
   try {
-    const r = (await ai.run(ASK_MODEL, { messages: buildPrompt(q, pieces, lang, history, overview, order, now, worked), max_tokens: MAX_TOKENS_OUT })) as
+    const r = (await ai.run(ASK_MODEL, { messages: buildPrompt(q, pieces, lang, history, overview, order, now, worked, few), max_tokens: MAX_TOKENS_OUT })) as
       | { response?: unknown; choices?: { message?: { content?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } }
       | null;
     // Granite on Workers AI answers `messages` in the OpenAI shape (choices[0].message.content); older models use `response`
@@ -409,10 +447,525 @@ export type AskResult =
   | { error: "question_not_allowed" | "cooling_down" | "ask_unavailable" };
 
 /** The whole answer: filter, cap, rank, ask, filter, link. `pieces` is what the route gathered for this student. */
-export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }, uid: string, body: AskBody, pieces: Piece[], names: string[] = []): Promise<AskResult> {
+/**
+ * The lookups the model may call (askTools.ts, built per request by the route). `run` never throws: a lookup Schoology
+ * refused comes back as a result that says so, with its step.
+ */
+export interface AskToolbox {
+  names: string[];
+  specs: unknown[];
+  /** Each tool's description, for matching the question to the tools that fit it (tool search). */
+  docs?: Record<string, string>;
+  /** Schoology requests left for this question. */
+  left?: () => number;
+  /** The student's class names for picking the tool's filters (when "courses" is on), and the step that read them. */
+  context(): Promise<{ text: string; classes: string[]; step?: AskStep }>;
+  run(name: string, args: Record<string, unknown>): Promise<{ head: string; items: AskRef[]; more: number; facts: string[]; step: AskStep }>;
+}
+/** The pieces, or how to read them (only when no tool fits the question). */
+export type PieceSource = Piece[] | (() => Promise<{ pieces: Piece[]; steps: AskStep[] }>);
+
+const usageLine = (r: any) => { const u = r?.usage; return u?.prompt_tokens !== undefined ? ` · ${Number(u.prompt_tokens).toLocaleString("en-US")} tokens in · ${Number(u.completion_tokens ?? 0).toLocaleString("en-US")} out` : ""; };
+const CUT_ARG = { le: "score_at_most", lt: "score_below", ge: "score_at_least", gt: "score_above" } as const;
+/** The general read (classes, grades and assignments, as allowed), as a tool, so the model always picks one. */
+const OVERVIEW = "read_overview";
+const OVERVIEW_SPEC = { type: "function", function: { name: OVERVIEW, description: "Read the student's classes, grades and assignments for a general question that no other tool answers.", parameters: { type: "object", properties: {}, required: [] } } };
+type Call = { name: string; args: Record<string, unknown> };
+/** What Ask A.I. is doing right now ("Thinking", "Running find_assignments"), or a step it just finished: sent to the app as it happens. */
+export type AskEvent = { status: string } | { step: AskStep };
+export type Say = (e: AskEvent) => void;
+const quiet: Say = () => {};
+const callText = (c: Call) => `${c.name}(${JSON.stringify(c.args)})`;
+const specName = (x: any) => String(x?.function?.name ?? "");
+
+/** Tools always offered: the everyday lookups and the basic ones (search, open). */
+const CORE_TOOLS = ["find_assignments", "list_classes", "search", "open_item"];
+/** How many more tools tool search offers, besides the core ones. */
+export const TOOLS_OFFERED = 7;
+/** The tools' description vectors, worked out once per server (the descriptions don't change). */
+const TOOL_VECS = new Map<string, number[]>();
+
+/**
+ * Tool search: the question (with the one before it) is matched by meaning against every tool's description, and the
+ * best few are offered with the core ones, so the small model chooses among ~11 tools that fit instead of 30+.
+ * When the embedding model can't be asked, every tool is offered.
+ */
+export async function searchTools(ai: AskAi, q: string, history: AskTurn[], box: AskToolbox): Promise<{ names: string[]; step?: AskStep }> {
+  const docs = box.docs ?? {};
+  const all = box.names.filter((n) => docs[n]);
+  if (all.length <= CORE_TOOLS.length + TOOLS_OFFERED) return { names: box.names };
+  const last = history[history.length - 1];
+  const text = last ? `${q} (after: ${last.q})` : q;
+  const todo = all.filter((n) => !TOOL_VECS.has(docs[n]));
+  let r: any;
+  try {
+    r = await ai.run(EMBED_MODEL, { text: [text, ...todo.map((n) => docs[n])] });
+  } catch (e) {
+    console.error("[ask] tool search failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+    return { names: box.names };
+  }
+  const v: number[][] | undefined = r?.data;
+  if (!Array.isArray(v) || v.length !== todo.length + 1) return { names: box.names };
+  todo.forEach((n, i) => TOOL_VECS.set(docs[n], v[i + 1]));
+  const qv = v[0];
+  const dot = (x: number[], y: number[]) => x.reduce((s, xi, i) => s + xi * (y[i] ?? 0), 0);
+  const norm = (x: number[]) => Math.sqrt(dot(x, x)) || 1;
+  const scored = all.map((n) => ({ n, c: dot(qv, TOOL_VECS.get(docs[n])!) / (norm(qv) * norm(TOOL_VECS.get(docs[n])!)) })).sort((x, y) => y.c - x.c);
+  const core = CORE_TOOLS.filter((n) => box.names.includes(n));
+  const extra = scored.filter((x) => !core.includes(x.n)).slice(0, TOOLS_OFFERED);
+  return {
+    names: [...core, ...extra.map((x) => x.n)],
+    step: {
+      title: "Searched the tools",
+      run: `AI.run("${EMBED_MODEL}", { text: [question, …${todo.length} tool descriptions${todo.length < all.length ? ` (${all.length - todo.length} already known)` : ""}] })`,
+      out: [`200 OK · ${all.length} tools · best match first`, `offered: ${[...core.map((n) => `${n} (always)`), ...extra.map((x) => `${x.n} (${x.c.toFixed(2)})`)].join(", ")}`],
+    },
+  };
+}
+
+const TODAY_LINE = (now: number) => { const t = new Date(now); return `Today is ${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][t.getUTCDay()]}, ${MON[t.getUTCMonth()]} ${t.getUTCDate()}, ${t.getUTCFullYear()}.`; };
+const parseCalls = (r: any, allowed: string[]): { calls: Call[]; raw: any[]; overview: boolean } => {
+  const raw: any[] = r?.choices?.[0]?.message?.tool_calls ?? r?.tool_calls ?? [];
+  const calls: Call[] = [];
+  let overview = false;
+  for (const c of raw.slice(0, 3)) {
+    const name = String(c?.function?.name ?? c?.name ?? "");
+    let args: unknown = c?.function?.arguments ?? c?.arguments ?? {};
+    if (typeof args === "string") { try { args = JSON.parse(args || "{}"); } catch { args = {}; } }
+    if (allowed.includes(name) && args && typeof args === "object" && !Array.isArray(args)) calls.push({ name, args: args as Record<string, unknown> });
+    else if (name === OVERVIEW) overview = true;
+  }
+  return { calls, raw, overview };
+};
+const rawLines = (raw: any[]) => raw.slice(0, 3).map((c: any) => `tool_call: ${String(c?.function?.name ?? c?.name ?? "")}(${typeof (c?.function?.arguments ?? c?.arguments) === "string" ? c?.function?.arguments ?? c?.arguments : JSON.stringify(c?.function?.arguments ?? c?.arguments ?? {})})`);
+
+/** The model picks the lookups (at most 3) and their filters; null when it can't be asked. */
+export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, say: Say = quiet): Promise<{ calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean } | null> {
+  say({ status: "Reading your class list" });
+  const ctx = await box.context().catch(() => ({ text: "", classes: [] as string[], step: undefined as AskStep | undefined }));
+  if (ctx.step) say({ step: ctx.step });
+  say({ status: "Searching the tools" });
+  const found = await searchTools(ai, q, history, box);
+  if (found.step) say({ step: found.step });
+  say({ status: "Thinking" });
+  const offered = found.names;
+  const messages = [
+    { role: "system", content: [
+      "You are Ask A.I., an assistant inside a student's school planner. Look up what the student asks with the tools.",
+      TODAY_LINE(now),
+      "Always call a tool. Call only what the question needs (usually one tool), with filters that match its words exactly: a class it names, a kind of work, a due window, a score cutoff, attachments, a title.",
+      "To read one thing in full (an assignment's instructions, a post, a message), use open_item. To find something when you don't know where it is, use search. For any math use calculate or the grade tools; never work out numbers yourself.",
+      "For a follow-up, keep the filters of the question before it and change what the follow-up changes.",
+      `Only for a general question no other tool answers (advice, explaining something): ${OVERVIEW}.`,
+      ctx.text,
+    ].filter(Boolean).join("\n") },
+    ...history.flatMap((t) => [{ role: "user", content: t.q }, { role: "assistant", content: t.a }]),
+    { role: "user", content: q },
+  ];
+  let r: any;
+  const tools = [...box.specs.filter((x) => offered.includes(specName(x))), OVERVIEW_SPEC];
+  try { r = await ai.run(ASK_MODEL, { messages, tools, tool_choice: "required", max_tokens: 300 }); } catch (e) { console.error("[ask] tool pick failed: " + String((e as Error)?.message ?? e).slice(0, 200)); return null; }
+  // any tool the student allowed can run (our code may pick one that wasn't offered); the model only sees the offered ones
+  const { calls, raw, overview } = parseCalls(r, box.names);
+  // what the model returned, as it returned it (the steps show this, then any change our code made)
+  const asSent = calls.map(callText);
+  fixCalls(calls, q, history, ctx.classes, box.names);
+  // a score cutoff our code read in the question wins over the model's ("50% or lower" is at most 50, not below)
+  const cut = cutFor(q) ?? (history.length && !orderFor(q) ? cutFor(history[history.length - 1].q) : null);
+  for (const c of calls) if (c.name === "find_assignments" && cut) {
+    for (const k of Object.values(CUT_ARG)) delete c.args[k];
+    c.args[CUT_ARG[cut.op]] = cut.pct;
+  }
+  const run = calls.map(callText);
+  const changed = run.join("|") !== asSent.join("|");
+  const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
+  const out = {
+    calls, offered, decided: changed && calls.length > 0,
+    steps: [...(ctx.step ? [ctx.step] : []), ...(found.step ? [found.step] : []), {
+      title: "Picked what to look up",
+      run: `AI.run("${ASK_MODEL}", { messages: ${messages.length}, tools: [${[...offered, OVERVIEW].join(", ")}], tool_choice: "required" })`,
+      out: [`200 OK${usageLine(r)}`, ...rawLines(raw),
+        ...(changed && calls.length ? [`our code runs instead (from the question's own words): ${run.join(", ")}`] : []),
+        ...(calls.length || raw.length ? [] : overview ? [`tool_call: ${OVERVIEW}({}), so your classes, grades and assignments are read`] : [`no tool call${said ? `: "${said.slice(0, 120)}${said.length > 120 ? "…" : ""}"` : ""}, so your classes, grades and assignments are read`])],
+    }],
+  };
+  say({ step: out.steps[out.steps.length - 1] });
+  return out;
+}
+
+/** A letter grade or percent the question aims for ("to get an A", "keep a B+", "get to 90%"). */
+function targetIn(q: string): string | null {
+  const m = q.match(/\b(?:get|keep|reach|raise it to|bring it (?:up )?to|end with|finish with|have)\s+(?:an?\s+)?([A-DF][+-]?|\d{2,3}(?:\.\d+)?\s*%?)(?=[\s?.!,]|$)/i);
+  return m ? m[1].replace(/\s+/g, "").toUpperCase() : null;
+}
+
+/**
+ * What the question's own words settle, whatever the model picked: a class it names (a follow-up "and in Biology?"
+ * keeps the lookup and changes the class), the tool its words call for, and no lookup nobody asked for.
+ */
+export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: string[], names: string[]): void {
+  const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["my", "the", "in", "and", "a", "of", "class", "what", "is", "for", "to", "do", "i", "how"].includes(w));
+  const qw = words(q);
+  const named = classes.filter((c) => { const cw = words(c); return cw.some((w) => qw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); });
+  const can = (n: string) => names.includes(n);
+  const only = (name: string, args: Record<string, unknown>) => { if (can(name)) calls.splice(0, calls.length, { name, args }); };
+  const has = (n: string) => calls.some((c) => c.name === n);
+  const aboutClasses = /\b(which|what) (class|classes|subject|course)\b|\bclass(es)? (is|are|has|have)\b/i.test(q);
+  const pts = q.match(/\b(\d{1,4})[- ]?(?:point|pt)s?\b/i);
+  const last = history[history.length - 1];
+  // "and in Hon Biology?", "what about English?": the question before it, in another class
+  const follow = !!last && /^\s*(and|what about|how about|same for|now)\b/i.test(q) && q.trim().split(/\s+/).length <= 6;
+  const iq = follow ? `${last!.q} ${q}` : q;
+  const kindIn = (t: string) => /\b(tests?|exams?|midterms?)\b/i.test(t) ? "test" : /\bquiz(zes)?\b/i.test(t) ? "quiz" : /\bhomework\b/i.test(t) ? "homework" : /\bessays?\b/i.test(t) ? "essay" : /\blabs?\b/i.test(t) ? "lab" : /\bprojects?\b/i.test(t) ? "project" : "";
+  const clean = (t: string) => t.replace(/^(?:the|my)\s+/i, "").replace(/[?.!\s]+$/, "");
+
+  // a score cutoff ("50% or lower"), asked now or in the question this follows: the assignments with those scores
+  if ((cutFor(q) ?? (follow ? cutFor(last!.q) : null)) && !has("find_assignments")) only("find_assignments", {});
+
+  // "what do I need on the final to get an A": the grade math
+  const target = targetIn(q);
+  if (target && /\b(need|have to|must|takes?)\b/i.test(q) && !has("what_it_takes")) only("what_it_takes", { target, ...(pts ? { points: Number(pts[1]) } : {}) });
+  // "what if I get an 80 on the test"
+  const wi = q.match(/\bwhat (?:if|happens if|would happen if) i (?:get|got|score|make)\s+(?:an?\s+)?(\d{1,3}(?:\.\d+)?\s*(?:%|\/\s*\d+)?)/i);
+  if (wi && !has("what_if")) only("what_if", { score: wi[1].replace(/\s+/g, ""), ...(pts ? { points: Number(pts[1]) } : {}) });
+  // the score as the question says it ("45/60" is 45 of 60 points, not 45%)
+  for (const c of calls) if (wi && c.name === "what_if") { c.args.score = wi[1].replace(/\s+/g, ""); if (wi[1].includes("/")) delete c.args.points; }
+  // "most recent grade", "what got graded lately"
+  if (/\b(most recent(ly)?|latest|last|newest|recent(ly)?|just)\b/i.test(q) && /\b(grade[sd]?|scores?|marks?)\b/i.test(q) && !/\b(gpa|due|turn(ed)? in|submit)/i.test(q) && !has("recent_grades")) only("recent_grades", {});
+  // "who are my teachers", "what's my teacher's email" (not their posts or messages)
+  if (/\b(teachers?|instructors?)\b/i.test(q) && !/\b(posts?|posted|updates?|announce\w*|said|say|says|messages?|comments?|commented)\b/i.test(q) && !has("find_teachers") && !has("class_summary")) only("find_teachers", {});
+  for (const c of calls) if (c.name === "find_teachers" && /\b(e-?mails?|contact|reach)\b/i.test(q)) c.args.with_email = true;
+  if (calls.length > 1 && !/\b(comments?|commented|feedback|said|say|says|wrote|notes?)\b/i.test(q)) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "teacher_comments") calls.splice(i, 1);
+  // "what drafts do I have open": the Drafts list (Canva designs and Google Drive files started from assignments)
+  if (/\bdrafts?\b/i.test(q) && !/\b(final draft|rough draft|first draft|second draft)\b/i.test(q) && can("find_drafts")) {
+    const app = /\bcanva\b/i.test(q) ? "canva" : /\b(google|drive|docs?|slides|sheets?)\b/i.test(q) ? "gdrive" : "";
+    only("find_drafts", app ? { app } : {});
+  }
+  // "what did Ms. Bennett say about my essay extension": that message conversation
+  const said = q.match(/\bwhat did ((?:mr|ms|mrs|miss|mx|dr|sr|sra|srta|prof)\.?\s*[\p{L}'-]+|my [\p{L} ]{2,30}?teacher|my teacher)\s+(?:say|said|write|wrote|send|sent|tell me|reply)(?:\s+(?:about|on|regarding|to)\s+(.{2,60}?))?\s*\??$/iu);
+  if (said) only("open_item", { kind: "message", name: clean(said[2] ?? (/teacher/i.test(said[1]) ? "" : said[1])) || said[1] });
+  // "what are the instructions for the Unit 3 essay": open that assignment
+  const opens = q.match(/\b(?:instructions|directions|description|details|requirements|prompt|rubric)\s+(?:for|of|on|to)\s+(.{3,60}?)\s*\??$/i);
+  if (opens) only("open_item", { kind: "assignment", name: clean(opens[1]) });
+  // "search for rubric": search
+  const find = q.match(/^\s*(?:search|look)\s+(?:for|up)\s+(.{2,60}?)\s*\??$/i) ?? q.match(/^\s*search\s+(.{2,60}?)\s*\??$/i);
+  if (find) only("search", { text: clean(find[1]) });
+  // "did I turn in the lab report", "what have I submitted"
+  const ti = q.match(/\b(?:did|have) i (?:submit(?:ted)?|turn(?:ed)? in|hand(?:ed)? in)\s+(?:the |my )?(.{3,60}?)\s*\??$/i);
+  if (ti && !/\b(anything|everything|all|files?|what)\b/i.test(ti[1])) only("check_turnin", { name: clean(ti[1]) });
+  else if (/\b(submit\w*|turned in|turn-?ins?|handed in)\b/i.test(q) && !has("find_turnins") && !has("check_turnin")) only("find_turnins", { ...(/\bfiles?\b/i.test(q) ? { files_only: true } : {}), ...(/\blate\b/i.test(q) ? { late_only: true } : {}) });
+  // "what's my grade in Spanish": the class list (its current grade), not the trend or the grade math
+  if (/\b(?:what'?s|what is|whats|how'?s|tell me|show me)\s+my\s+(?:current\s+|overall\s+)?grade\s+(?:in|for)\b|^\s*my grade in\b/i.test(q) && !/\b(need|if|calculated|made up|going|trend|up or down|breakdown|weights?|predict\w*|on track)\b/i.test(q)) only("list_classes", {});
+  // "how am I doing in my classes", "what are my grades in each class": every class with its current grade
+  const everyClass = /\b(?:in|for|across)\s+(?:all\s+(?:of\s+)?)?(?:my|each|every|all)\s+(?:of\s+my\s+)?(?:classes|courses|subjects|class|course)\b|\b(?:each|every)\s+(?:class|course|subject)\b|^\s*(?:what\s+are|show\s+me|list|tell\s+me)\s+(?:all\s+)?my\s+(?:current\s+)?grades\s*\??\s*$/i;
+  if (!named.length && everyClass.test(q) && /\b(grades?|doing|scores?|marks?|standing)\b/i.test(q) && !/\b(need|if|calculated|made up|going|trend|up or down|breakdown|weights?|predict\w*|on track|due|missing|teachers?)\b/i.test(q)) only("list_classes", {});
+  // "how is my grade calculated", "what are the category weights": the breakdown, not a what-if the model made up
+  if (/\b(calculated|calculate[sd]?|weighted|weights?|weighting|breakdown|broken down|made up of|categories)\b/i.test(q) && /\b(grades?|class|categor\w*|weights?|weighting)\b/i.test(q) && !wi && !target && can("grade_breakdown")) only("grade_breakdown", {});
+  // "my best score in English", "the lowest grade in my AP class": assignments; "which class is my best": classes
+  const best = /\b(best|highest|top)\b/i.test(q), worst = /\b(worst|lowest)\b/i.test(q);
+  // "which class is my best" says it without "grade"
+  if ((best || worst) && aboutClasses && !/\b(scores?|grades?|marks?|gpa)\b/i.test(iq) && !has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" });
+  if ((best || worst) && /\b(scores?|grades?|marks?)\b/i.test(iq) && !/\bgpa\b/i.test(iq)) {
+    if (aboutClasses) { if (!has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" }); }
+    else if (!has("find_assignments")) only("find_assignments", { sort: best ? "highest" : "lowest", status: "graded" });
+    else for (const c of calls) if (c.name === "find_assignments") { c.args.sort = best ? "highest" : "lowest"; c.args.status = "graded"; }
+  }
+  // "which assignments have attachments": the assignments' own attachments, not the student's turn-ins
+  if (/\battach/i.test(q) && !/\b(submit|turned in|turn-?ins?|handed in|uploaded)/i.test(q) && can("find_assignments") && !has("open_item")) {
+    const keep = calls.find((c) => c.name === "find_assignments");
+    calls.splice(0, calls.length, { name: "find_assignments", args: { ...(keep?.args ?? {}), has_attachments: true } });
+  }
+  // "when is the unit 3 essay due", "how many days until the Unit 3 Exam": that assignment (its due date says how far off)
+  const m = q.match(/\bwhen (?:is|are|was|were) (?:the |my )?(.{3,60}?) due\b/i) ?? q.match(/\bhow (?:many days|long|much time)(?: is it| do i have)? (?:until|till|til|before) (?:the |my )?(.{3,60}?)(?: is)?(?: due)?\s*\??$/i);
+  if (m) only("find_assignments", { name: clean(m[1]) });
+  // "what do I have due this week": the assignments due then, soonest first
+  const win = /\bdue\b/i.test(iq) && !m ? (/\b(today|tonight)\b/i.test(iq) ? "today" : /\btomorrow\b/i.test(iq) ? "tomorrow" : /\bnext week\b/i.test(iq) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(iq) ? "this_week" : "") : "";
+  if (win && !calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins"].includes(c.name))) { const k = kindIn(iq); only("find_assignments", { due: win, sort: "soonest", ...(k ? { kind: k } : {}) }); }
+  // "what's the average of my quiz scores": worked out by our code, every graded one counted
+  if (/\b(average|mean)\b/i.test(q) && /\b(scores?|grades?|marks?|quiz(zes)?|tests?|exams?|assignments?|homework|labs?|essays?)\b/i.test(q) && !/\bgpa\b/i.test(q)) {
+    if (!has("find_assignments")) { const k = kindIn(q); only("find_assignments", { status: "graded", ...(k ? { kind: k } : {}) }); }
+    for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "calculate") calls.splice(i, 1);
+    for (const c of calls) if (c.name === "find_assignments") { c.args.average = true; c.args.status = "graded"; }
+  }
+  // the calendar answers a calendar question; "what's due next" on top of it is noise
+  if (/\b(calendar|events?|schedule)\b/i.test(q) && has("find_events")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "next_due") calls.splice(i, 1);
+  // "what do I have due this week": assignments, not the whole calendar too
+  if (/\bdue\b/i.test(q) && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
+  // no GPA unless it was asked about
+  const gpaAsked = /\b(gpa|grade point|overall|how am i doing)\b/i.test(q);
+  const hadGpa = has("get_gpa");
+  for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "get_gpa" && (!gpaAsked || calls.length > 1)) calls.splice(i, 1);
+  // "what are my grades" is the class list with each grade (the GPA wasn't asked for)
+  if (hadGpa && !calls.length && can("list_classes")) calls.push({ name: "list_classes", args: {} });
+  // the class list as an extra nobody asked for
+  if (calls.length > 1 && !/\b(class|classes|courses?|grades?|schedule|periods?)\b/i.test(q)) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "list_classes") calls.splice(i, 1);
+  // asking back only when nothing else was picked and the question doesn't name a class
+  if (calls.length > 1 || named.length) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "ask_back") calls.splice(i, 1);
+  // a class named in the question goes to every lookup that takes one
+  const WITH_CLASS = ["list_classes", "find_assignments", "find_events", "find_files", "find_materials", "find_turnins", "find_teachers", "find_updates", "open_item", "search", "find_drafts",
+    "recent_grades", "missing_work", "upcoming_tests", "next_due", "study_plan", "class_summary", "grade_breakdown", "what_it_takes", "what_if", "grade_trend", "teacher_comments",
+    "predicted_grades", "gpa_what_if", "check_turnin", "find_discussions"];
+  for (const c of calls) if (named.length === 1 && WITH_CLASS.includes(c.name) && !String(c.args.class ?? "").trim()) c.args.class = named[0];
+  // a follow-up about one class ("what if I get 45/60 on it?") keeps the class the question before it named
+  const before = !named.length && last ? classes.filter((c) => { const cw = words(c), lw = words(last.q); return cw.some((w) => lw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); }) : [];
+  const ONE = ["what_it_takes", "what_if", "grade_breakdown", "class_summary", "gpa_what_if"];
+  for (const c of calls) if (before.length === 1 && ONE.includes(c.name) && !String(c.args.class ?? "").trim()) c.args.class = before[0];
+  // a lookup about one class with no class to go on comes back "Which class?", and the model then makes the grades
+  // up: every class's grade when the question is about grades, otherwise ask which class
+  if (!named.length && !before.length) {
+    const blind = (c: Call) => ["class_summary", "grade_breakdown"].includes(c.name) && !String(c.args.class ?? "").trim();
+    if (calls.some(blind)) {
+      for (let i = calls.length - 1; i >= 0; i--) if (blind(calls[i])) calls.splice(i, 1);
+      if (!calls.length) {
+        if ((aboutClasses || /\b(grades?|doing|scores?|marks?|standing|classes|courses)\b/i.test(q)) && can("list_classes")) calls.push({ name: "list_classes", args: {} });
+        else if (can("ask_back")) calls.push({ name: "ask_back", args: { question: "Which class do you mean?" } });
+      }
+    }
+  }
+  // the same lookup twice is once
+  for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);
+}
+
+export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
   if (!questionAllowed(body.question)) return { error: "question_not_allowed" };
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
+  // the lookups first: the model picks one, our code runs it (reading only what it needs) and lists the result exactly
+  if (box && box.names.length && !body.rows.length) {
+    const now0 = deps.now ?? Date.now();
+    const say = deps.say ?? quiet;
+    const picked = await pickTools(deps.ai, body.question, body.history ?? [], now0, box, say);
+    if (picked && picked.calls.length) return answerFromTools(deps.ai, body, picked, box, left, now0, say);
+    if (picked && typeof source === "function") {
+      say({ status: "Reading your classes and assignments" });
+      const loaded = await source();
+      for (const st of loaded.steps) say({ step: st });
+      say({ status: "Writing the answer" });
+      const r = await answerFromPieces(deps, body, loaded.pieces, names, left);
+      return "error" in r ? r : { ...r, steps: [...picked.steps, ...loaded.steps, ...r.steps] };
+    }
+  }
+  const loaded = typeof source === "function" ? await source() : { pieces: source, steps: [] as AskStep[] };
+  const r = await answerFromPieces(deps, body, loaded.pieces, names, left);
+  return "error" in r ? r : { ...r, steps: [...loaded.steps, ...r.steps] };
+}
+
+/** Where the student turns on what Ask A.I. may read (Settings > A.I. Models > Ask A.I.). */
+export const ASK_SETTINGS_URL = "https://app.averages.io/IS/settings?section=ai&model=ask-ai";
+/** The answer when a question needs boxes that are off: which ones, and a link to turn them on. */
+export function turnOnAnswer(refusals: string[]): AnswerPart {
+  const labels = [...new Set(refusals.flatMap((t) => [...t.matchAll(/"(Read your [^"]+)"/g)].map((m) => m[1])))];
+  const link: AskRef = { title: "Ask A.I. settings", href: ASK_SETTINGS_URL, kind: "link" as Piece["kind"], sub: "Settings > A.I. Models > Ask A.I." };
+  if (!labels.length) return { text: refusals[0] ?? "Ask A.I. isn't allowed to read this.", sources: [link] };
+  const names = labels.map((l) => `"${l}"`);
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return { text: `To answer this, Ask A.I. needs ${list}, which ${labels.length === 1 ? "is" : "are"} off, so nothing was read. Turn ${labels.length === 1 ? "it" : "them"} on in Ask A.I. settings, then ask again.`, sources: [link] };
+}
+
+/** The agent's later rounds: at most this many in all, each with at most two more lookups. */
+export const MAX_ROUNDS = 3;
+/** A round of lookups needs at least this many Schoology requests left. */
+const ROUND_ROOM = 8;
+type Done = { call: Call; head: string; items: AskRef[]; more: number; facts: string[] };
+/** One result as the model reads it: the heading, the items with their details, and anything else worked out. */
+const asText = (r: Omit<Done, "call">) => [r.items.length ? `${r.head}:` : r.head, ...r.items.map((x) => `- ${x.title}${x.sub ? ` (${x.sub})` : ""}`), ...(r.more ? [`- and ${r.more} more`] : []), ...r.facts].join("\n");
+
+/**
+ * After a round of lookups the model sees what came back and may call more (open one of the results, do the grade
+ * math, try again with a class that exists): look, then look again, like an agent. It stops when it says DONE, when
+ * it calls nothing new, after MAX_ROUNDS, or when the Schoology budget runs low.
+ */
+async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, offered: string[], done: Done[], round: number, say: Say = quiet): Promise<{ calls: Call[]; step: AskStep }> {
+  say({ status: "Thinking" });
+  const messages = [
+    { role: "system", content: [
+      "You are Ask A.I., an assistant inside a student's school planner. You already looked things up for the student's question; the results are below.",
+      TODAY_LINE(now),
+      "If the results answer the question, reply with just DONE. Only if one more lookup is needed to answer it (open an item from the results to read all of it, work out a grade, do math, or try again because a filter was wrong or found nothing), call that tool.",
+      "Never repeat a lookup that already worked.",
+    ].join("\n") },
+    ...history.flatMap((t) => [{ role: "user", content: t.q }, { role: "assistant", content: t.a }]),
+    { role: "user", content: q },
+    { role: "assistant", content: `I looked up: ${done.map((d) => callText(d.call)).join(", ")}` },
+    { role: "user", content: `Results:\n${done.map((d) => asText(d).slice(0, 1500)).join("\n\n")}\n\nDONE, or call one tool?` },
+  ];
+  const tools = box.specs.filter((x) => offered.includes(specName(x)));
+  let r: any;
+  try { r = await ai.run(ASK_MODEL, { messages, tools, max_tokens: 200 }); } catch (e) {
+    console.error("[ask] next round failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+    return { calls: [], step: { title: "Checked the results", run: `AI.run("${ASK_MODEL}", …)`, out: ["the model couldn't be asked, so the answer uses what was found"] } };
+  }
+  const { calls: picked, raw } = parseCalls(r, box.names);
+  // new lookups only: a tool not used yet, or one used before that found nothing (tried again with other filters)
+  const calls = picked.filter((c) => !done.some((d) => callText(d.call) === callText(c)) && (!done.some((d) => d.call.name === c.name) || done.some((d) => d.call.name === c.name && !d.items.length))).slice(0, 2);
+  const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
+  return { calls, step: {
+    title: calls.length ? `Looked again (round ${round})` : "Checked the results",
+    run: `AI.run("${ASK_MODEL}", { messages: ${messages.length}, tools: [${offered.join(", ")}] })`,
+    out: [`200 OK${usageLine(r)}`, ...rawLines(raw), ...(raw.length && !calls.length ? ["nothing new to look up, so the answer uses what was found"] : []), ...(!raw.length ? [`"${said.slice(0, 80) || "DONE"}": the results answer it`] : [])],
+  } };
+}
+
+/** Every number in the text (12, 85.26, 3.32) that a reader could take for a fact. */
+const numbersIn = (t: string) => (t.match(/\d+(?:\.\d+)?/g) ?? []).map((x) => String(Number(x)));
+/** The answer only uses numbers it was given (the results, the question, today's date); a small count may be its own, an ordinal ("1st period") may not. */
+export function numbersOk(answer: string, given: string): boolean {
+  const known = new Set(numbersIn(given));
+  const ordinals = new Set((answer.match(/\d+(?=\s*(?:st|nd|rd|th)\b)/gi) ?? []).map((x) => String(Number(x))));
+  return numbersIn(answer).every((n) => known.has(n) || (Number(n) <= 3 && !ordinals.has(n)));
+}
+
+const COUNT_WORDS: Record<string, number> = { no: 0, zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const COUNTED = "assignments?|posts?|announcements?|messages?|tests?|exams?|quiz(?:zes)?|files?|classes|class|teachers?|items?|events?|things|grades?|scores?|essays?|labs?|projects?";
+/**
+ * What's wrong with an answer, if anything, beyond its numbers: it says there's nothing when the list has something, it
+ * counts differently from the list, it asks the student for data, it copies the list, or it talks about "the data".
+ */
+/** A class's current letter, as the class lookups write it ("Current grade C+ (78%)", "C+ = 2.3 · on track for B"). */
+const currentLetter = (sub: unknown) => { const m = /^(?:Current grade\s+)?([A-F][+-]?)(?=\s*(?:\(|=|$))/.exec(String(sub ?? "")); return m ? m[1] : null; };
+/** The letter a class is on track for ("... · on track for B", "On track for B+ (88%)"). */
+const aheadLetter = (sub: unknown) => { const m = /\bon track for ([A-F][+-]?)(?![A-Za-z0-9+-])/i.exec(String(sub ?? "")); return m ? m[1] : null; };
+const CLASS_SKIP = new Set(["honors", "class", "period", "advanced", "intro", "introduction", "section", "course"]);
+const classWords = (t: string) => t.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4 && !CLASS_SKIP.has(w));
+/** Same grade, or the answer rounds it to the letter ("B grades" for a B+). Never a different letter. */
+const sameLetter = (said: string, real: string) => said[0] === real[0] && (said.length === 1 || real.length === 1 || said === real);
+const LETTER = "([A-F][+-]?)(?![A-Za-z0-9+-])";
+const letterToken = (l: string) => new RegExp(`(?<![A-Za-z0-9])${l.replace(/[+]/g, "\\+")}(?![A-Za-z0-9+-])`);
+/**
+ * A letter grade the answer gives a class that isn't the one in the results ("solid B grades in ... Spanish 2A" when
+ * Spanish is a C+), or one that isn't anywhere in them (made up). "On track for ..." is checked against the predicted
+ * grade. Only where the answer ties a letter to class names. `seen` is the rest of the results' text (heads, facts).
+ */
+export function wrongLetter(answer: string, items: unknown[], seen = ""): string {
+  const classes = (items as any[]).filter((x) => x?.kind === "class" && typeof x.title === "string").map((x) => ({ title: x.title as string, words: classWords(x.title), now: currentLetter(x.sub), ahead: aheadLetter(x.sub) })).filter((c) => c.words.length);
+  const all = `${(items as any[]).map((x) => `${x?.title ?? ""} ${x?.sub ?? ""}`).join(" ")} ${seen}`;
+  const LIST = "(?=([^.!?;:]+))";   // read ahead, so "B+ in X, A in Y" ties both letters
+  const ties: { said: string; list: string; ahead: boolean }[] = [];
+  const AHEAD = /\b(on track|projected|projecting|heading|predicted|on pace)\b/i;
+  const HYPO = /\b(need|needs|to get|to reach|to earn|to keep|to raise|to bring|if|would|could|want|goal|aim)\b/i;
+  const found = new Set([...all.matchAll(/(?<![A-Za-z0-9])([A-F][+-]?)(?![A-Za-z0-9+-])/g)].map((m) => m[1]));
+  for (const sentence of answer.split(/(?<=[.!?;])\s+/)) {
+    // "you need 52/60 to get an A in ...", "it would be a B": a goal or a what-if, not a grade the student has
+    const tie = (m: RegExpMatchArray, said: string, list: string) => { const upTo = sentence.slice(0, (m.index ?? 0) + m[0].length); if (!HYPO.test(upTo)) ties.push({ said, list, ahead: AHEAD.test(upTo) }); };
+    for (const m of sentence.matchAll(new RegExp(`(?<![A-Za-z0-9])${LETTER}'?s?\\s+(?:grades?|averages?|marks?)\\s+in\\s+${LIST}`, "g"))) tie(m, m[1], m[2]);
+    for (const m of sentence.matchAll(new RegExp(`(?<![A-Za-z0-9])${LETTER}\\s+in\\s+${LIST}`, "g"))) tie(m, m[1], m[2]);
+    for (const m of sentence.matchAll(new RegExp(`\\bin\\s+([^.!?;:]+?)\\s+with\\s+(?:an?\\s+)?(?:solid\\s+|strong\\s+)?${LETTER}`, "g"))) tie(m, m[2], m[1]);
+    for (const m of sentence.matchAll(new RegExp(`(?:^|[,;]\\s*|\\band\\s+|\\bwhile\\s+|\\bbut\\s+)([^,.;!?]+?)\\s+(?:is|sits|stands)\\s+(?:currently\\s+|still\\s+)?(?:(?:on track|heading|projected|on pace)\\s+(?:for|to\\s+(?:be|get|end\\s+with))\\s+|at\\s+)(?:an?\\s+)?${LETTER}`, "g"))) tie(m, m[2], m[1]);
+  }
+  for (const { said, list, ahead } of ties) {
+    // the list stops where the sentence moves on ("..., while ...") or where the next letter starts ("B in X, A in Y")
+    const names = list.split(/\b(?:while|but|with|where|which|and you|so)\b|(?<![A-Za-z0-9])[A-F][+-]?(?![A-Za-z0-9+-])/)[0];
+    for (const part of names.split(/,|\band\b|&/)) {
+      const words = part.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4);
+      const hit = classes.filter((c) => c.words.some((cw) => words.some((w) => w.startsWith(cw) || cw.startsWith(w))));
+      const real = hit.map((c) => ({ c, l: ahead ? c.ahead : c.now })).filter((x) => x.l);
+      if (real.length && !real.some((x) => sameLetter(said, x.l!))) return `it says ${said} for ${real[0].c.title}, but the results show ${ahead ? "on track for " : ""}${real[0].l}`;
+    }
+    if (![...found].some((l) => sameLetter(said, l))) return `it gives ${said} as a grade, but no class in the results has ${said}`;
+  }
+  return "";
+}
+export function answerProblem(answer: string, results: { head: string; items: unknown[]; more: number; facts: string[] }[], given: string): string {
+  const total = results.reduce((t, r) => t + r.items.length + r.more, 0);
+  const listed = results.filter((r) => r.items.length);
+  const negative = results.some((r) => /\b(not|no|none|nothing|haven't|isn't|aren't|wasn't|n't)\b/i.test(`${r.head} ${r.items.map((x: any) => `${x?.title} ${x?.sub}`).join(" ")} ${r.facts.join(" ")}`));
+  if (total > 0 && listed.length && !negative && /^\s*(no\b|none\b|nothing\b|there (?:are|is) no\b|you (?:don't|do not|haven't|have not) (?:have )?(?:any|anything)\b|you have no\b)/i.test(answer))
+    return `it says there is nothing, but ${total} ${total === 1 ? "was" : "were"} found`;
+  if (/\b(please provide|could you (?:please )?(?:provide|share|give|tell)|i need more information|(?:don't|do not) have enough information|not enough information|provided (?:data|information)|in the data|no information about)\b/i.test(answer))
+    return "it asks the student for data instead of answering from the results";
+  if (/\s·\s/.test(answer)) return "it copies the list instead of answering in a sentence";
+  if (/(^|[.!?:]\s+)\[\d+\]\s/.test(answer)) return "it uses a citation number where a name belongs";
+  if (/\b(pieces?|the data|lookups?)\b/i.test(answer)) return "it talks about the lookups instead of the answer";
+  const counts = new Set(results.map((r) => r.items.length + r.more));
+  for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}?(${COUNTED})\\b`, "gi"))) {
+    const n = /\d/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()];
+    if (n === 0 || counts.has(n)) continue;
+    const stem = m[2].toLowerCase().slice(0, 4);
+    if (new RegExp(`\\b${n}\\s+(?:[a-z-]+\\s+){0,2}?(?:${stem}\\w*|due)\\b`, "i").test(given)) continue;
+    return `it says ${m[1]} ${m[2]}, but the list has ${[...counts].join(" or ")}`;
+  }
+  // "what do I need to get an A" when every way is out of reach: the answer has to say so
+  const subs = results.flatMap((r) => r.items.map((x: any) => String(x?.sub ?? "")));
+  if (subs.length && subs.every((t) => /^Out of reach\b/.test(t)) && !/\b(out of reach|not possible|impossible|isn't possible|can'?t|cannot|won't|wouldn't be enough|not enough|no way|unreachable)\b/i.test(answer))
+    return "it says the grade can be reached, but every way in the results is out of reach";
+  return wrongLetter(answer, results.flatMap((r) => r.items), results.map((r) => `${r.head} ${r.facts.join(" ")}`).join(" "));
+}
+/** Hi-there openers and the like come off: the answer starts with the answer. */
+const unGreet = (t: string) => { const s = t.replace(/^\s*(?:hey|hi|hello)(?:\s+there)?\s*[!,.]\s*/i, ""); return s.charAt(0).toUpperCase() + s.slice(1); };
+
+async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean }, box: AskToolbox, left: number, now: number, say: Say = quiet): Promise<AskResult> {
+  const history = body.history ?? [];
+  const done: Done[] = [];
+  const steps: AskStep[] = [...picked.steps];
+  const runOne = async (c: Call) => { say({ status: `Running ${c.name}` }); const r = await box.run(c.name, c.args); done.push({ call: c, ...r }); steps.push(r.step); say({ step: r.step }); };
+  for (const c of picked.calls) await runOne(c);
+  // a question back to the student is the whole answer
+  if (done.length === 1 && done[0].call.name === "ask_back") return answerAllowed(done[0].head) ? { parts: [{ text: done[0].head, sources: [] }], refs: [], steps, remaining: left } : { error: "question_not_allowed" };
+  for (let round = 2; round <= MAX_ROUNDS; round++) {
+    // the question's own words settled the lookup and it found something: nothing more to look up
+    if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length)) {
+      steps.push({ title: "Checked the results", run: "", out: ["the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
+      say({ step: steps[steps.length - 1] });
+      break;
+    }
+    if (box.left && box.left() < ROUND_ROOM) { steps.push({ title: "Stopped looking", run: "", out: [`only ${box.left()} Schoology requests left for this question, so the answer uses what was found`] }); break; }
+    const next = await nextRound(ai, body.question, history, now, box, picked.offered, done, round, say);
+    steps.push(next.step);
+    say({ step: next.step });
+    if (!next.calls.length) break;
+    for (const c of next.calls) await runOne(c);
+  }
+  // a lookup that found nothing and was then tried again successfully isn't shown
+  const shown = done.filter((d, i) => d.items.length || !done.slice(i + 1).some((e) => e.call.name === d.call.name && e.items.length) && !done.some((e) => e !== d && e.items.length && d.head.startsWith("No class matches")));
+  // the model sees exactly what was found and writes the answer above the list
+  const items = shown.flatMap((r) => r.items);
+  const pieces: Piece[] = items.map((x, i) => ({ id: `t${i}`, kind: x.kind, title: x.title, text: x.sub, href: x.href, sub: x.sub }));
+  const worked = shown.map(asText).join("\n");
+  const few = items.length <= 2 && shown.every((r) => !r.more);
+  // what Ask A.I. wasn't allowed to read is said as it is, by our code (the model would guess or ask for the data)
+  const REFUSED = /isn't allowed to read this|weren't shared with Ask A\.I\./;
+  const refusals = [...new Set(shown.flatMap((r) => [r.head, ...r.facts]).filter((t) => REFUSED.test(t)))];
+  const gradesAsked = /\b(grades?|scores?|marks?|gpa|percent|doing)\b/i.test(body.question);
+  if (refusals.length && (shown.every((r) => REFUSED.test(r.head)) || (gradesAsked && refusals.some((t) => /^Grades weren't shared/.test(t))))) {
+    const lead = turnOnAnswer(shown.every((r) => REFUSED.test(r.head)) ? refusals : refusals.filter((t) => /^Grades weren't shared/.test(t)));
+    steps.push({ title: "Wrote the answer", run: "", out: [lead.text, `→ ${ASK_SETTINGS_URL}`, "Ask A.I. wasn't allowed to read what the question needs, so our code says which box to turn on (the model wasn't asked)"] });
+    const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
+    return { parts: [lead, ...list], refs: [...lead.sources, ...items], steps, remaining: left };
+  }
+  say({ status: "Writing the answer" });
+  const given = `${worked}\n${body.question}\n${history.map((t) => t.q).join("\n")}\n${TODAY_LINE(now)} ${new Date(now).getUTCFullYear()}`;
+  // the answer is checked against what was found: its numbers, its counts, "none" when there are some, no asking for data
+  const problem = (t: string) => (!numbersOk(t, given) ? "it uses a number that wasn't found" : answerProblem(t, shown, given));
+  let out = await askGranite(ai, body.question, pieces, body.lang, history, undefined, null, now, worked, few);
+  let lead = out?.text ? unGreet(leadIn(out.text)) : "";
+  let checked = "";
+  const wrong = lead ? problem(lead) : "";
+  // once more if it's wrong (told what was wrong), then the list alone
+  if (!lead || wrong) {
+    if (lead) checked = `"${lead.slice(0, 100)}": ${wrong}, so it was written again`;
+    out = await askGranite(ai, body.question, pieces, body.lang, history, undefined, null, now, wrong ? `${worked}\n(An earlier answer was wrong: ${wrong}. Answer from the results above.)` : worked, few);
+    lead = out?.text ? unGreet(leadIn(out.text)) : "";
+    const still = lead ? problem(lead) : "";
+    if (still) { checked += `${checked ? "; " : ""}"${lead.slice(0, 100)}": ${still}, so only the list is shown`; lead = ""; }
+  }
+  if (out && out.text && !answerAllowed(out.text)) return { error: "question_not_allowed" };
+  const listParts: AnswerPart[] = shown.flatMap((r) => [
+    // the heading says what was looked up, with the exact count
+    ...(r.items.length || !lead ? [{ text: r.items.length ? `${r.head}:` : r.head, sources: [] }] : []),
+    ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true })),
+    ...(r.more ? [{ text: `and ${r.more} more`, sources: [] }] : []),
+  ]);
+  const leadParts = lead ? answerParts(lead, pieces) : [];
+  if (!leadParts.length && !listParts.length) return { error: "ask_unavailable" };
+  steps.push({
+    title: "Wrote the answer",
+    run: `AI.run("${ASK_MODEL}", { messages: ${2 + history.length * 2}, max_tokens: ${MAX_TOKENS_OUT} })`,
+    out: out ? [`200 OK${out.tokensIn !== undefined ? ` · ${out.tokensIn.toLocaleString("en-US")} tokens in · ${(out.tokensOut ?? 0).toLocaleString("en-US")} out` : ""}`, ...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14), ...(checked ? [`checked: ${checked}`] : ["checked: every number and count in it matches what was found"])] : ["no answer from the model; the list is shown as it was found"],
+  });
+  return { parts: [...leadParts, ...listParts], refs: items, steps, remaining: left };
+}
+
+async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: number }, body: AskBody, pieces: Piece[], names: string[], left: number): Promise<AskResult> {
   const clean = scrubPieces(pieces, names);
   const sent = body.rows.length ? verifyRows(body.rows, clean) : [];
   // a follow-up ("and in Biology?") is searched together with the question before it
@@ -423,11 +976,14 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   // a follow-up keeps the order of the question it follows ("and the highest?" asks its own)
   const order = orderFor(body.question) ?? (last ? orderFor(last.q) : null);
   const cut = cutFor(body.question) ?? (last && !orderFor(body.question) ? cutFor(last.q) : null);
-  const chosen = sortPieces(sent.length ? sent : await rankPieces(deps.ai, search, clean, MAX_PIECES_IN_PROMPT, now), order, now);
+  const ranked: { embedded: number; dims?: number } = { embedded: 0 };
+  const chosen = sortPieces(sent.length ? sent : await rankPieces(deps.ai, search, clean, MAX_PIECES_IN_PROMPT, now, ranked), order, now);
   const overview = { classes: clean.filter((p) => p.kind === "class").length, assignments: clean.filter((p) => p.kind === "assignment").length };
   const groups = digestGroups(clean, order, now, 8, body.question, cut);
   const worked = digest(clean, order, now, 8, body.question, cut);
-  const out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
+  let out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
+  // nothing left to show once the citations are out ("[1][2][3]"): asked once more
+  if (!groups.length && out?.text && !answerParts(out.text, chosen).length) out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
   if (out === null || !out.text) return { error: "ask_unavailable" };
   if (!answerAllowed(out.text)) return { error: "question_not_allowed" };
   const nC = chosen.filter((p) => p.kind === "class").length, nA = chosen.length - nC;
@@ -435,8 +991,14 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   if (clean.length) {
     steps.push({
       title: "Picked what fits your question",
-      run: `search "${search.slice(0, 80)}${search.length > 80 ? "…" : ""}"`,
+      // what actually ran: the word match over everything read, then the embedding model when there was more than fits
+      run: [
+        sent.length ? `check ${sent.length} rows from this page` : `search ${clean.length} pieces for "${search.slice(0, 80)}${search.length > 80 ? "…" : ""}"`,
+        ...(ranked.embedded ? [`AI.run("${EMBED_MODEL}", { text: [question, …${ranked.embedded} pieces] })`] : []),
+        ...(order ? [`sort ${order === "soon" ? "by due date" : `by score, ${order === "low" ? "lowest" : "highest"} first`}${cut ? `, keep ${CUT_WORDS[cut.op](cut.pct).replace(/^of /, "")}` : ""}`] : []),
+      ].join("\n"),
       out: [
+        ...(ranked.embedded ? [`200 OK · ${ranked.embedded + 1} vectors of ${ranked.dims} numbers (the question and each piece)`] : []),
         `Kept ${chosen.length} of ${clean.length}: ${nC} ${nC === 1 ? "class" : "classes"}, ${nA} ${nA === 1 ? "assignment" : "assignments"}`,
         ...(order ? [order === "soon" ? "Sorted by due date, soonest first" : order === "low" ? "Sorted by score, lowest first" : "Sorted by score, highest first"] : []),
         ...(worked ? worked.split("\n").filter((l) => !l.startsWith("- ")).map((l) => l.replace(/:$/, "")) : []),
@@ -445,8 +1007,13 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   }
   steps.push({
     title: "Wrote the answer",
-    run: "IBM Granite 4.0 Micro, on Cloudflare",
-    out: out.tokensIn !== undefined ? [`${out.tokensIn.toLocaleString("en-US")} tokens read · ${(out.tokensOut ?? 0).toLocaleString("en-US")} written`] : [],
+    run: `AI.run("${ASK_MODEL}", { messages: ${2 + history.length * 2}, max_tokens: ${MAX_TOKENS_OUT} })`,
+    // what the model sent back, as it came (before citations are taken out and the list is added)
+    out: [
+      `200 OK${out.tokensIn !== undefined ? ` · ${out.tokensIn.toLocaleString("en-US")} tokens in · ${(out.tokensOut ?? 0).toLocaleString("en-US")} out` : ""}`,
+      ...out.text.slice(0, 1200).split(/\n+/).filter(Boolean).slice(0, 14),
+      ...(out.text.length > 1200 ? ["…"] : []),
+    ],
   });
   // a list question: the model's lead-in, then the exact list (each line linked to its item)
   const listParts: AnswerPart[] = groups.flatMap((g) => [
@@ -459,7 +1026,9 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number }
   // with a list under it, the model's part is the lead-in only: its first two sentences
   // (a sentence ends at . ! ? before the end or a space and a new sentence, so "71.43%" and "Ch. 2" stay whole)
   const lead = listParts.length ? leadIn(out.text) : out.text;
-  return { parts: [...answerParts(lead, chosen), ...listParts], refs, steps, remaining: left };
+  const parts = [...answerParts(lead, chosen), ...listParts];
+  if (!parts.length) return { error: "ask_unavailable" };
+  return { parts, refs, steps, remaining: left };
 }
 
 type Raw = Record<string, any>;

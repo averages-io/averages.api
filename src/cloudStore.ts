@@ -8,6 +8,7 @@ import {
   type CloudConnectEnv,
   type CloudToken,
   type ConnectOptions,
+  type DriveDraft,
   type FinishResult,
   type TokenOptions,
 } from "./cloudConnect.ts";
@@ -37,5 +38,17 @@ export class CloudStore extends DurableObject<CloudConnectEnv> {
   }
   disconnect(uid: string, app: CloudApp, opts: { revokeShared?: boolean } = {}): Promise<void> {
     return this.account.disconnect(uid, app, opts);
+  }
+  driveDrafts(): Promise<DriveDraft[]> {
+    return this.account.driveDrafts();
+  }
+  saveDriveDrafts(list: DriveDraft[]): Promise<number> {
+    return this.account.saveDriveDrafts(list);
+  }
+  removeDriveDraft(fileId: string): Promise<boolean> {
+    return this.account.removeDriveDraft(fileId);
+  }
+  forgetDriveDrafts(): Promise<void> {
+    return this.account.forgetDriveDrafts();
   }
 }

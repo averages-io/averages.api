@@ -250,5 +250,19 @@ console.log("\nsynced settings keep the added calendar dates (2026-11-26)");
   check("and stays empty", d?.settings?.calendarDates, []);
 }
 
+console.log("\nsynced settings carry Ask A.I.'s Authorize choices (2026-12-04)");
+{
+  const put = async (settings: unknown) => json(await call("PUT", "/sync/settings", { cookie: bob, type: "application/json", body: new TextEncoder().encode(JSON.stringify({ settings })) }));
+  const on = { on: true, perms: [true, true, false, true] };
+  const a = await put({ settingsOptions: {}, askAi: on });
+  check("authorized on one device: saved", a?.settings?.askAi, on);
+  const b = await put({ settingsOptions: { potatoMode: true } });
+  check("a page without the field (Windowed Settings): kept", [b?.settings?.askAi, b?.settings?.settingsOptions?.potatoMode], [on, true]);
+  const c = await put({ settingsOptions: {}, askAi: { on: false, perms: [] } });
+  check("turned off: saved as off", c?.settings?.askAi, { on: false, perms: [] });
+  const d = await json(await call("GET", "/sync/settings", { cookie: bob }));
+  check("and another device reads it back", d?.settings?.askAi, { on: false, perms: [] });
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

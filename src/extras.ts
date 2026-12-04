@@ -138,7 +138,7 @@ export function adaptPeople(platform: "schoology" | "classroom", courses: ExtraC
   return { platform, TEACHERS, CONTACTS, courseTeachers, needsPermission, partial };
 }
 
-export async function fetchSchoologyPeople(uid: string, creds: Credentials): Promise<PeopleAnswer> {
+export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts: { emails?: boolean } = {}): Promise<PeopleAnswer> {
   const courses = await schoologyCourses(uid, creds);
   const byCourse: Record<string, Teacher[] | null> = {};
   await runPool(courses, SCHOOLOGY_CONCURRENCY, async (course) => {
@@ -150,8 +150,9 @@ export async function fetchSchoologyPeople(uid: string, creds: Credentials): Pro
   });
   const answer = adaptPeople("schoology", courses, byCourse);
   // Teachers' school emails: Schoology shows a student their teachers' primary email on the profile (GET /users/{id}),
-  // when the teacher's privacy allows it. Only what Schoology already shows them; empty otherwise.
-  await runPool(answer.CONTACTS.slice(0, 12), SCHOOLOGY_CONCURRENCY, async (c) => {
+  // when the teacher's privacy allows it. Only what Schoology already shows them; empty otherwise. (Ask A.I. skips these
+  // reads unless the question asks how to reach a teacher.)
+  if (opts.emails !== false) await runPool(answer.CONTACTS.slice(0, 12), SCHOOLOGY_CONCURRENCY, async (c) => {
     try {
       const u: any = await schoologyGet(`/users/${c.id}`, creds);
       if (String(u?.uid ?? u?.id ?? "") === c.id) c.email = schoolEmail(u?.primary_email);

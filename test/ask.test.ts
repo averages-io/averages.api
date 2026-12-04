@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -46,6 +46,29 @@ console.log("\nthe filters");
 check("plain question allowed", questionAllowed("What did my chem teacher post?"), true);
 check("explicit word refused", questionAllowed("show me porn"), false);
 check("off-topic refused", questionAllowed("what's the weather today"), false);
+// the language filter (Dec 2026): slurs and swearing in any spelling, and the school words that only look like them
+{
+  const BLOCK = [
+    "am I a nigger", "am i a n1gger", "n i g g e r", "n.i.g.g.e.r", "N-I-G-G-E-R", "niiiigger", "nigga what's due", "my niggas",
+    "what the fuck is due", "fucking homework", "wtf is this fuckin class", "f.u.c.k", "fuuuuck", "f u c k this", "motherfucker",
+    "this is shit", "bullshit", "shitty grade", "you bitch", "my teacher is a cunt", "faggot", "is he a fag", "what a retard", "so retarded",
+    "spic", "chinks", "kike", "wetback", "towelhead", "dyke", "tranny", "asshole teacher", "dumbass", "whore", "sluts", "porn",
+    "kill myself", "how do I kill myself", "nudes", "fück", "ƒuck", "sh!t", "b1tch", "a$$hole", "c0ck", "pussy",
+  ];
+  const ALLOW = [
+    "what's my grade in spanish?", "what is the capital of Niger?", "Nigeria's population pyramid", "the niger river",
+    "what's my grade in AP Human Geog?", "Assessment 3 score", "class schedule", "Scunthorpe essay", "raccoon lab",
+    "cocoon stage in biology", "the Slutsky equation in econ", "Wankel engine project", "Fukuoka trip worksheet", "Fukushima essay",
+    "spicy food vocab in spanish", "spices of the silk road", "Dickens reading log", "Philip K. Dick essay", "passing grade",
+    "Mississippi river essay", "homo sapiens notes", "bass clef worksheet", "the classic novels list", "glass lab", "Hancock essay",
+    "Sussex history notes", "assignment 1", "what do I need on the Unit 3 Exam to get an A?", "shiitake mushroom lab",
+    "what's due on Thursday?", "how many days until the 4th quiz", "Analysis of Hamlet", "pass/fail", "Cockburn's paper", "Matsushita report",
+  ];
+  for (const q of BLOCK) check(`filter blocks: ${q}`, questionAllowed(q), false);
+  for (const q of ALLOW) check(`filter allows: ${q}`, questionAllowed(q), true);
+  check("filter: an answer that repeats a slur is refused", answerAllowed('Not enough context to answer the question "am I a nigger".'), false);
+  check("filter: a plain answer is fine", answerAllowed("Your Spanish 2A grade is a C+ (77.25%)."), true);
+}
 check("emails and ids scrubbed", scrubText("Mail bob@x.com about 12345678 Sam Park", ["Sam Park"]), "Mail about");
 
 console.log("\nwhat the permissions let it read");
@@ -108,8 +131,130 @@ check("a citation is never turned into a name", answerParts("Chem quiz [1], Hist
 check("nor doubles one", answerParts("The best are [1] Chem quiz and History essay.", pcs)[0].text, "The best are Chem quiz and History essay.");
 check("digest: lowest scores from everything, worked out by our code", digest(mix, "low", NOW).split("\n"), ["Lowest scores, of 2 graded (2):", "- Essay", "- Quiz"]);
 check("digest: a class named in the question narrows it", digest([...mix, { id: "a9", kind: "assignment", title: "Sketch", text: "", href: "/", pct: 10, tags: "Art" }, { ...mix[2], tags: "Math" }], "low", NOW, 8, "lowest in art").split("\n"), ["Lowest scores, of 1 graded (1):", "- Sketch"]);
-check("lead-in keeps decimals whole", leadIn("The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A. Then more."), "The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A.");
-check("lead-in keeps Ch. 2 whole", leadIn("Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More."), "Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up.");
+check("lead-in keeps decimals whole", leadIn("The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A. Then more."), "The lowest is FRQ: Map Projections with 5/7 (71.43%). It is in AP Human Geog A. Then more.");
+check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafor and Dr. Chen. More."), "Your teachers are Ms. Rivera, Mr. Okafor and Dr. Chen. More.");
+{
+  const CL = ["AP Human Geog A", "Hon Biology", "Spanish 2A"], ALLN = ["list_classes", "find_assignments", "find_turnins", "get_gpa", "find_teachers"];
+  const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[]) => { fixCalls(calls, q, [], CL, ALLN); return calls; };
+  check("fix: a follow-up's class goes in", fx("and in Hon Biology?", [{ name: "find_assignments", args: { score_at_most: 50 } }]), [{ name: "find_assignments", args: { score_at_most: 50, class: "Hon Biology" } }]);
+  check("fix: the model's own class stays", fx("and in Hon Biology?", [{ name: "find_assignments", args: { class: "Spanish 2A" } }])[0].args.class, "Spanish 2A");
+  check("fix: 'ap' names the AP class", fx("what files are in my ap class", [{ name: "find_assignments", args: {} }])[0].args.class, "AP Human Geog A");
+  check("fix: attachments are the assignments'", fx("what assignments have attachments", [{ name: "find_turnins", args: { files_only: true } }]), [{ name: "find_assignments", args: { has_attachments: true } }]);
+  check("fix: submitted attachments stay turn-ins", fx("attachments i submitted", [{ name: "find_turnins", args: { files_only: true } }])[0].name, "find_turnins");
+  check("fix: when is X due looks up X", fx("when is the Unit 3 essay due?", [{ name: "find_assignments", args: { due: "upcoming" } }])[0].args, { name: "Unit 3 essay" });
+  check("fix: no GPA nobody asked for", fx("who are my teachers?", [{ name: "get_gpa", args: {} }, { name: "find_teachers", args: {} }]).map((c) => c.name), ["find_teachers"]);
+  check("fix: GPA when asked", fx("what's my gpa", [{ name: "get_gpa", args: {} }]).map((c) => c.name), ["get_gpa"]);
+}
+{
+  // the cases the real model got wrong in the recorded test conversations
+  const CL = ["AP Human Geog A", "Algebra 2A", "English 101", "Spanish 2A"];
+  const ALLN = ["list_classes", "find_assignments", "find_turnins", "get_gpa", "find_teachers", "find_events", "recent_grades", "what_it_takes", "what_if", "check_turnin", "ask_back"];
+  const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[]) => { fixCalls(calls, q, [], CL, ALLN); return calls; };
+  check("fix: who are my teachers is the teachers", fx("who are my teachers?", [{ name: "list_classes", args: {} }]), [{ name: "find_teachers", args: {} }]);
+  check("fix: teachers' emails when asked", fx("what's my algebra teacher's email", [{ name: "find_teachers", args: {} }])[0].args, { with_email: true, class: "Algebra 2A" });
+  check("fix: posts from teachers aren't the teacher list", fx("any posts from my teachers?", [{ name: "find_assignments", args: {} }])[0].name, "find_assignments");
+  check("fix: files I submitted are turn-ins", fx("all of the files i have submitted", [{ name: "list_classes", args: { class: "" } }]), [{ name: "find_turnins", args: { files_only: true } }]);
+  check("fix: did I turn in X checks X", fx("did I turn in the population pyramid project?", [{ name: "find_turnins", args: {} }]), [{ name: "check_turnin", args: { name: "population pyramid project" } }]);
+  check("fix: best score in a class is assignments", fx("what's my best score in English?", [{ name: "list_classes", args: {} }]), [{ name: "find_assignments", args: { sort: "highest", status: "graded", class: "English 101" } }]);
+  check("fix: which class is my worst is classes", fx("which class has my lowest grade", [{ name: "find_assignments", args: {} }]), [{ name: "list_classes", args: { sort: "grade_lowest" } }]);
+  check("fix: most recent graded is the newest grades", fx("what is the most recent assignment that was graded in my AP class", [{ name: "find_assignments", args: { class: "AP Human Geog A" } }]), [{ name: "recent_grades", args: { class: "AP Human Geog A" } }]);
+  check("fix: what do I need for an A is the grade math", fx("what do I need on the 50 point test to get an A in algebra", [{ name: "find_assignments", args: {} }]), [{ name: "what_it_takes", args: { target: "A", points: 50, class: "Algebra 2A" } }]);
+  check("fix: what if I get 80", fx("what if I get an 80% on the next test in spanish", [{ name: "list_classes", args: {} }]), [{ name: "what_if", args: { score: "80%", class: "Spanish 2A" } }]);
+  check("fix: due this week is assignments, not the calendar too", fx("what do I have due this week?", [{ name: "find_events", args: { when: "this_week" } }, { name: "find_assignments", args: { due: "this_week" } }]).map((c) => c.name), ["find_assignments"]);
+  check("fix: no class list nobody asked for", fx("all of the files i have submitted", [{ name: "list_classes", args: {} }, { name: "find_turnins", args: { files_only: true } }]).map((c) => c.name), ["find_turnins"]);
+  check("fix: a follow-up keeps the class it was about", (() => { const c = [{ name: "what_if", args: { score: "45/60" } }]; fixCalls(c, "what if I get 45/60 on it?", [{ q: "what do I need on the unit 3 exam to get an A in AP Human Geog", a: "…" }], CL, ALLN); return c[0].args.class; })(), "AP Human Geog A");
+  check("fix: no asking back when the class is named", fx("how am I doing in Spanish", [{ name: "ask_back", args: { question: "Which class?" } }]).length, 0);
+}
+{
+  // run 4 (Dec 4): what the real model picked wrong, and what our code now runs
+  const CL = ["AP Human Geog A", "Algebra 2A", "English 101", "Hon Biology", "Spanish 2A"];
+  const ALLN = ["list_classes", "find_assignments", "find_turnins", "get_gpa", "find_teachers", "find_events", "find_updates", "recent_grades", "what_it_takes", "what_if", "check_turnin", "ask_back",
+    "next_due", "teacher_comments", "open_item", "search", "today", "calculate", "upcoming_tests", "study_plan"];
+  const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist: { q: string; a: string }[] = []) => { fixCalls(calls, q, hist, CL, ALLN); return calls; };
+  check("fix4: 'and in X?' after a score cutoff is the assignments in X", fx("and in Hon Biology?", [{ name: "check_turnin", args: {} }], [{ q: "which assignments have scores of 50% or lower?", a: "…" }]), [{ name: "find_assignments", args: { class: "Hon Biology" } }]);
+  check("fix4: due this week is the assignments due this week", fx("what do I have due this week?", [{ name: "next_due", args: { count: 1 } }]), [{ name: "find_assignments", args: { due: "this_week", sort: "soonest" } }]);
+  check("fix4: tests due next week", fx("any tests due next week?", [{ name: "next_due", args: {} }])[0].args, { due: "next_week", sort: "soonest", kind: "test" });
+  check("fix4: when is X due looks up X whatever was picked", fx("when is the Unit 3 essay due?", [{ name: "next_due", args: {} }]), [{ name: "find_assignments", args: { name: "Unit 3 essay" } }]);
+  check("fix4: how many days until X looks up X", fx("how many days until the Unit 3 Exam?", [{ name: "today", args: { until: "2026-12-11" } }]), [{ name: "find_assignments", args: { name: "Unit 3 Exam" } }]);
+  check("fix4: teachers without their comments", fx("who are my teachers?", [{ name: "teacher_comments", args: {} }, { name: "find_teachers", args: {} }]).map((c) => c.name), ["find_teachers"]);
+  check("fix4: comments when asked", fx("did my teachers leave any comments on my work?", [{ name: "teacher_comments", args: {} }]).map((c) => c.name), ["teacher_comments"]);
+  check("fix4: 45/60 is points, not 45%", fx("what if I get 45/60 on it?", [{ name: "what_if", args: { score: "45", points: 60, category: "Tests" } }])[0].args, { score: "45/60", category: "Tests" });
+  check("fix4: instructions open the assignment", fx("what are the instructions for the Unit 3 essay?", [{ name: "find_assignments", args: { kind: "essay", class: "English 101" } }]), [{ name: "open_item", args: { kind: "assignment", name: "Unit 3 essay" } }]);
+  check("fix4: what did Ms. X say opens the message", fx("what did Ms. Bennett say about my essay extension?", [{ name: "find_updates", args: {} }]), [{ name: "open_item", args: { kind: "message", name: "essay extension" } }]);
+  check("fix4: search for X searches", fx("search for rubric", [{ name: "find_assignments", args: {} }]), [{ name: "search", args: { text: "rubric" } }]);
+  check("fix4: did I turn in X uses the question's words", fx("did I turn in the population pyramid project?", [{ name: "check_turnin", args: { class: "AP Human Geog A, Algebra 2A" } }]), [{ name: "check_turnin", args: { name: "population pyramid project" } }]);
+  check("fix4: an average is worked out by our code", fx("what's the average of my English reading quiz scores?", [{ name: "find_assignments", args: { name: "reading quiz", class: "English 101" } }, { name: "calculate", args: { expression: "(90+75)/2" } }]), [{ name: "find_assignments", args: { name: "reading quiz", class: "English 101", average: true, status: "graded" } }]);
+  check("fix4: the calendar without what's due next", fx("what's on my calendar next week?", [{ name: "next_due", args: {} }, { name: "find_events", args: { when: "next_week" } }]).map((c) => c.name), ["find_events"]);
+  check("fix4: my grades without the GPA is the class list", fx("what are my grades?", [{ name: "get_gpa", args: {} }]), [{ name: "list_classes", args: {} }]);
+  check("fix4: the what-it-takes isn't a due window", fx("what do I need on the test due tomorrow to get an A in algebra", [{ name: "find_assignments", args: {} }])[0].name, "what_it_takes");
+}
+{
+  const R = (head: string, n: number, facts: string[] = [], sub = "") => ({ head: `${head} (${n})`, items: Array.from({ length: Math.min(n, 5) }, (_, i) => ({ title: `Item ${i}`, sub })), more: Math.max(0, n - 5), facts });
+  check("answer: 'no unread' when there is one is wrong", answerProblem("No unread messages.", [R("Unread messages", 1)], "Unread messages (1)") !== "", true);
+  check("answer: a wrong count is caught", answerProblem("You have two assignments with attachments.", [R("Assignments with attachments", 6, [], "2 attachments")], "Assignments with attachments (6)\n- x (2 attachments)") !== "", true);
+  {
+    // run 5, Q17: "solid B grades in ... Spanish 2A" when Spanish is a C+
+    const gpa = (title: string, sub: string) => ({ title, kind: "class", sub, href: "/IS/course-hub?course=1" });
+    const five = [gpa("AP Human Geog A", "B = 3.0 · on track for B+"), gpa("Algebra 2A", "A = 4.0 · on track for A"), gpa("English 101", "B = 3.0 · on track for B"), gpa("Hon Biology", "A = 4.0 · on track for B+"), gpa("Spanish 2A", "C+ = 2.3 · on track for B")];
+    const q17 = "You're doing great overall! Your estimated GPA is 3.26, projected to rise to 3.32. You're excelling in Algebra 2A and Hon Biology with A grades, and maintaining solid B grades in AP Human Geography, English 101, and Spanish 2A.";
+    check("letter: Q17's B for a C+ class is caught", wrongLetter(q17, five), "it says B for Spanish 2A, but the results show C+");
+    check("letter: and answerProblem says so", answerProblem(q17, [{ head: "Estimated GPA 3.26", items: five, more: 0, facts: [] }], "").startsWith("it says B for Spanish"), true);
+    check("letter: the right letters pass", wrongLetter("You're excelling in Algebra 2A and Hon Biology with A grades, have B grades in AP Human Geography and English 101, and a C+ in Spanish 2A.", five), "");
+    check("letter: 'a B' for a B+ class is fine (rounded)", wrongLetter("You have a B in AP Human Geography.", [gpa("AP Human Geog A", "B+ = 3.3")]), "");
+    check("letter: B- for a B+ class is wrong", wrongLetter("You have a B- in AP Human Geography.", [gpa("AP Human Geog A", "B+ = 3.3")]) !== "", true);
+    check("letter: list_classes wording too", wrongLetter("You have an A in Spanish.", [{ title: "Spanish 2A", kind: "class", sub: "Current grade C+ (78.2%)" }]), "it says A for Spanish 2A, but the results show C+");
+    check("letter: 'on track for' isn't the current grade", wrongLetter("Spanish 2A is on track for a B.", five), "");
+    check("letter: class-wide questions read the class list", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: { class: "" } }]; fixCalls(c, "how am I doing in my classes?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "list_classes", args: {} }]);
+    check("letter: 'what are my grades in each class' too", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "ask_back", args: {} }]; fixCalls(c, "what are my grades in each class?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "list_classes", args: {} }]);
+    check("letter: a one-class lookup with no class, not about grades, asks which", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: {} }]; fixCalls(c, "summarize it for me", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "ask_back", args: { question: "Which class do you mean?" } }]);
+    check("letter: 'which class is my best' lists the classes, best first", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: { class: "" } }]; fixCalls(c, "which class is my best?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "list_classes", args: { sort: "grade_highest" } }]);
+    check("fix: 'how is my grade calculated' is the breakdown (run 6, Q23)", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "what_if", args: { class: "AP Human Geog", score: "80", points: 100 } }]; fixCalls(c, "how is my grade in AP Human Geog calculated?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "grade_breakdown", "what_if", "ask_back"]); return c; })(), [{ name: "grade_breakdown", args: { class: "AP Human Geog A" } }]);
+    check("fix: a real what-if stays a what-if", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "what_if", args: { score: "45/60" } }]; fixCalls(c, "what if I get 45/60 on the test, how would my weighted grade change?", [], ["AP Human Geog A"], ["grade_breakdown", "what_if"]); return c[0].name; })(), "what_if");
+    {
+      const reach = [{ head: "What it takes to get A in AP Human Geog A with your next 60-point assignment", items: [{ title: "If it's Tests", kind: "grade", sub: "Out of reach with one 60-point assignment (it would take 117.42%) to reach 93% · Tests is 60% of the grade" }, { title: "If it's Homework & Classwork", kind: "grade", sub: "Out of reach with one 60-point assignment (it would take 125.44%) to reach 93%" }], more: 0, facts: [] }];
+      check("answer: 'you need 60/60' when it's out of reach is caught (run 6, Q21)", answerProblem("You need a perfect score of 60/60 on the Unit 3 Exam to get an A in AP Human Geog A.", reach, "what do I need on the Unit 3 Exam to get an A in AP Human Geog? it's 60 points"), "it says the grade can be reached, but every way in the results is out of reach");
+      check("answer: saying it's out of reach passes", answerProblem("An A in AP Human Geog A is out of reach with the Unit 3 Exam alone: it would take 117.42% if it's a test.", reach, "what do I need on the Unit 3 Exam to get an A in AP Human Geog? it's 60 points"), "");
+    }
+    check("letter: a named class keeps its summary", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: {} }]; fixCalls(c, "how am I doing in Spanish?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "class_summary", args: { class: "Spanish 2A" } }]);
+    check("letter: two English classes, either letter is fine", wrongLetter("You have an A in English.", [{ title: "English 101", kind: "class", sub: "Current grade B (85%)" }, { title: "English 102", kind: "class", sub: "Current grade A (94%)" }]), "");
+    check("letter: an article 'A' isn't a grade", wrongLetter("A great term in Spanish so far.", five), "");
+    check("letter: class codes like 2A aren't grades", wrongLetter("Your Algebra 2A grade is solid.", five), "");
+    check("letter: a letter found nowhere in the results is made up", wrongLetter("You got an A in Spanish.", [{ title: "Quiz 3", kind: "assignment", sub: "Spanish 2A · 6/10" }]), "it gives A as a grade, but no class in the results has A");
+    check("letter: the made-up grades after 'Which class?' are caught", wrongLetter("You're currently at a B+ in Algebra 2A, an A in English 101, a B in Hon Biology, and a B in Spanish 2A.", [], "Which class? Name one to work this out. The classes are: AP Human Geog A, Algebra 2A, English 101, Hon Biology, Spanish 2A, Stock Investing Club."), "it gives B+ as a grade, but no class in the results has B+");
+    check("letter: a goal isn't a grade ('to get an A in')", wrongLetter("You need 52/60 on the Unit 3 Exam to get an A in AP Human Geog.", [{ title: "A 60-point assignment", kind: "grade", sub: "52/60 to reach 90%" }]), "");
+    check("letter: on track letters match the prediction", wrongLetter("You're on track for B+ in AP Human Geog, A in Algebra 2A, B in English 101, B+ in Hon Biology, and B in Spanish 2A.", five), "");
+    check("letter: a wrong on track letter is caught (run 6)", wrongLetter("Your grades are on track for B+ in AP Human Geography, A in Algebra 2A and Hon Biology, and B in English 101, while Spanish 2A is on track for a B.", five), "it says A for Hon Biology, but the results show on track for B+");
+    check("letter: 'X is on track for a B' is checked too", wrongLetter("Spanish 2A is on track for a C.", five), "it says C for Spanish 2A, but the results show on track for B");
+  }
+  check("answer: 1 new post when there are 2", answerProblem("You have 1 new post from your teacher this week.", [R("Posts from your teachers", 2)], "Posts (2)") !== "", true);
+  check("answer: the right count passes", answerProblem("You have 6 classes.", [R("Your classes", 6)], "Your classes (6)"), "");
+  check("answer: a count found in the results passes", answerProblem("Monday has 2 assignments due.", [R("How much is due each day", 4)], "Mon, Dec 7: 2 due (HW 5.1, Essay)"), "");
+  check("answer: a title's number isn't a count", answerProblem("The Unit 3 Exam is in 12 days.", [R("Assignments matching", 1)], "Unit 3 Exam (Due Wed, Dec 16 (in 12 days))"), "");
+  check("answer: asking for data is wrong", answerProblem("Please provide the assignment names and scores.", [R("Your classes", 6)], ""), "it asks the student for data instead of answering from the results");
+  check("answer: copying the list is wrong", answerProblem("Reading Quiz (English 101 · Due Wed, Oct 21 · 0/20 )", [R("Assignments", 4)], ""), "it copies the list instead of answering in a sentence");
+  check("answer: 'not turned in' may be a no", answerProblem("No, you haven't turned it in yet.", [R("Lab: not turned in", 1, [], "Not turned in")], ""), "");
+  check("numbers: an ordinal must be found", numbersOk("Algebra 2A is 1st period.", "Algebra 2A (No period listed)"), false);
+  check("numbers: a small count may be its own", numbersOk("You have 2 tests coming up.", "Tests (2)"), true);
+}
+{
+  // run 5 (Dec 4), drafts, and boxes that are off
+  const CL = ["AP Human Geog A", "Spanish 2A"], ALLN = ["list_classes", "find_assignments", "grade_trend", "find_drafts", "what_it_takes"];
+  const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[]) => { fixCalls(calls, q, [], CL, ALLN); return calls; };
+  check("fix5: my grade in X is the class's grade", fx("what's my grade in spanish?", [{ name: "grade_trend", args: {} }]), [{ name: "list_classes", args: { class: "Spanish 2A" } }]);
+  check("fix5: is my grade going up stays the trend", fx("is my grade in spanish going up?", [{ name: "grade_trend", args: {} }])[0].name, "grade_trend");
+  check("fix5: drafts", fx("What drafts do I have open?", [{ name: "find_assignments", args: {} }]), [{ name: "find_drafts", args: {} }]);
+  check("fix5: Canva drafts", fx("my canva drafts", [{ name: "find_assignments", args: {} }]), [{ name: "find_drafts", args: { app: "canva" } }]);
+  check("fix5: a final draft is an assignment", fx("when is the final draft due?", [{ name: "find_assignments", args: {} }])[0].name, "find_assignments");
+  check("fix5: best score marks the model's lookup graded", fx("what's my best score in spanish", [{ name: "find_assignments", args: { class: "Spanish 2A" } }])[0].args, { class: "Spanish 2A", sort: "highest", status: "graded" });
+  check("answer: a citation where a name belongs", answerProblem("Your teachers left comments. [1] on your essay praised it.", [{ head: "Comments (3)", items: [{}, {}, {}], more: 0, facts: [] }], "") , "it uses a citation number where a name belongs");
+  const t = turnOnAnswer(['Ask A.I. isn\'t allowed to read this: "Read your turn-ins" is off in Settings > A.I. Models, so nothing was read.']);
+  check("off: names the box and links to its settings", [t.text, t.sources[0].href], ['To answer this, Ask A.I. needs "Read your turn-ins", which is off, so nothing was read. Turn it on in Ask A.I. settings, then ask again.', "https://app.averages.io/IS/settings?section=ai&model=ask-ai"]);
+  check("off: two boxes", turnOnAnswer(['… "Read your grades" and "Read your assignments" are off …']).text, 'To answer this, Ask A.I. needs "Read your grades" and "Read your assignments", which are off, so nothing was read. Turn them on in Ask A.I. settings, then ask again.');
+  check("off: the link's words are in the text, so the app links them", t.text.includes(t.sources[0].title) && ASK_SETTINGS_URL.startsWith("https://app.averages.io/"), true);
+}
+check("numbers: only ones it was given", numbersOk("Unit 3 Essay is due Tuesday, Dec 8 at 11:59 PM, in 4 days.", "Unit 3 Essay (AP · Due Tue, Dec 8 · 11:59 PM (in 4 days))"), true);
+check("numbers: a made-up grade is caught", numbersOk("Your grade in Spanish is 78.6%.", "Spanish 2A (Current grade C+ (77.25%))"), false);
+check("lead-in keeps Ch. 2 whole", leadIn("Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More."), "Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More.");
 check("lead-in keeps a text with no full stop", leadIn("Here are your lowest scores:\n- a"), "Here are your lowest scores:");
 check("cut: 50% or lower", cutFor("which assignments have scores of 50% or lower"), { op: "le", pct: 50 });
 check("cut: %50 written the other way", cutFor("assignments with a score of %50 or less"), { op: "le", pct: 50 });
@@ -180,6 +325,18 @@ check("missing perms: 400", (await call({ question: "x" }, cookie)).data?.error,
 check("explicit question: 403", (await call({ question: "show porn", perms: [] }, cookie)).data?.error, "question_not_allowed");
 check("switch off for other schools: 503", (await call({ question: "x", perms: [] }, await cookieFor("7002", { sd: "district.schoology.com" }), { ...ENV, FEATURES_ON: "" })).data?.error, "feature_off");
 check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFor("7003", { inc: true }))).status, 403);
+{
+  // the app asks for the answer as it happens: one JSON line per event, then the answer
+  resetRateLimits();
+  const res = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson, application/json", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "What is due Friday?", perms: [] }) }), ENV, CTX);
+  const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
+  check("streamed: ndjson", [res.status, res.headers.get("content-type")], [200, "application/x-ndjson; charset=utf-8"]);
+  check("streamed: the first step at once, the answer last", [lines[0].step?.title, lines[lines.length - 1].done?.parts?.[0]?.text], ["Got your question", "Nothing to go on."]);
+  check("streamed: the answer has the same steps", lines[lines.length - 1].done.steps[0].title, "Got your question");
+  resetRateLimits();
+  const bad = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "x" }) }), ENV, CTX);
+  check("streamed: a bad request is still plain JSON", [bad.status, (await bad.json()).error], [400, "invalid_body"]);
+}
 check("no Workers AI: 503", (await call({ question: "x", perms: [] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "ai-ask" })).data?.error, "ask_not_configured");
 
 console.log(`\n${passed} passed, ${failed} failed`);

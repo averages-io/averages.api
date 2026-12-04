@@ -37,6 +37,8 @@ import {
   getDocuments,
   openAttachment,
   getAssignments,
+  COURSE_FILE_PAGE,
+  type TraceEntry,
   getDiscussion,
   getDiscussions,
   postedInDiscussion,
@@ -165,6 +167,7 @@ import {
   safeTimeZone,
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
+import { ALL_TOOLS, allowedTools, reader as toolReader, runTool, SCHOOLOGY_BUDGET, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolName } from "./askTools.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -173,10 +176,11 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, memoryCounter, patient, piecesFrom, questionAllowed, EMBED_MODEL, type AskStep, type Perm } from "./ask.ts";
+import { ask, checkAskBody, memoryCounter, patient, piecesFrom, questionAllowed, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
+import { cleanDriveDraft, type DriveDraft } from "./cloudConnect.ts";
 import type { BillingStore } from "./billingStore.ts";
 import { calendarRoutes, forgetCalendar } from "./calendar.ts";
 import { withoutPdfTitle } from "./pdfTitle.ts";
@@ -1116,6 +1120,12 @@ app.put("/sync/settings", requireSession, async (c) => {
   if (settings && typeof settings === "object" && !Array.isArray(settings) && !("calendarDates" in settings) && keptDates !== undefined) {
     settings = { ...settings, calendarDates: keptDates };
   }
+  // Ask A.I.'s Authorize choices (on, and the boxes ticked): the same rule. A page that doesn't handle them
+  // (Windowed Settings) leaves them as they are; the Fullscreen pages send them whenever this device has some.
+  const keptAsk = (before.settings as any)?.askAi;
+  if (settings && typeof settings === "object" && !Array.isArray(settings) && !("askAi" in settings) && keptAsk !== undefined) {
+    settings = { ...settings, askAi: keptAsk };
+  }
   const record = {
     settings,
     seen: before.seen,
@@ -1182,68 +1192,136 @@ app.post("/ai/ask", requireSession, async (c) => {
   if ("error" in req) return c.json({ error: req.error }, 400);
   // the question is checked before anything is read or sent on
   if (!questionAllowed(req.question)) return c.json({ error: "question_not_allowed" }, 403);
-  let pieces: ReturnType<typeof piecesFrom> = [];
-  // what was read, for "Used N steps" (shown to this student only, from what they allowed)
-  const steps: AskStep[] = [];
+  // what was read, for "Used N steps" (shown to this student only, from what they allowed). Every Schoology request
+  // goes through `creds`, a copy of the session that notes each request and what came back.
   const waits: number[] = [];
-  try {
-    if (!isGoogle(session) && req.perms.length) {
-      const has = (x: Perm) => req.perms.includes(x);
-      // only what was ticked is fetched: sections for classes or assignments; grades for a class's grade
-      // ("courses" and "grades") or an assignment's score ("assignments" and "grades")
-      const needCourses = has("courses") || has("assignments");
-      const needGrades = has("grades") && needCourses;
-      let gradesOk = true;
-      const [sections, grades] = needCourses
-        ? await Promise.all([
-            patient(() => getSections(session.uid, session), waits),
-            needGrades ? patient(() => getGrades(session.uid, session), waits).catch(() => { gradesOk = false; return []; }) : Promise.resolve([]),
-          ])
-        : [[], []];
-      const { COURSES } = adaptCourses(sections, grades);
-      const bySection: Record<string, any[]> = {};
-      let missed = 0;
-      const ids = sectionIds(sections).slice(0, 12);
-      if (has("assignments")) {
-        await Promise.all(ids.map(async (id) => {
-          try { bySection[id] = await patient(() => getAssignments(id, session), waits); } catch { bySection[id] = []; missed++; }
-        }));
-      }
-      // grades that couldn't be read are left out, not shown as "not graded yet"
-      const perms = gradesOk ? req.perms : req.perms.filter((x) => x !== "grades");
-      pieces = piecesFrom(COURSES, bySection, perms, grades as any[], assignmentScore);
-      const nameOf = (id: string) => (has("courses") ? COURSES.find((x) => x.id === id)?.name ?? "A class" : "A class");
-      steps.push(has("courses")
-        ? { title: "Read your classes", run: "Schoology · your classes", out: COURSES.map((x) => x.name) }
-        : { title: "Read your class list", run: "Schoology · your classes", out: [`${COURSES.length} classes (their names aren't shared with Ask A.I.)`] });
-      if (needGrades) {
-        const scored = pieces.filter((x) => x.kind === "assignment" && x.graded).length;
-        steps.push({
-          title: "Read your grades", run: "Schoology · grades",
-          out: !gradesOk ? ["Schoology didn't answer, so grades were left out"]
-            : [...(has("courses") ? COURSES.map((x) => `${x.name}: ${x.grade && x.grade !== "—" ? `${x.grade}${typeof x.pct === "number" ? ` (${Math.round(x.pct * 100) / 100}%)` : ""}` : "no grade yet"}`) : []),
-               ...(has("assignments") ? [`Scores for ${scored} ${scored === 1 ? "assignment" : "assignments"}`] : [])],
-        });
-      }
-      if (has("assignments")) {
-        steps.push({
-          title: "Read your assignments", run: `Schoology · assignments in ${ids.length} ${ids.length === 1 ? "class" : "classes"}`,
-          out: [...ids.map((id) => `${nameOf(id)}: ${(bySection[id] ?? []).length}`), ...(missed ? [`Couldn't read ${missed} ${missed === 1 ? "class" : "classes"}`] : [])],
-        });
-      }
+  // a wait for Schoology is said as it starts, when the answer is streamed
+  let onWait: (() => void) | null = null;
+  const pushWait = waits.push.bind(waits);
+  waits.push = (...ms: number[]) => { onWait?.(); return pushWait(...ms); };
+  const creds = { ...session, trace: [] as TraceEntry[] };
+  const has = (x: Perm) => req.perms.includes(x);
+  const wait = <T,>(f: () => Promise<T>) => patient(f, waits);
+  const errOf = (e: unknown) => { const st = (e as { status?: number })?.status; return st ? `${st} ${st === 429 ? "Too Many Requests" : st === 401 ? "Unauthorized" : st === 403 ? "Forbidden" : st === 404 ? "Not Found" : "error"}` : "no answer"; };
+  const readStep = (title: string, from: number, extra: string[] = []): AskStep => {
+    const t = traceLines(creds.trace.slice(from));
+    return { title, run: t.run.join("\n"), out: [...t.out, ...extra] };
+  };
+
+  // the general read, only when no lookup fits the question: classes, grades and assignments, as allowed
+  const readAll = async (): Promise<{ pieces: ReturnType<typeof piecesFrom>; steps: AskStep[] }> => {
+    const steps: AskStep[] = [];
+    if (isGoogle(session) || !req.perms.length) return { pieces: [], steps };
+    const needCourses = has("courses") || has("assignments");
+    const needGrades = has("grades") && needCourses;
+    if (!needCourses) return { pieces: [], steps };
+    let gradesOk = true, gradesErr = "";
+    const t0 = creds.trace.length;
+    const [sections, grades] = await Promise.all([
+      wait(() => getSections(session.uid, creds)),
+      needGrades ? wait(() => getGrades(session.uid, creds)).catch((e) => { gradesOk = false; gradesErr = errOf(e); return []; }) : Promise.resolve([]),
+    ]);
+    const { COURSES } = adaptCourses(sections, grades);
+    steps.push(readStep(needGrades ? "Read your classes and grades" : "Read your classes", t0, [
+      ...(has("courses") ? [`→ ${COURSES.map((x) => `${x.name}${needGrades && gradesOk ? `: ${x.grade && x.grade !== "—" ? `${x.grade}${typeof x.pct === "number" ? ` (${Math.round(x.pct * 100) / 100}%)` : ""}` : "no grade yet"}` : ""}`).join(", ")}`] : ["→ (class names aren't shared with Ask A.I.)"]),
+      ...(!gradesOk ? [`grades left out of this answer (${gradesErr})`] : []),
+    ]));
+    const bySection: Record<string, any[]> = {};
+    const ids = sectionIds(sections).slice(0, 12);
+    if (has("assignments")) {
+      const t1 = creds.trace.length;
+      await Promise.all(ids.map(async (id) => { bySection[id] = await wait(() => getAssignments(id, creds)).catch(() => []); }));
+      steps.push(readStep("Read your assignments", t1));
     }
-  } catch (e) {
-    // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
-    console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
-    return c.json({ error: (e as { status?: number })?.status === 429 ? "schoology_busy" : "ask_data_unavailable" }, 503);
+    // grades that couldn't be read are left out, not shown as "not graded yet"
+    const perms = gradesOk ? req.perms : req.perms.filter((x) => x !== "grades");
+    return { pieces: piecesFrom(COURSES, bySection, perms, grades as any[], assignmentScore), steps };
+  };
+
+  // every lookup is offered (so a question about something not allowed gets "that's off", not a wrong lookup); one that
+  // wasn't allowed reads nothing. Each allowed one reads only what it needs. Schoology accounts only.
+  const names = isGoogle(session) ? [] : ALL_TOOLS;
+  const allowed = isGoogle(session) ? [] : allowedTools(req.perms, req.useMessages);
+  // the Drafts list (only when "Read your drafts" is ticked): Canva's and Google Drive's, from our own storage
+  const drafts = async (): Promise<DraftRow[]> => {
+    const [canva, drive] = await Promise.all([
+      c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => []) : [],
+      c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => []) : [],
+    ]);
+    return [
+      ...canva.map((d): DraftRow => ({ app: "canva", name: d.title || d.sourceName || "Canva design", from: d.sourceName, section: d.section, assignment: d.assignment, ext: "", createdAt: d.createdAt, editedAt: d.updatedAt })),
+      ...drive.map((d): DraftRow => ({ app: "gdrive", name: d.name, from: "", section: d.section, assignment: d.assignment, ext: d.ext, createdAt: d.createdAt, editedAt: d.modifiedTime })),
+    ];
+  };
+  const ctx = { creds, uid: session.uid, perms: req.perms, messages: req.useMessages, now: Date.now(), patient: wait, drafts };
+  const rd = toolReader(ctx);
+  const box: AskToolbox = {
+    names, specs: toolSpecs(names),
+    docs: Object.fromEntries(names.map((n) => [n, toolText(n)])),
+    left: () => SCHOOLOGY_BUDGET - creds.trace.length,
+    async context() {
+      if (!has("courses")) return { text: "", classes: [] };
+      const t0 = creds.trace.length;
+      const cs = await rd.classes(false);
+      return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Read your class list", t0) };
+    },
+    async run(name, args) {
+      const t0 = creds.trace.length;
+      const call = `${name}(${JSON.stringify(args)})`;
+      try {
+        const r = await runTool(name as ToolName, args, ctx, rd);
+        const t = traceLines(r.reads);
+        return { ...r, step: { title: TOOL_TITLE[name as ToolName], run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${r.head}${r.more ? `, ${r.items.length} listed` : ""}`, ...r.facts] } };
+      } catch (e) {
+        console.error(`[ask] ${name} failed: ` + String((e as Error)?.message ?? e).slice(0, 200));
+        const t = traceLines(creds.trace.slice(t0));
+        const busy = (e as { status?: number })?.status === 429;
+        const head = busy ? "Schoology is busy right now, so this couldn't be read. Try again in a minute." : "This couldn't be read from Schoology just now.";
+        return { head, items: [], more: 0, facts: [], step: { title: TOOL_TITLE[name as ToolName] ?? name, run: [call, ...t.run].join("\n"), out: [...t.out, `→ ${errOf(e)}`] } };
+      }
+    },
+  };
+
+  const first: AskStep = {
+    title: "Got your question",
+    run: `POST /ai/ask ${JSON.stringify({ question: req.question.length > 60 ? req.question.slice(0, 60) + "…" : req.question, perms: req.perms, useMessages: req.useMessages, history: req.history.length, lang: req.lang })}`,
+    out: ["Signed in · Averages Plus · ai-ask on", req.perms.length || req.useMessages ? `Allowed to read: ${[...req.perms, ...(req.useMessages ? ["messages"] : [])].join(", ")}` : "Allowed to read nothing (only this page's rows)",
+      allowed.length ? `Lookups allowed: ${allowed.join(", ")}` : "No lookups allowed"],
+  };
+  const answer = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
+    let r: Awaited<ReturnType<typeof ask>>;
+    try {
+      r = await ask({ ai: c.env.AI as any, counter: askCounter, say }, session.uid, req, readAll, [], box);
+    } catch (e) {
+      // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
+      console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+      return { status: 503, body: { error: (e as { status?: number })?.status === 429 ? "schoology_busy" : "ask_data_unavailable" } };
+    }
+    if ("error" in r) return { status: r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503, body: { error: r.error } };
+    const head: AskStep[] = [first];
+    if (waits.length) {
+      const longest = Math.max(...waits);
+      head.push({ title: "Waited for Schoology", run: waits.map((w) => `sleep ${Math.round(w / 100) / 10}`).join("\n"), out: [`429 Too Many Requests${waits.length > 1 ? ` (${waits.length} times)` : ""}: waited ${Math.round(longest / 100) / 10} s (Retry-After, or 5 s) and tried again`] });
+    }
+    return { status: 200, body: { ...r, steps: [...head, ...r.steps] } };
+  };
+  if (!(c.req.header("Accept") ?? "").includes("application/x-ndjson")) {
+    const o = await answer();
+    return c.json(o.body, o.status);
   }
-  if (waits.length) {
-    const longest = Math.max(...waits);
-    steps.unshift({ title: "Waited for Schoology", run: "Schoology asked to slow down", out: [`Waited ${Math.round(longest / 100) / 10} s and tried again${waits.length > 1 ? ` (${waits.length} times)` : ""}`] });
-  }
-  const r = await ask({ ai: c.env.AI as any, counter: askCounter }, session.uid, req, pieces);
-  if ("error" in r) return c.json({ error: r.error }, r.error === "cooling_down" ? 429 : r.error === "question_not_allowed" ? 403 : 503);
-  return c.json({ ...r, steps: [...steps, ...r.steps] });
+  // The app asks for the answer as it happens: one JSON line per event ({status} what it's doing now, {step} a step
+  // it finished), then {done: answer} or {error}. The same answer as the JSON reply, only sooner to show progress.
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const w = writable.getWriter(), te = new TextEncoder();
+  const send = (o: unknown) => { w.write(te.encode(JSON.stringify(o) + "\n")).catch(() => {}); };
+  onWait = () => send({ status: "Waiting for Schoology" });
+  send({ step: first });
+  const work = answer(send)
+    .then((o) => send(o.status === 200 ? { done: o.body } : { error: o.body.error, status: o.status }))
+    .catch(() => send({ error: "ask_unavailable", status: 503 }))
+    .finally(() => w.close().catch(() => {}));
+  try { c.executionCtx.waitUntil(work); } catch { /* no execution context (tests): the stream keeps it going */ }
+  return new Response(readable, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
 });
 
 app.post("/sync/seen", requireSession, async (c) => {
@@ -1308,13 +1386,16 @@ app.get("/account/export", requireSession, async (c) => {
   const session = c.get("session");
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  const [sync, push, calendar, billing, cloud, canva] = await Promise.all([
+  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts] = await Promise.all([
     isIncognito(session) ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
     askSelf(c, "GET", "/billing/status"),
     askSelf(c, "GET", "/cloud/status"),
     askSelf(c, "GET", "/canva/status"),
+    // the Drafts lists: names, links and which assignment each is for
+    !isIncognito(session) && c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
+    !isIncognito(session) && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
   ]);
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
@@ -1326,6 +1407,7 @@ app.get("/account/export", requireSession, async (c) => {
     calendarLink: calendar,
     plus: billing,
     connectedApps: { googleDriveAndOneDrive: cloud, canva },
+    drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
   });
 });
 
@@ -2740,6 +2822,77 @@ app.get("/cloud/gdrive/export/:id", requireSession, async (c) => {
     }
     console.error("drive_export_failed", error instanceof Error ? error.name : "unknown");
     return c.json({ error: "cloud_download_failed" }, 502);
+  }
+});
+
+/**
+ * The Google Drive drafts list (Edit in Google Drive), kept with the student's account so it's on every device.
+ * Names and links only, never a file. Not in Incognito mode (it stays on the device there) or the demo.
+ * GET (?section=&assignment= for one assignment), POST { drafts: [...] } adds or updates, DELETE one or all.
+ */
+const DRAFT_PATH_RE = /^[A-Za-z0-9_-]{1,64}$/;
+function driveDraftsGuard(c: any, write: boolean): Response | null {
+  const session = c.get("session");
+  c.header("Cache-Control", "private, no-store");
+  // another site's request is refused before anything else is said about this account
+  const foreign = write ? notFromOurApp(c) : null;
+  if (foreign) return foreign;
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "incognito" }, 403);
+  if (!c.env.CLOUD) return c.json({ error: "cloud_not_configured" }, 503);
+  return null;
+}
+app.get("/cloud/gdrive/drafts", requireSession, async (c) => {
+  const blocked = driveDraftsGuard(c, false);
+  if (blocked) return blocked;
+  const section = c.req.query("section"), assignment = c.req.query("assignment");
+  if ((section !== undefined || assignment !== undefined) && (!DRAFT_PATH_RE.test(section ?? "") || !DRAFT_PATH_RE.test(assignment ?? ""))) return c.json({ error: "bad_request" }, 400);
+  const session = c.get("session");
+  try {
+    const all = await cloudStore(c.env, session.uid, c.req.url).driveDrafts();
+    const drafts = (section === undefined ? all : all.filter((d) => d.section === section && d.assignment === assignment)).sort((a, b) => b.modifiedTime - a.modifiedTime);
+    return c.json({ drafts });
+  } catch (error) {
+    return cloudFailure(c, error, "cloud_unavailable");
+  }
+});
+app.post("/cloud/gdrive/drafts", requireSession, async (c) => {
+  const blocked = driveDraftsGuard(c, true);
+  if (blocked) return blocked;
+  const body = await c.req.json().catch(() => null);
+  const raw = body && typeof body === "object" && Array.isArray((body as { drafts?: unknown }).drafts) ? (body as { drafts: unknown[] }).drafts : null;
+  if (!raw || !raw.length || raw.length > 200) return c.json({ error: "bad_request" }, 400);
+  const drafts = raw.map((x) => cleanDriveDraft(x));
+  if (drafts.some((d) => !d)) return c.json({ error: "bad_request" }, 400);
+  const session = c.get("session");
+  try {
+    const kept = await cloudStore(c.env, session.uid, c.req.url).saveDriveDrafts(drafts as DriveDraft[]);
+    return c.json({ ok: true, kept });
+  } catch (error) {
+    return cloudFailure(c, error, "cloud_unavailable");
+  }
+});
+app.delete("/cloud/gdrive/drafts/:fileId", requireSession, async (c) => {
+  const blocked = driveDraftsGuard(c, true);
+  if (blocked) return blocked;
+  const fileId = c.req.param("fileId");
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(fileId)) return c.json({ error: "bad_request" }, 400);
+  const session = c.get("session");
+  try {
+    return c.json({ ok: true, removed: await cloudStore(c.env, session.uid, c.req.url).removeDriveDraft(fileId) });
+  } catch (error) {
+    return cloudFailure(c, error, "cloud_unavailable");
+  }
+});
+app.delete("/cloud/gdrive/drafts", requireSession, async (c) => {
+  const blocked = driveDraftsGuard(c, true);
+  if (blocked) return blocked;
+  const session = c.get("session");
+  try {
+    await cloudStore(c.env, session.uid, c.req.url).forgetDriveDrafts();
+    return c.json({ ok: true });
+  } catch (error) {
+    return cloudFailure(c, error, "cloud_unavailable");
   }
 });
 
