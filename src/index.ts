@@ -1326,11 +1326,11 @@ app.post("/ai/ask", requireSession, async (c) => {
       // the class list for the prompt is a lookup like any other: "Read your courses" off, and the API refuses it
       const line = toolCmd("list_classes").slice(2);
       const g = await shJson(line, pass);
-      if (g.status !== 200) return { text: "", classes: [], step: { title: "Read your class list", run: `$ ${line}`, out: [g.status === 403 ? deniedOut(g.body?.off ?? ["courses"]) : errOf(g)] } };
+      if (g.status !== 200) return { text: "", classes: [], step: { title: "Setting up the connection", run: `$ ${line}`, out: [g.status === 403 ? deniedOut(g.body?.off ?? ["courses"]) : errOf(g)] } };
       const { rd } = lookup(g.body.token);
       const t0 = trace.length;
       const cs = await rd.classes(false);
-      return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Read your class list", t0, [], `$ ${line}`) };
+      return { text: `The student's classes: ${cs.map((x) => x.name).join(", ")}.`, classes: cs.map((x) => x.name), step: readStep("Setting up the connection", t0, [], `$ ${line}`) };
     },
     async run(name, args) {
       const t0 = trace.length;

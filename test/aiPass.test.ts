@@ -174,7 +174,7 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   check("answered", r.status, 200);
   check("an app that still sends the boxes: they become the kept choice", JSON.parse(STORE.get(`ask:${U}`) ?? "{}").boxes, ["courses", "assignments"]);
   check("getting the pass is silent: no step for it, and no grant line anywhere", [byTitle("Got a pass for this question"), steps.some((s) => /\$ grant /.test(String(s.run)) || (s.res ?? []).some((x: any) => /^grant /.test(x.cmd)))], [undefined, false]);
-  check("the class list is a lookup like any other", byTitle("Read your class list")?.run.split("\n"), ["$ use list_classes", `$ dir /schoology/users/${U}/sections`]);
+  check("the first step, setting up the connection, is a lookup like any other", byTitle("Setting up the connection")?.run.split("\n"), ["$ use list_classes", `$ dir /schoology/users/${U}/sections`]);
   const look = byTitle("Searched your assignments");
   check("a lookup's first line is its use", look?.run.split("\n")[0], "$ use find_assignments");
   // each read line is one Schoology request the API made (nothing is shared between reads in tests)
