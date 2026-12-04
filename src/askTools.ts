@@ -253,6 +253,8 @@ export interface ToolResult {
   reads: TraceEntry[];
   /** The boxes that are off, when it was refused for them: nothing was read. */
   denied?: Need[];
+  /** The answer itself, written by our code (a yes or no, a number worked out): said as it is, never by the model. */
+  answer?: string;
 }
 
 /** The API's refusal for a lookup whose box is off, for the steps: which box, and where it's turned on. */
@@ -721,7 +723,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         files.push(...submittedFiles(h, ctx.uid, t).filter((f) => f.at >= since));
         turned.push({ at: newest.created, ref: { title: t.title || "Untitled", kind: "assignment", href: `/IS/course-hub?course=${enc(t.course)}&a=${enc(t.id)}`,
           sub: [className(t.course, all), newest.created ? `Turned in ${dayLabel(newest.created)}` : "Turned in", newest.late ? "late" : "", newest.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · ") } });
-      } catch { unread++; }
+      } catch (e) { if ((e as { status?: number })?.status !== 404) unread++; }
     }));
     const facts = [
       ...(unread ? [`${unread} turn-in ${unread === 1 ? "history" : "histories"} couldn't be read.`] : []),
@@ -822,7 +824,10 @@ async function gradebookOf(sid: string, rd: ReturnType<typeof reader>) {
     rows.push({ id: String(r?.assignment_id ?? ""), title: plain(x?.title) || "Graded work", e: sc?.earned ?? 0, p: sc?.possible ?? 0, at: (Number(r?.timestamp) || 0) * 1000,
       cat: String(r?.category_id ?? x?.grading_category ?? ""), comment, missing });
   }
-  const list = (cats0 && cats0.length ? cats0 : Array.isArray(entry?.grading_category) ? entry.grading_category : entry?.grading_category ? [entry.grading_category] : []) as Raw[];
+  // the category weights: from the class's categories, or the grades answer's own list when only that one has weights
+  const fromEntry = (Array.isArray(entry?.grading_category) ? entry.grading_category : entry?.grading_category ? [entry.grading_category] : []) as Raw[];
+  const hasWeights = (xs: Raw[] | null) => !!xs && xs.some((c) => Number(c?.weight) > 0);
+  const list = (hasWeights(cats0) ? cats0 : hasWeights(fromEntry) ? fromEntry : cats0 && cats0.length ? cats0 : fromEntry) as Raw[];
   let cats: GCat[] = list.map((c) => ({ id: String(c?.id ?? ""), name: plain(c?.title ?? c?.name, 60) || "Category", weight: Number(c?.weight) > 0 ? Number(c.weight) : 0, e: 0, p: 0, n: 0 }));
   const weighted = cats.some((c) => c.weight > 0);
   if (!weighted) cats = [{ id: "", name: "All work", weight: 100, e: 0, p: 0, n: 0 }];
@@ -1114,13 +1119,18 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const gb = await gradebookOf(c.id, rd);
       const facts: string[] = [];
       const reported = typeof c.pct === "number" && c.grade !== "—" ? c.pct : null;
+      // every what-if starts from Schoology's own grade: our math only says how much one more score moves it
+      const offset = reported !== null && gb.mine !== null ? reported - gb.mine : 0;
+      const base = reported ?? gb.mine;
+      if (reported !== null) facts.push(`${c.name}'s current grade: ${c.grade} (${num(reported)}%), as Schoology shows it.`);
       if (gb.mine !== null && reported !== null && Math.abs(gb.mine - reported) > 1.5)
-        facts.push(`Worked out from your scores, ${c.name} is at ${num(gb.mine)}%, but Schoology shows ${num(reported)}% (dropped scores, extra credit or a grading setup Schoology doesn't share), so treat this as an estimate.`);
-      if (reported !== null) facts.push(`${c.name}'s current grade: ${c.grade} (${num(reported)}%).`);
+        facts.push(`Your scores alone come to ${num(gb.mine)}% (Schoology also counts things it doesn't share, like dropped scores or extra credit), so what-ifs start from Schoology's ${num(reported)}% and add how much the new score moves it.`);
       const catsIn = gb.weighted ? gb.cats.filter((k) => k.weight > 0) : gb.cats;
       if (name === "grade_breakdown") {
-        return result(name, a, `How ${c.name}'s grade is made up${gb.weighted ? "" : " (every point counts the same)"}`, catsIn.map((k) => ({ title: k.name, kind: "grade" as any, href: classHref(c.id, "#grades"),
-          sub: [gb.weighted ? `${num(k.weight)}% of the grade` : "", k.p ? `${num((k.e / k.p) * 100)}% (${num(k.e)}/${num(k.p)} over ${k.n} graded)` : "nothing graded yet"].filter(Boolean).join(" · ") })), facts, 20);
+        const now_ = reported !== null ? `${c.name} is at ${c.grade} (${num(reported)}%) on Schoology` : gb.mine !== null ? `Your scores in ${c.name} come to ${num(gb.mine)}%` : `${c.name} has nothing graded yet`;
+        const how = gb.weighted ? `It's weighted by category: ${catsIn.map((k) => `${k.name} ${num(k.weight)}%`).join(", ")}.` : "Every point counts the same.";
+        return { ...result(name, a, `How ${c.name}'s grade is made up${gb.weighted ? "" : " (every point counts the same)"}`, catsIn.map((k) => ({ title: k.name, kind: "grade" as any, href: classHref(c.id, "#grades"),
+          sub: [gb.weighted ? `${num(k.weight)}% of the grade` : "", k.p ? `${num((k.e / k.p) * 100)}% (${num(k.e)}/${num(k.p)} over ${k.n} graded)` : "nothing graded yet"].filter(Boolean).join(" · ") })), facts, 20), answer: `${now_}. ${how}` };
       }
       const pts = Number(a.points) > 0 ? Number(a.points) : 100;
       const want = String(a.category ?? "").toLowerCase();
@@ -1130,11 +1140,19 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         const target = targetPct(a.target);
         if (target === null) return none(name, a, "What grade are you aiming for? Say a letter (A, B+) or a percent.", facts);
         const items = which.map((k) => {
-          const need = neededIn(gb.cats, k, target, pts);
+          const need = neededIn(gb.cats, k, target - offset, pts);
           const say = need > 100 ? `Out of reach with one ${pts}-point assignment (it would take ${num(need)}%)` : need <= 0 ? "Already there, even with a 0" : `You need ${num(Math.ceil(need * 10) / 10)}% (${num(Math.ceil((need / 100) * pts * 10) / 10)}/${num(pts)})`;
           return { title: gb.weighted ? `If it's ${k.name}` : `A ${num(pts)}-point assignment`, kind: "grade" as any, href: classHref(c.id, "#grades"), sub: `${say} to reach ${num(target)}%${gb.weighted ? ` · ${k.name} is ${num(k.weight)}% of the grade` : ""}` };
         });
-        return result(name, a, `What it takes to get ${String(a.target).toUpperCase().replace(/^(\d.*)$/, "$1%")} in ${c.name} with your next ${num(pts)}-point assignment`, items, [...facts, "Worked out from your current scores in each category, assuming nothing else changes."], 20);
+        const needs = which.map((k) => neededIn(gb.cats, k, target - offset, pts));
+        const goal = `${num(target)}% in ${c.name}`;
+        const say1 = (n: number) => n > 100 ? `it's out of reach with one ${num(pts)}-point assignment (it would take ${num(n)}%)` : n <= 0 ? "you're already there, even with a 0" : `you need ${num(Math.ceil(n * 10) / 10)}% (${num(Math.ceil((n / 100) * pts * 10) / 10)}/${num(pts)})`;
+        const answer = base !== null && base >= target && needs.every((n) => n <= 0) ? `You're already at ${num(base)}% in ${c.name}, above ${num(target)}%, even with a 0 on your next ${num(pts)}-point assignment.`
+          : needs.length === 1 && needs[0] > 100 ? `Reaching ${goal} is out of reach with one ${num(pts)}-point assignment (it would take ${num(needs[0])}%).`
+          : needs.length === 1 ? `To reach ${goal}, ${say1(needs[0])} on your next ${num(pts)}-point assignment.`
+          : needs.every((n) => n > 100) ? `Reaching ${goal} is out of reach with one ${num(pts)}-point assignment, whichever category it's in.`
+          : `To reach ${goal}, it depends on the category: ${which.map((k, i) => `${k.name}: ${say1(needs[i])}`).join("; ")}.`;
+        return { ...result(name, a, `What it takes to get ${String(a.target).toUpperCase().replace(/^(\d.*)$/, "$1%")} in ${c.name} with your next ${num(pts)}-point assignment`, items, [...facts, "Worked out from Schoology's current grade and your scores in each category, assuming nothing else changes."], 20), answer };
       }
       // what_if: "80", "80%", "40/50"
       const s = String(a.score ?? "").trim();
@@ -1142,9 +1160,15 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const earnedPct = frac ? (Number(frac[1]) / Number(frac[2])) * 100 : parseFloat(s.replace("%", ""));
       const P = frac ? Number(frac[2]) : pts;
       if (!Number.isFinite(earnedPct)) return none(name, a, "What score? Say a percent (80) or points (40/50).", facts);
-      const items = which.map((k) => { const g = gradeWith(gb.cats, k, (earnedPct / 100) * P, P); return { title: gb.weighted ? `If it's ${k.name}` : `A ${num(P)}-point assignment`, kind: "grade" as any, href: classHref(c.id, "#grades"),
-        sub: `${c.name} would be ${num(g)}% (${letterFromPct(g)})${gb.mine !== null ? `, ${g >= gb.mine ? "up" : "down"} ${num(Math.abs(g - gb.mine))} points` : ""}` }; });
-      return result(name, a, `If you get ${num(earnedPct)}% on a ${num(P)}-point assignment in ${c.name}`, items, facts, 20);
+      const after = which.map((k) => Math.max(0, gradeWith(gb.cats, k, (earnedPct / 100) * P, P) + offset));
+      const move = (g: number) => (base !== null ? `, ${g >= base ? "up" : "down"} ${num(Math.abs(g - base))} points from ${num(base)}%` : "");
+      const items = which.map((k, i) => ({ title: gb.weighted ? `If it's ${k.name}` : `A ${num(P)}-point assignment`, kind: "grade" as any, href: classHref(c.id, "#grades"),
+        sub: `${c.name} would be ${num(after[i])}% (${letterFromPct(after[i])})${move(after[i])}` }));
+      const got = frac ? `${frac[1]}/${frac[2]}` : `${num(earnedPct)}%`;
+      const lo = Math.min(...after), hi = Math.max(...after);
+      const answer = after.length === 1 || hi - lo < 0.05 ? `With ${got} on it, ${c.name} would be ${num(after[0])}% (${letterFromPct(after[0])})${move(after[0])}.`
+        : `With ${got} on it, ${c.name} would be between ${num(lo)}% (${letterFromPct(lo)}) and ${num(hi)}% (${letterFromPct(hi)}), depending on its category${base !== null ? ` (now ${num(base)}%)` : ""}.`;
+      return { ...result(name, a, `If you get ${got} on a ${num(P)}-point assignment in ${c.name}`, items, facts, 20), answer };
     }
 
     case "grade_trend": case "predicted_grades": {
@@ -1188,7 +1212,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const withIt = graded.some((c) => c.id === one.c.id) ? graded : [...graded, one.c];
       const after = gpa(withIt);
       const t = `With ${L === "A" || L === "A+" || L === "A-" || L === "F" ? "an" : "a"} ${L} in ${one.c.name}, your GPA would be ${after.toFixed(2)} (now ${before.toFixed(2)}, unweighted 4.0 scale).`;
-      return none(name, a, t, [t]);
+      return { ...none(name, a, t, [t]), answer: t };
     }
 
     case "check_turnin": {
@@ -1198,11 +1222,17 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const xs = (await work(list)).filter((x) => nameHit(x.title, a.name));
       if (!a.name || !xs.length) return none(name, a, a.name ? `No assignment matching "${plain(a.name, 60)}".` : "Which assignment?");
       const x = xs.sort((p, q) => Math.abs((p.due ?? now) - now) - Math.abs((q.due ?? now) - now))[0];
-      const h = await rd.history(x.sid, x.aid).catch(() => null);
+      // Schoology answers 404 when nothing was turned in; any other failure means it isn't known
+      const h = await rd.history(x.sid, x.aid).catch((e) => ((e as { status?: number })?.status === 404 ? {} : null));
       const newest = h ? adaptHistory(h, ctx.uid, ctx.zone ?? "UTC").find((r) => !r.draft) : undefined;
-      const ref: AskRef = { title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), newest ? `Turned in ${whenLabel(newest.created)}${newest.late ? " (late)" : ""}` : "Not turned in", newest?.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : "", dueTxt(x.due)].filter(Boolean).join(" · ") };
+      const state = newest ? `Turned in ${whenLabel(newest.created)}${newest.late ? " (late)" : ""}` : h ? "Not turned in" : "Couldn't check the turn-in";
+      const ref: AskRef = { title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), state, newest?.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : "", dueTxt(x.due)].filter(Boolean).join(" · ") };
+      const files = newest?.files.length ? `, with ${newest.files.map((f: any) => f.name ?? f.title ?? "a file").join(", ")}` : "";
+      const answer = newest ? `Yes, you turned in ${x.title} ${whenLabel(newest.created)}${newest.late ? ", late" : ""}${files}.`
+        : h ? `No, ${x.title} hasn't been turned in yet${x.due !== undefined ? ` (${x.due >= today ? "due" : "it was due"} ${whenLabel(x.due)})` : ""}.`
+        : `I couldn't check whether you turned in ${x.title}: Schoology didn't answer. Check it on the assignment's page.`;
       return { name, args: a, head: `${x.title}: ${newest ? "turned in" : h ? "not turned in yet" : "couldn't check"}`, items: [ref], more: 0,
-        facts: newest ? [`Turned in ${whenLabel(newest.created)}${newest.late ? ", late" : ""}${newest.files.length ? `, with ${newest.files.map((f: any) => f.name ?? f.title ?? "a file").join(", ")}` : ""}.`] : [] };
+        facts: newest ? [`Turned in ${whenLabel(newest.created)}${newest.late ? ", late" : ""}${files}.`] : h ? [] : ["Schoology didn't answer the turn-in check, so whether it was turned in isn't known."], answer };
     }
 
     case "find_discussions": {

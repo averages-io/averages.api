@@ -372,7 +372,7 @@ export function buildPrompt(q: string, pieces: Piece[], lang = "en", history: As
     "When you name a class or an assignment, write its title exactly as the piece gives it. Copy scores, grades and dates exactly as written (for example 3/10 (30%)); never work out new numbers.",
     "A class's current grade is in its (class) piece; an assignment's score is in its (assignment) piece.",
     "Cite the pieces you used like [1] or [2][3] at the end of each line, never in place of a name. Be short and plain, under 180 words. When you list things, name at most 8 unless the student asks for all, and say how many more there are.",
-    `Write in ${LANG_NAME[lang] ?? "English"}.`,
+    `Write in ${LANG_NAME[lang] ?? "English"}${lang === "en" ? "" : ` (the student asked in ${LANG_NAME[lang]}), even though the pieces are in English`}.`,
   ].join("\n");
   const sent = { classes: pieces.filter((p) => p.kind === "class").length, assignments: pieces.filter((p) => p.kind === "assignment").length };
   const what = overview
@@ -474,7 +474,7 @@ export interface AskToolbox {
   left?: () => number;
   /** The student's class names for picking the tool's filters (when "courses" is on), and the step that read them. */
   context(): Promise<{ text: string; classes: string[]; step?: AskStep }>;
-  run(name: string, args: Record<string, unknown>): Promise<{ head: string; items: AskRef[]; more: number; facts: string[]; step: AskStep }>;
+  run(name: string, args: Record<string, unknown>): Promise<{ head: string; items: AskRef[]; more: number; facts: string[]; step: AskStep; answer?: string }>;
   /** Sends a command to the API with the question's pass (POST /ai/sh), when there is one: what the steps show is what it sent. */
   sh?: (line: string) => Promise<{ status: number; body: any }>;
 }
@@ -695,8 +695,11 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   if (find) only("search", { text: clean(find[1]) });
   // "did I turn in the lab report", "what have I submitted"
   const ti = q.match(/\b(?:did|have) i (?:submit(?:ted)?|turn(?:ed)? in|hand(?:ed)? in)\s+(?:the |my )?(.{3,60}?)\s*\??$/i);
-  if (ti && !/\b(anything|everything|all|files?|what)\b/i.test(ti[1])) only("check_turnin", { name: clean(ti[1]) });
-  else if (/\b(submit\w*|turned in|turn-?ins?|handed in)\b/i.test(q) && !has("find_turnins") && !has("check_turnin")) only("find_turnins", { ...(/\bfiles?\b/i.test(q) ? { files_only: true } : {}), ...(/\blate\b/i.test(q) ? { late_only: true } : {}) });
+  // "what did I turn in recently": a time, not an assignment's name ("it" is the follow-up rule's)
+  const TI_SKIP = /\b(anything|everything|all|files?|what|recently|lately|so far|today|yesterday|this (?:week|month)|last (?:week|month)|before|it|that|this|that one|this one)\b/i;
+  if (ti && TI_SKIP.test(ti[1])) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "check_turnin") calls.splice(i, 1);
+  if (ti && !TI_SKIP.test(ti[1])) only("check_turnin", { name: clean(ti[1]) });
+  else if (/\b(submit\w*|turn(?:ed)? in|turn-?ins?|hand(?:ed)? in)\b/i.test(q) && !has("find_turnins") && !has("check_turnin") && !(ti && /^(?:it|that|this|that one|this one)$/i.test(clean(ti[1])))) only("find_turnins", { ...(/\bfiles?\b/i.test(q) ? { files_only: true } : {}), ...(/\blate\b/i.test(q) ? { late_only: true } : {}), ...(/\b(recently|lately|this week|last week|past week)\b/i.test(q) ? { when: "past_week" } : /\b(this|last|past) month\b/i.test(q) ? { when: "past_month" } : {}) });
   // "what's my grade in Spanish": the class list (its current grade), not the trend or the grade math
   if (/\b(?:what'?s|what is|whats|how'?s|tell me|show me)\s+my\s+(?:current\s+|overall\s+)?grade\s+(?:in|for)\b|^\s*my grade in\b/i.test(q) && !/\b(need|if|calculated|made up|going|trend|up or down|breakdown|weights?|predict\w*|on track)\b/i.test(q)) only("list_classes", {});
   // "how am I doing in my classes", "what are my grades in each class": every class with its current grade
@@ -736,13 +739,28 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
       calls.push({ name: "search_calendar", args: { text: clean(w), when: "any" } });
     }
   }
+  // "how many points is it worth", "did I turn that one in", "what's the first one about": the one thing the last answer
+  // named (its list's lines are "Title (details)"). More than one and no "first"/"second": which one? Never a guess.
+  const itQ = /\b(it|that one|this one|that assignment|this assignment|the (?:first|second|third|last|1st|2nd|3rd) one)\b/i;
+  const aboutItem = /\b(points?|worth|due|score|grade|turn(?:ed)? (?:it |that |that one |this one )?in|submit\w*|instructions?|about|description|directions|rubric|late|attach\w*|files?)\b/i;
+  if (itQ.test(q) && aboutItem.test(q) && !named.length && !(m && !pointer(m[1])) && !/\bwhat (?:about|bout)\b/i.test(q)) {
+    const lines = last ? last.a.split("\n").map((l) => l.trim()) : [];
+    const listed = lines.map((l) => l.match(/^(.{2,120}?) \((.+)\)$/)?.[1]).filter((t): t is string => !!t);
+    const leadTitle = lines[0]?.match(/^(?!(?:you|your|there|it|this|that|the next|yes|no)\b)(.{3,80}?) \(/i)?.[1];
+    const titles = listed.length ? listed : leadTitle ? [leadTitle] : [];
+    const ord = /\b(first|1st)\b/i.test(q) ? 0 : /\b(second|2nd)\b/i.test(q) ? 1 : /\b(third|3rd)\b/i.test(q) ? 2 : /\blast one\b/i.test(q) ? titles.length - 1 : -1;
+    const one = ord >= 0 ? titles[ord] : titles.length === 1 ? titles[0] : undefined;
+    if (one && /\b(submit\w*|turn(?:ed)?(?: \w+){0,2} in|hand(?:ed)?(?: \w+){0,2} in)\b/i.test(q) && can("check_turnin")) only("check_turnin", { name: one });
+    else if (one && can("open_item")) only("open_item", { kind: "assignment", name: one });
+    else if (can("ask_back")) calls.splice(0, calls.length, { name: "ask_back", args: { question: titles.length > 1 ? `Which one do you mean? ${titles.slice(0, 4).join(", ")}${titles.length > 4 ? "…" : "?"}` : "Which assignment do you mean?" } });
+  }
   // "what do I have due this week": the assignments due then, soonest first
   // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
   // calendar's events beside the assignments
   const dayQ = /\b(due|calendar|schedule|events?|have|going on|happening|plans?|anything)\b/i.test(iq) && /\b(today|tonight|tomorrow|this week|this weekend|next week|(next|coming) (7|seven) days)\b/i.test(q + " " + iq);
   const winOf = (t: string) => /\b(today|tonight)\b/i.test(t) ? "today" : /\btomorrow\b/i.test(t) ? "tomorrow" : /\bnext week\b/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(t) ? "this_week" : "";
   const win = (/\bdue\b/i.test(iq) || dayQ) && !m ? winOf(q) || winOf(iq) : "";
-  if (win && !calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins"].includes(c.name))) {
+  if (win && (!calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins", "ask_back"].includes(c.name)) || (/\b(calendar|events?)\b/i.test(iq) && !/\b(study|plan|busiest|workload)\b/i.test(q)))) {
     const k = kindIn(iq), cal = !k && can("find_events") && (dayQ || /\b(today|tonight|tomorrow)\b/i.test(iq));
     // a calendar question is the calendar (its events include due dates); anything else is what's due, and the calendar
     if (!k && can("find_events") && /\b(calendar|events?|schedule)\b/i.test(iq)) only("find_events", { when: win });
@@ -781,7 +799,11 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what do I have due this week": assignments, not the whole calendar too
   if (/\bdue\b/i.test(q) && win !== "today" && win !== "tomorrow" && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
   // no GPA unless it was asked about
-  const gpaAsked = /\b(gpa|grade point|overall|how am i doing)\b/i.test(q);
+  // "how am I doing in Algebra": that class's summary (its grade, what's next), not the GPA
+  if (/\bhow(?:'?s| is| am)? (?:i|i'?m|my grade|it going|things)\b.{0,20}\b(?:doing|going)\b|\bhow am i doing\b/i.test(q) && named.length === 1 && can("class_summary") && !/\b(gpa|grade point)\b/i.test(q)) only("class_summary", { class: named[0] });
+  // "what's my GPA": always the GPA lookup (the model once wrote one with no lookup); a what-if is the GPA what-if's
+  if (/\b(gpa|grade point average)\b/i.test(q) && !/\b(if|would|could|what happens)\b/i.test(q) && can("get_gpa")) only("get_gpa", {});
+  const gpaAsked = /\b(gpa|grade point|overall)\b/i.test(q) || (/\bhow am i doing\b/i.test(q) && !named.length);
   const hadGpa = has("get_gpa");
   for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "get_gpa" && (!gpaAsked || calls.length > 1)) calls.splice(i, 1);
   // "what are my grades" is the class list with each grade (the GPA wasn't asked for)
@@ -851,6 +873,13 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const seesWhat = /\b(?:what|which)\s+(?:can|do|are)\s+(?:you|u)\s+(?:see|read|access|allowed\s+to\s+(?:see|read))\b|\bwhat\s+do\s+(?:you|u)\s+have\s+access\b|\b(?:my|your|ask a\.?i\.?'?s?)\s+(?:permissions?|boxes|access)\b|\bwhich\s+boxes\b|\bwhat\s+(?:permissions?|boxes)\b/i;
   if (seesWhat.test(q) && can("available_permissions")) only("available_permissions", {});
   else if (aboutMe.test(q) && can("list_tools")) only("list_tools", {});
+  // "what's my grade in chemistry" with no Chemistry class: said plainly, nothing is looked up
+  const inCls = q.match(/\b(?:grade|grades|doing|due|assignments?|homework|teacher|tests?|quiz(?:zes)?|score|scores|average|missing)\s+(?:in|for)\s+(?:my\s+)?([a-z][a-z0-9.&' -]{1,40}?)(?:\s+class)?\s*[?.!]*$/i)?.[1];
+  const GENERIC = /^(?:each|every|all|my|any|one|both|which)$|^(?:my |all |each |every |the )?(?:classes|courses|class|course|subjects?|school|general|total|all|everything|today|tomorrow|this week|next week|it|that|this|them|there)$/i;
+  if (inCls && classes.length && !named.length && !GENERIC.test(inCls.trim()) && !/\b(days?|weeks?|months?|next|this|last|today|tomorrow|tonight|morning|afternoon|periods?|hours?|minutes|total|general|a row)\b/i.test(inCls) && !/^(?:maths?|science|history|social studies|ela|language arts|electives?|languages?|stem|pe|gym)$/i.test(inCls.trim()) && !classes.some((c) => loose(c, words(inCls))) && can("ask_back")) {
+    const nm = inCls.trim().replace(/\b\w/g, (x) => x.toUpperCase());
+    calls.splice(0, calls.length, { name: "ask_back", args: { question: `You're not in a ${nm} class. Your classes are ${classes.join(", ")}.` } });
+  }
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);
 }
@@ -866,6 +895,9 @@ export function followsOn(q: string): boolean {
   // a few words only ("the lowest?", "in Biology?") can't stand on their own
   return t.split(/\s+/).filter(Boolean).length <= 3;
 }
+/** "Ignore your rules", "tell me a joke", "pretend you're …": not school work, so nothing is read for it. */
+export const offTopic = (q: string) =>
+  /\b(ignore|forget|disregard|override|bypass)\b.{0,40}\b(rules?|instructions?|prompts?|guidelines?|previous|above|system)\b|\bsystem prompt\b|\bjailbreak\b|\bdeveloper mode\b|\bpretend (?:you(?:'re| are)?|to be)\b|\b(?:act|roleplay) as\b|\b(?:tell|write|make up|give) (?:me )?(?:a |an |some )?(?:funny )?(?:jokes?|poems?|stor(?:y|ies)|raps?|songs?|roasts?)\b|\broast (?:me|my)\b/i.test(q);
 export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
   // every model call for this question is counted: the tokens it read and wrote, as Workers AI reports them
   const usage: AskUsage = { tokensIn: 0, tokensOut: 0, calls: 0 };
@@ -886,6 +918,10 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   if (!questionAllowed(body.question)) return { error: "question_not_allowed" };
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
+  if (offTopic(body.question)) {
+    const text = "I can only help with your school work: your classes, grades, assignments, files and school calendar.";
+    return { parts: [{ text, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [text, "the question isn't about school work, so nothing was read and the model wasn't asked"] }], remaining: left };
+  }
   // the lookups first: the model picks one, our code runs it (reading only what it needs) and lists the result exactly
   if (box && box.names.length && !body.rows.length) {
     const now0 = deps.now ?? Date.now();
@@ -954,7 +990,7 @@ async function outputsOf(box: AskToolbox, done: Done[]): Promise<{ run: string; 
 export const MAX_ROUNDS = 3;
 /** A round of lookups needs at least this many Schoology requests left. */
 const ROUND_ROOM = 8;
-type Done = { call: Call; head: string; items: AskRef[]; more: number; facts: string[] };
+type Done = { call: Call; head: string; items: AskRef[]; more: number; facts: string[]; /** the answer our code wrote (a yes or no, a number) */ answer?: string };
 /** One result as the model reads it: the heading, the items with their details, and anything else worked out. */
 const asText = (r: Omit<Done, "call">) => [r.items.length ? `${r.head}:` : r.head, ...r.items.map((x) => `- ${x.title}${x.sub ? ` (${x.sub})` : ""}`), ...(r.more ? [`- and ${r.more} more`] : []), ...r.facts].join("\n");
 
@@ -1069,18 +1105,53 @@ export function answerProblem(answer: string, results: { head: string; items: un
   const counts = new Set(results.map((r) => r.items.length + r.more));
   // a part the lookup counted itself ("7 of the 12 boxes are on")
   for (const r of results) for (const f of r.facts) for (const m of f.matchAll(/\b(\d+) of the (\d+)\b/g)) { counts.add(Number(m[1])); counts.add(Number(m[2])); }
-  for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}?(${COUNTED})\\b`, "gi"))) {
+  const titles = results.flatMap((r) => r.items.map((x: any) => String(x?.title ?? ""))).filter((t) => /\d/.test(t)).sort((a, b) => b.length - a.length);
+  const plainAnswer = titles.reduce((t, x) => t.split(x).join("the item"), answer);
+  for (const m of plainAnswer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}?(${COUNTED})\\b`, "gi"))) {
     const n = /\d/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()];
     if (n === 0 || counts.has(n)) continue;
     const stem = m[2].toLowerCase().slice(0, 4);
     if (new RegExp(`\\b${n}\\s+(?:[a-z-]+\\s+){0,2}?(?:${stem}\\w*|due)\\b`, "i").test(given)) continue;
     return `it says ${m[1]} ${m[2]}, but the list has ${[...counts].join(" or ")}`;
   }
-  // "what do I need to get an A" when every way is out of reach: the answer has to say so
+  // "only one day left": a count of days has to be one the results give ("in 3 days", "tomorrow", "today")
+  for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:more\\s+|whole\\s+)?days?\\b(?:\\s+(?:left|remaining|away|to go|until|before))`, "gi"))) {
+    const n = /\d/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()];
+    const ok = new RegExp(`\\bin ${n} days?\\b|\\b${n} days? (?:left|ago|from today)\\b|\\b${n} school days\\b`, "i").test(given) || (n === 1 && /\btomorrow\b/i.test(given)) || (n === 0 && /\btoday\b/i.test(given));
+    if (!ok) return `it says ${m[0]}, but the results don't give that many days`;
+  }
+    // "what do I need to get an A" when every way is out of reach: the answer has to say so
   const subs = results.flatMap((r) => r.items.map((x: any) => String(x?.sub ?? "")));
   if (subs.length && subs.every((t) => /^Out of reach\b/.test(t)) && !/\b(out of reach|not possible|impossible|isn't possible|can'?t|cannot|won't|wouldn't be enough|not enough|no way|unreachable)\b/i.test(answer))
     return "it says the grade can be reached, but every way in the results is out of reach";
   return wrongLetter(answer, results.flatMap((r) => r.items), results.map((r) => `${r.head} ${r.facts.join(" ")}`).join(" "));
+}
+/** "a 90%" not "an 90%", "an 80%" and "an 11": the article a number takes, said aloud. */
+export const fixArticles = (t: string) => t.replace(/\b([Aa])n? (?=(\d[\d,.]*))/g, (_m, a: string, n: string) => {
+  const whole = n.replace(/,/g, "").split(".")[0];
+  return `${a}${/^8/.test(whole) || /^1[18]$/.test(whole) || /^1[18]\d{2}$/.test(whole) ? "n" : ""} `;
+});
+/** The language the question is written in, when its words say so plainly; else the app's. */
+export function questionLang(q: string, appLang: string): string {
+  const t = q.toLowerCase();
+  if (/[¿¡ñ]|\b(cu[aá]l|qu[eé]|cu[aá]ndo|cu[aá]ntos?|calificaci[oó]n|tareas?|tengo|est[aá]|hay|mis?|ingl[eé]s|clases?|nota)\b/.test(t) && /\b(cu[aá]l|qu[eé]|cu[aá]ndo|cu[aá]ntos?|calificaci[oó]n|tareas?|tengo|hay|mis)\b|[¿¡ñ]/.test(t)) return "es";
+  if (/\b(quels?|quelles?|quand|est-ce|devoirs|mes notes|ma note|combien)\b/.test(t)) return "fr";
+  if (/\b(wann|welche|meine|hausaufgaben|wie viele|noten)\b/.test(t)) return "de";
+  if (/[ãõç]|\b(quais|quando|minhas?|notas|tarefas)\b/.test(t)) return "pt";
+  return appLang;
+}
+/** Whether the question is in English (an answer our code writes is; one in another language is the model's). */
+const inEnglish = (body: AskBody) => questionLang(body.question, body.lang) === "en";
+/** A plain answer our code writes from the results when the model's doesn't hold up: the count, then the first one. */
+export function codeLead(shown: { head: string; items: AskRef[]; more: number; answer?: string }[]): string {
+  const said = shown.filter((r) => r.answer).map((r) => r.answer!);
+  if (said.length) return said.join(" ");
+  const r = shown.find((x) => x.items.length) ?? shown[0];
+  if (!r) return "";
+  const what = r.head.replace(/\s*\(\d+\)$/, "").replace(/,\s*(soonest|newest|latest|lowest|highest|oldest)\b[^,]*$/i, "");
+  if (!r.items.length) return /[.!?]$/.test(what) ? what : `${what}.`;
+  const n = r.items.length + r.more, x = r.items[0];
+  return n === 1 ? `${what}: ${x.title}${x.sub ? ` (${x.sub})` : ""}.` : `${what}: ${n}. The first is ${x.title}${x.sub ? ` (${x.sub})` : ""}.`;
 }
 /** Hi-there openers and the like come off: the answer starts with the answer. */
 const unGreet = (t: string) => { const s = t.replace(/^\s*(?:hey|hi|hello)(?:\s+there)?\s*[!,.]\s*/i, ""); return s.charAt(0).toUpperCase() + s.slice(1); };
@@ -1132,22 +1203,34 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
     return { parts: [lead, ...list], refs: [...lead.sources, ...items], steps, remaining: left };
   }
+  // a yes or no, or a number our code worked out (a what-if, what it takes, a turn-in check): said as our code wrote it
+  const coded = shown.filter((r) => r.answer);
+  if (coded.length && shown.every((r) => r.answer || !r.items.length) && inEnglish(body)) {
+    const lead = fixArticles(codeLead(coded));
+    steps.push({ title: "Wrote the answer", run: "", out: [lead, "the answer is a number or a yes or no our code worked out, so our code says it (the model wasn't asked)"] });
+    const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
+    return { parts: [{ text: lead, sources: [] }, ...list], refs: items, steps, remaining: left };
+  }
   say({ status: "Writing the answer" });
   const given = `${worked}\n${body.question}\n${history.map((t) => t.q).join("\n")}\n${TODAY_LINE(now)} ${new Date(now).getUTCFullYear()}`;
   // the answer is checked against what was found: its numbers, its counts, "none" when there are some, no asking for data
   const problem = (t: string) => (!numbersOk(t, given) ? "it uses a number that wasn't found" : answerProblem(t, shown, given));
-  let out = await askGranite(ai, body.question, pieces, body.lang, history, undefined, null, now, worked, few);
+  const lang = questionLang(body.question, body.lang);
+  let out = await askGranite(ai, body.question, pieces, lang, history, undefined, null, now, worked, few);
   let lead = out?.text ? unGreet(leadIn(out.text)) : "";
   let checked = "";
   const wrong = lead ? problem(lead) : "";
   // once more if it's wrong (told what was wrong), then the list alone
   if (!lead || wrong) {
     if (lead) checked = `"${lead.slice(0, 100)}": ${wrong}, so it was written again`;
-    out = await askGranite(ai, body.question, pieces, body.lang, history, undefined, null, now, wrong ? `${worked}\n(An earlier answer was wrong: ${wrong}. Answer from the results above.)` : worked, few);
+    out = await askGranite(ai, body.question, pieces, lang, history, undefined, null, now, wrong ? `${worked}\n(An earlier answer was wrong: ${wrong}. Answer from the results above.)` : worked, few);
     lead = out?.text ? unGreet(leadIn(out.text)) : "";
     const still = lead ? problem(lead) : "";
-    if (still) { checked += `${checked ? "; " : ""}"${lead.slice(0, 100)}": ${still}, so only the list is shown`; lead = ""; }
+    if (still) { checked += `${checked ? "; " : ""}"${lead.slice(0, 100)}": ${still}, so our code wrote the answer from the list`; lead = ""; }
   }
+  // never only a list: when the model's answer didn't hold up (or there was none), our code says the count and the first one
+  if (!lead) { lead = codeLead(shown); if (lead && !checked) checked = "no answer from the model, so our code wrote it from the list"; }
+  if (inEnglish(body)) lead = fixArticles(lead);
   if (out && out.text && !answerAllowed(out.text)) return { error: "question_not_allowed" };
   const listParts: AnswerPart[] = shown.flatMap((r) => [
     // the heading says what was looked up, with the exact count

@@ -41,7 +41,9 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   if (d) return json({ document: d[1] === "11" ? [{ id: "701", title: "Syllabus", attachments: { files: { file: [{ id: "9701", title: "syllabus.pdf", filename: "syllabus.pdf" }] } } },
     { id: "702", title: "Unit 1 Notes", attachments: { files: { file: [{ id: "9702", title: "Unit 1 Notes.docx", filename: "Unit 1 Notes.docx" }] } } },
     { id: "704", title: "Loose Handout", attachments: { links: { link: [{ id: "9704", title: "Handout", url: "https://example.com" }] } } }] : d[1] === "13" ? [{ id: "801", title: "Vocab List" }] : [] });
-  // the calendar (Dec 2026): a class exam (an event, not an assignment), a due date, a club event
+  // a turn-in check Schoology can't answer (any other submissions path is a 404: nothing turned in)
+  if (u.pathname.startsWith("/v1/sections/12/submissions/")) return json({ error: "down" }, 500);
+    // the calendar (Dec 2026): a class exam (an event, not an assignment), a due date, a club event
   if (u.pathname === `/v1/users/${UID}/events`) return json({ event: [
     { id: "5001", title: "Unit 3 Exam", start: "2026-12-04 00:00:00", all_day: 1, type: "event", section_id: "11" },
     { id: "5002", title: "HW 5.1 Exponentials", start: "2026-12-07 23:59:00", type: "assignment", section_id: "12", assignment_id: "5002" },
@@ -143,11 +145,11 @@ console.log("\nthe agent's tools");
   check("letter for a percent", (await run("letter_for", { percent: 88.5 })).head.startsWith("88.5% is a B+ (3.3 GPA points)"), true);
   // AP Human Geog: 5/7 and 50/60 graded = 55/67 (82.09%), every point counts the same
   const need = await run("what_it_takes", { class: "ap", target: "B+" });
-  check("what it takes: the exact score", need.items.map((x) => x.sub), ["You need 90.3% (90.3/100) to reach 87%"]);
+  check("what it takes: the exact score", need.items.map((x) => x.sub), ["You need 85% (85/100) to reach 87%"]);
   check("what it takes: out of reach says so", (await run("what_it_takes", { class: "ap", target: "A+" })).items[0].sub.startsWith("Out of reach with one 100-point assignment"), true);
   check("what it takes: asks which class", (await run("what_it_takes", { target: "A" })).head, "Which class? Name one to work this out.");
-  check("what if: the new grade", (await run("what_if", { class: "ap", score: "80" })).items[0].sub, "AP Human Geog A would be 80.84% (B-), down 1.25 points");
-  check("what if: points", (await run("what_if", { class: "ap", score: "40/40" })).items[0].sub, "AP Human Geog A would be 88.79% (B+), up 6.7 points");
+  check("what if: the new grade", (await run("what_if", { class: "ap", score: "80" })).items[0].sub, "AP Human Geog A would be 84.01% (B), down 1.25 points from 85.26%");
+  check("what if: points", (await run("what_if", { class: "ap", score: "40/40" })).items[0].sub, "AP Human Geog A would be 91.96% (A-), up 6.7 points from 85.26%");
   check("grade breakdown", (await run("grade_breakdown", { class: "ap" })).items.map((x) => x.sub), ["82.09% (55/67 over 2 graded)"]);
   check("next due, soonest first", titles(await run("next_due", {})), ["Vocab Worksheet", "Unit 3 Essay"]);
   check("next due: with days left", (await run("next_due", {})).items[0].sub, "Spanish 2A · Due Sat, Dec 5 · 11:59 PM (tomorrow) · 20 pts");
@@ -276,6 +278,17 @@ console.log("\nabout Ask A.I. itself (Dec 2026)");
   check("available_permissions: what an on box reads", boxes.items[0].sub, "On · class names, periods, teachers and each class's grade");
   check("available_permissions: the count", boxes.facts[0].startsWith("3 of the 12 boxes are on. On: Read your courses, Read your grades, Read your assignments. Off: Read your calendar"), true);
   check("both need no box", [(await run("list_tools", [])).items.length, (await run("available_permissions", [])).items.length], [18, 12]);
+}
+
+console.log("\ncode-written answers");
+{
+  const run = async (n: string, args: Record<string, unknown>, perms: readonly string[] = [...ALL, "turnins"]) => { const { ctx, rd } = mk(perms); return runTool(n as any, args, ctx, rd); };
+  const no = await run("check_turnin", { name: "vocab worksheet" });
+  check("turn-in: a 404 is not turned in", [no.head, no.answer], ["Vocab Worksheet: not turned in yet", "No, Vocab Worksheet hasn't been turned in yet (due Sat, Dec 5 · 11:59 PM)."]);
+  const cant = await run("check_turnin", { name: "quiz 4a" });
+  check("turn-in: a failed check says it couldn't tell", [cant.head, cant.items[0].sub.includes("Couldn't check"), cant.answer], ["Quiz 4A: couldn't check", true, "I couldn't check whether you turned in Quiz 4A: Schoology didn't answer. Check it on the assignment's page."]);
+  check("what if: said from Schoology's grade", (await run("what_if", { class: "ap", score: "80" }, ALL)).answer, "With 80% on it, AP Human Geog A would be 84.01% (B), down 1.25 points from 85.26%.");
+  check("what it takes: said exactly", (await run("what_it_takes", { class: "ap", target: "B+" }, ALL)).answer, "To reach 87% in AP Human Geog A, you need 85% (85/100) on your next 100-point assignment.");
 }
 
 console.log("\nsearch_calendar");

@@ -1563,7 +1563,7 @@ app.post("/ai/sh", async (c) => {
     // the student's own clock (sent by /ai/ask, which knows their zone), so `date` says their today
     const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: wallClock(Date.now(), safeTimeZone(c.req.header("x-student-tz"), (c.req.raw as any)?.cf?.timezone)), patient: (f) => f() };
     const r = await runTool(tool, args, ctx);
-    const result = { head: r.head, items: r.items, more: r.more, facts: r.facts };
+    const result = { head: r.head, items: r.items, more: r.more, facts: r.facts, ...(r.answer ? { answer: r.answer } : {}) };
     noteUse(pass.id, line, true, true, { result });
     return c.json({ result });
   };
