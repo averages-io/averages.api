@@ -137,7 +137,7 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
   const CL = ["AP Human Geog A", "Hon Biology", "Spanish 2A"], ALLN = ["list_classes", "find_assignments", "find_turnins", "get_gpa", "find_teachers"];
   const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[]) => { fixCalls(calls, q, [], CL, ALLN); return calls; };
   check("fix: a follow-up's class goes in", fx("and in Hon Biology?", [{ name: "find_assignments", args: { score_at_most: 50 } }]), [{ name: "find_assignments", args: { score_at_most: 50, class: "Hon Biology" } }]);
-  check("fix: the model's own class stays", fx("and in Hon Biology?", [{ name: "find_assignments", args: { class: "Spanish 2A" } }])[0].args.class, "Spanish 2A");
+  check("fix: the class the question names, not the one the model wrote", fx("and in Hon Biology?", [{ name: "find_assignments", args: { class: "Spanish 2A" } }])[0].args.class, "Hon Biology");
   check("fix: 'ap' names the AP class", fx("what files are in my ap class", [{ name: "find_assignments", args: {} }])[0].args.class, "AP Human Geog A");
   check("fix: attachments are the assignments'", fx("what assignments have attachments", [{ name: "find_turnins", args: { files_only: true } }]), [{ name: "find_assignments", args: { has_attachments: true } }]);
   check("fix: submitted attachments stay turn-ins", fx("attachments i submitted", [{ name: "find_turnins", args: { files_only: true } }])[0].name, "find_turnins");
@@ -340,6 +340,14 @@ console.log("\na new question, or one that follows on (Dec 2026)");
     const f2 = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist = plan) => { fixCalls(calls, q, hist, CL, M); return calls; };
     check("overdue: the missing work in every class, not the class the last answer started with", f2("what about my over do assignments", [{ name: "find_assignments", args: { class: "Algebra 2A", status: "past_due" } }]), [{ name: "missing_work", args: {} }]);
     check("overdue, spelled right, with no chat before it", f2("what assignments are overdue?", [{ name: "find_assignments", args: { status: "past_due" } }], []), [{ name: "missing_work", args: {} }]);
+    // Dec 2026: "what bout today" after "what's on my calendar tomorrow" read nothing and said there was nothing due
+    const N2 = ["list_classes", "find_assignments", "find_events", "today"];
+    const f3 = (q: string, hist: { q: string; a: string }[] = []) => { const c = [{ name: "today", args: {} as Record<string, unknown> }]; fixCalls(c, q, hist, CL, N2); return c; };
+    check("today: what's due and the calendar", f3("what is due today"), [{ name: "find_assignments", args: { due: "today", sort: "soonest" } }, { name: "find_events", args: { when: "today" } }]);
+    check("'what bout today' after a calendar question reads today", f3("what bout today", [{ q: "what's on my calendar tomorrow", a: "Nothing tomorrow." }]), [{ name: "find_events", args: { when: "today" } }]);
+    check("'what about tomorrow' after 'due today' is tomorrow", f3("what about tomorrow", [{ q: "what is due today", a: "Nothing." }]), [{ name: "find_assignments", args: { due: "tomorrow", sort: "soonest" } }, { name: "find_events", args: { when: "tomorrow" } }]);
+    check("'what day is it today' is only the date", f3("what day is it today"), [{ name: "today", args: {} }]);
+    { const c = [{ name: "find_materials", args: { class: "Spanish 2A" } as Record<string, unknown> }]; fixCalls(c, "what course materials does biology have", [], ["Hon Biology", "Spanish 2A"], ["find_materials"]); check("the class the question names wins over another the model wrote", c[0].args.class, "Hon Biology"); }
     check("a class only the last answer named is dropped", f2("what's due this week", [{ name: "find_assignments", args: { class: "Algebra 2A", due: "this_week" } }]), [{ name: "find_assignments", args: { due: "this_week", sort: "soonest" } }]);
     check("a class the question names in short stays", f2("what's due in algebra", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);
     check("pointing back at the last answer's class keeps it", f2("what else is due in that class?", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);

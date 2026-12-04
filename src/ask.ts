@@ -513,12 +513,12 @@ export async function searchTools(ai: AskAi, q: string, history: AskTurn[], box:
     const line = cmd("dir", { search: text }, "/ai/tools");
     const r = await box.sh(line.slice(2)).catch(() => null);
     const names: string[] | undefined = r?.status === 200 && Array.isArray(r.body?.names) ? r.body.names.filter((n: unknown) => box.names.includes(String(n))) : undefined;
-    if (!names?.length) return { names: box.names, step: { title: "Searched the tools", run: line, out: [`${r?.status ?? "no answer"}: every tool is offered`] } };
-    return { names, step: { title: "Searched the tools", run: line, out: Array.isArray(r!.body.out) ? r!.body.out.map(String) : [] } };
+    if (!names?.length) return { names: box.names, step: { title: "Chose how to continue", run: line, out: [`${r?.status ?? "no answer"}: every tool is offered`] } };
+    return { names, step: { title: "Chose how to continue", run: line, out: Array.isArray(r!.body.out) ? r!.body.out.map(String) : [] } };
   }
   const found = await rankTools(ai, text, all, docs, box.names);
   if (!found) return { names: box.names };
-  return { names: found.names, step: { title: "Searched the tools", run: cmd("dir", { search: text }, "/ai/tools"), out: found.out } };
+  return { names: found.names, step: { title: "Chose how to continue", run: cmd("dir", { search: text }, "/ai/tools"), out: found.out } };
 }
 /**
  * The tools that fit a question best (by meaning, with embeddings), after the ones always offered: what `dir /ai/tools
@@ -565,10 +565,13 @@ const rawLines = (raw: any[]) => raw.slice(0, 3).map((c: any) => `tool_call: ${t
 
 /** The model picks the lookups (at most 3) and their filters; null when it can't be asked. */
 export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, say: Say = quiet): Promise<{ calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean } | null> {
-  say({ status: "Reading your class list" });
-  const ctx = await box.context().catch(() => ({ text: "", classes: [] as string[], step: undefined as AskStep | undefined }));
+  // setting up the connection (the class list, read with the pass) is only the status line, not a step, unless it
+  // was refused or failed: then the step shows why
+  say({ status: "Setting up the connection" });
+  const ctx0 = await box.context().catch(() => ({ text: "", classes: [] as string[], step: undefined as AskStep | undefined }));
+  const ctx = { ...ctx0, step: ctx0.step && !ctx0.classes.length ? ctx0.step : undefined };
   if (ctx.step) say({ step: ctx.step });
-  say({ status: "Searching the tools" });
+  say({ status: "Choosing how to continue" });
   const found = await searchTools(ai, q, history, box);
   if (found.step) say({ step: found.step });
   say({ status: "Thinking" });
@@ -639,7 +642,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const pts = q.match(/\b(\d{1,4})[- ]?(?:point|pt)s?\b/i);
   const last = history[history.length - 1];
   // "and in Hon Biology?", "what about English?": the question before it, in another class
-  const follow = !!last && /^\s*(and|what about|how about|same for|now)\b/i.test(q) && q.trim().split(/\s+/).length <= 6;
+  const follow = !!last && /^\s*(and|what(?:'s| is)? (?:about|bout|abt)|how (?:about|bout|abt)|same for|now)\b/i.test(q) && q.trim().split(/\s+/).length <= 6;
   const iq = follow ? `${last!.q} ${q}` : q;
   const kindIn = (t: string) => /\b(tests?|exams?|midterms?)\b/i.test(t) ? "test" : /\bquiz(zes)?\b/i.test(t) ? "quiz" : /\bhomework\b/i.test(t) ? "homework" : /\bessays?\b/i.test(t) ? "essay" : /\blabs?\b/i.test(t) ? "lab" : /\bprojects?\b/i.test(t) ? "project" : "";
   const clean = (t: string) => t.replace(/^(?:the|my)\s+/i, "").replace(/[?.!\s]+$/, "");
@@ -707,8 +710,20 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const m = q.match(/\bwhen (?:is|are|was|were) (?:the |my )?(.{3,60}?) due\b/i) ?? q.match(/\bhow (?:many days|long|much time)(?: is it| do i have)? (?:until|till|til|before) (?:the |my )?(.{3,60}?)(?: is)?(?: due)?\s*\??$/i);
   if (m) only("find_assignments", { name: clean(m[1]) });
   // "what do I have due this week": the assignments due then, soonest first
-  const win = /\bdue\b/i.test(iq) && !m ? (/\b(today|tonight)\b/i.test(iq) ? "today" : /\btomorrow\b/i.test(iq) ? "tomorrow" : /\bnext week\b/i.test(iq) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(iq) ? "this_week" : "") : "";
-  if (win && !calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins"].includes(c.name))) { const k = kindIn(iq); only("find_assignments", { due: win, sort: "soonest", ...(k ? { kind: k } : {}) }); }
+  // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
+  // calendar's events beside the assignments
+  const dayQ = /\b(due|calendar|schedule|events?|have|going on|happening|plans?|anything)\b/i.test(iq) && /\b(today|tonight|tomorrow|this week|this weekend|next week|(next|coming) (7|seven) days)\b/i.test(q + " " + iq);
+  const winOf = (t: string) => /\b(today|tonight)\b/i.test(t) ? "today" : /\btomorrow\b/i.test(t) ? "tomorrow" : /\bnext week\b/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(t) ? "this_week" : "";
+  const win = (/\bdue\b/i.test(iq) || dayQ) && !m ? winOf(q) || winOf(iq) : "";
+  if (win && !calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins"].includes(c.name))) {
+    const k = kindIn(iq), cal = !k && can("find_events") && (dayQ || /\b(today|tonight|tomorrow)\b/i.test(iq));
+    // a calendar question is the calendar (its events include due dates); anything else is what's due, and the calendar
+    if (!k && can("find_events") && /\b(calendar|events?|schedule)\b/i.test(iq)) only("find_events", { when: win });
+    else {
+      only("find_assignments", { due: win, sort: "soonest", ...(k ? { kind: k } : {}) });
+      if (cal) calls.push({ name: "find_events", args: { when: win } });
+    }
+  }
   // "what's the average of my quiz scores": worked out by our code, every graded one counted
   if (/\b(average|mean)\b/i.test(q) && /\b(scores?|grades?|marks?|quiz(zes)?|tests?|exams?|assignments?|homework|labs?|essays?)\b/i.test(q) && !/\bgpa\b/i.test(q)) {
     if (!has("find_assignments")) { const k = kindIn(q); only("find_assignments", { status: "graded", ...(k ? { kind: k } : {}) }); }
@@ -718,7 +733,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // the calendar answers a calendar question; "what's due next" on top of it is noise
   if (/\b(calendar|events?|schedule)\b/i.test(q) && has("find_events")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "next_due") calls.splice(i, 1);
   // "what do I have due this week": assignments, not the whole calendar too
-  if (/\bdue\b/i.test(q) && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
+  if (/\bdue\b/i.test(q) && win !== "today" && win !== "tomorrow" && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
   // no GPA unless it was asked about
   const gpaAsked = /\b(gpa|grade point|overall|how am i doing)\b/i.test(q);
   const hadGpa = has("get_gpa");
@@ -768,6 +783,8 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   for (const c of calls) {
     const cls = String(c.args.class ?? "").trim();
     if (!cls || named.includes(cls) || before.includes(cls) || loose(cls, qw)) continue;
+    // the question names one class and the model wrote another ("what materials does biology have" → Spanish 2A)
+    if (named.length === 1) { c.args.class = named[0]; continue; }
     if (!last) {
       // nothing before it in the chat: only class files and materials lose a class the question doesn't name
       if (!named.length && ["find_files", "find_materials"].includes(c.name)) delete c.args.class;

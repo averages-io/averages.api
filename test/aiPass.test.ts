@@ -174,16 +174,17 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   check("answered", r.status, 200);
   check("an app that still sends the boxes: they become the kept choice", JSON.parse(STORE.get(`ask:${U}`) ?? "{}").boxes, ["courses", "assignments"]);
   check("getting the pass is silent: no step for it, and no grant line anywhere", [byTitle("Got a pass for this question"), steps.some((s) => /\$ grant /.test(String(s.run)) || (s.res ?? []).some((x: any) => /^grant /.test(x.cmd)))], [undefined, false]);
-  check("the first step, setting up the connection, is a lookup like any other", byTitle("Setting up the connection")?.run.split("\n"), ["$ use list_classes", `$ dir /schoology/users/${U}/sections`]);
+  check("setting up the connection is only the status line, not a step", byTitle("Setting up the connection"), undefined);
   const look = byTitle("Searched your assignments");
-  check("a lookup's first line is its use", look?.run.split("\n")[0], "$ use find_assignments");
+  check("a granted token request isn't shown, nor its reply: only the reads made with it", [steps.some((st) => /^\$ use /m.test(String(st.run))), steps.some((st) => (st.res ?? []).some((x: any) => /^\$ use /.test(x.cmd)))], [false, false]);
   // each read line is one Schoology request the API made (nothing is shared between reads in tests)
   const reads = steps.flatMap((s) => String(s.run).split("\n")).filter((l) => /^\$ (dir|cat) \/schoology\//.test(l));
-  check("every read shown is a request the API made, in the same number", reads.sort(), fetched.map((f) => readCmd(f)).sort());
-  check("ls /ai/outputs lists the API's own record of the lookups", byTitle("Checked the results")?.out.slice(0, 2), ["list_classes  granted · 1 read", "find_assignments  granted · 3 reads"]);
+  check("every read shown is a request the API made (all but the setup's class list), in the same number", reads.sort(), fetched.map((f) => readCmd(f)).filter((l) => !/\/users\/\d+\/sections/.test(l)).sort());
+  check("ls /ai/outputs lists the API's own record of the lookups", byTitle("Checked the results")?.out.slice(0, 2), ["list_classes  granted · 1 read", "find_assignments  granted · 2 reads"]);
   const cmds = (st: any) => String(st.run).split("\n").filter((l: string) => l.startsWith("$ ") && !l.startsWith("$ sleep "));
   check("each command in a step has the API's reply, in order", steps.filter((st) => st.run).every((st) => JSON.stringify((st.res ?? []).map((x: any) => x.cmd)) === JSON.stringify(cmds(st))), true);
-  check("a read's reply is Schoology's answer as the API sent it", JSON.parse(look?.res?.[1]?.body ?? "{}").section?.[0]?.course_title, "Spanish 2A");
+  check("a read the question already made (the class list) isn't sent to Schoology again", fetched.filter((f) => /\/users\/\d+\/sections/.test(readCmd(f))).length, 1);
+  check("a read's reply is Schoology's answer as the API sent it", Array.isArray(JSON.parse(look?.res?.[0]?.body ?? "{}").assignment), true);
   check("the pass and tokens never reach the app", [JSON.stringify(steps).includes('"pass":'), JSON.stringify(steps).match(/"(pass|token)":"(?!\(sealed)/g)], [false, null]);
   check("our own code's steps have no command", steps.filter((s) => /Picked|Wrote|Got your question/.test(s.title)).every((s) => s.run === ""), true);
 

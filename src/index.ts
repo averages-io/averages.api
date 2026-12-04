@@ -166,6 +166,7 @@ import {
   listCourses,
   plain,
   safeTimeZone,
+  wallClock,
 } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
@@ -1216,8 +1217,11 @@ app.post("/ai/ask", requireSession, async (c) => {
   try { ec = c.executionCtx; } catch { /* no execution context (tests) */ }
   // every command sent and the API's whole reply, in the order sent, for the steps (each step shows the replies to its own)
   const wire: (AskReply & { used?: boolean })[] = [];
+  // the student's time zone (?tz= from the app, else where Cloudflare places them): "today" is their today
+  const askZone = studentTimeZone(c);
   const sh = async (line: string, bearer?: string): Promise<Response> => {
     const headers: Record<string, string> = { "content-type": "application/json" };
+    headers["x-student-tz"] = askZone;
     if (bearer) headers.authorization = `Bearer ${bearer}`;
     else { headers.cookie = c.req.header("cookie") ?? ""; const o = c.req.header("origin"); if (o) headers.origin = o; }
     const w: AskReply & { used?: boolean } = { cmd: `$ ${line}`, status: 0, body: "" };
@@ -1229,15 +1233,23 @@ app.post("/ai/ask", requireSession, async (c) => {
     if (text.length > REPLY_MAX) w.cut = text.length - REPLY_MAX;
     return r;
   };
-  /** A step with the API's replies to its commands, matched in the order they were sent. */
+  /**
+   * A step with the API's replies to its commands, matched in the order they were sent. A lookup's token request
+   * (`use find_assignments …`) that was granted isn't shown, nor its reply: only the reads made with it. A refused one
+   * stays, with its 403.
+   */
   const withReplies = (step: AskStep): AskStep => {
     if (step.res || !step.run) return step;
-    const res: AskReply[] = [];
+    const res: AskReply[] = [], lines: string[] = [];
     for (const l of step.run.split("\n")) {
-      if (!l.startsWith("$ ") || l.startsWith("$ sleep ")) continue;
+      if (!l.startsWith("$ ") || l.startsWith("$ sleep ")) { lines.push(l); continue; }
       const w = wire.find((x) => !x.used && x.cmd === l);
-      if (w) { w.used = true; res.push({ cmd: w.cmd, status: w.status, body: w.body, ...(w.cut ? { cut: w.cut } : {}) }); }
+      if (w) w.used = true;
+      if (w && w.status === 200 && l.startsWith("$ use ")) continue;
+      lines.push(l);
+      if (w) res.push({ cmd: w.cmd, status: w.status, body: w.body, ...(w.cut ? { cut: w.cut } : {}) });
     }
+    step.run = lines.join("\n");
     if (res.length) step.res = res;
     return step;
   };
@@ -1257,12 +1269,13 @@ app.post("/ai/ask", requireSession, async (c) => {
     const t = traceLines(trace.slice(from));
     return { title, run: [...(lead ? [lead] : []), ...t.run].join("\n"), out: [...t.out, ...extra] };
   };
-  const now = Date.now();
+  const now = wallClock(Date.now(), askZone);
   /** One lookup's own credentials and reader: its token, and the way to send commands with it. No sign-in. */
+  const seen = new Map<string, Promise<unknown>>();
   const lookup = (token: string) => {
-    const creds = gatedCreds(trace, (line) => sh(line, token), () => onWait?.());
+    const creds = gatedCreds(trace, (line) => sh(line, token), () => onWait?.(), seen);
     const lctx: ToolContext = {
-      creds, uid: session.uid, perms: req.perms, messages: req.useMessages, now,
+      creds, uid: session.uid, perms: req.perms, messages: req.useMessages, now, zone: askZone,
       // the reads wait out Schoology's "slow down" themselves (one `$ sleep` each), so nothing waits twice
       patient: (f) => f(),
       // the Drafts list, from our own storage, through the API like everything else
@@ -1375,7 +1388,7 @@ app.post("/ai/ask", requireSession, async (c) => {
   const answer = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ ai: c.env.AI as any, counter: askCounter, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
+      r = await ask({ ai: c.env.AI as any, counter: askCounter, now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
     } catch (e) {
       // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
       console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
@@ -1518,7 +1531,8 @@ app.post("/ai/sh", async (c) => {
   // the date, math, the boxes and the tool list: answered here, with no reads
   const answerHere = async (tool: ToolName, args: Record<string, unknown>) => {
     const none: any = async () => new Response(null, { status: 403 });
-    const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: Date.now(), patient: (f) => f() };
+    // the student's own clock (sent by /ai/ask, which knows their zone), so `date` says their today
+    const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: wallClock(Date.now(), safeTimeZone(c.req.header("x-student-tz"), (c.req.raw as any)?.cf?.timezone)), patient: (f) => f() };
     const r = await runTool(tool, args, ctx);
     noteUse(pass.id, line, true, true);
     return c.json({ result: { head: r.head, items: r.items, more: r.more, facts: r.facts } });

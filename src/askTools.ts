@@ -258,7 +258,10 @@ export interface ToolContext {
   perms: readonly Perm[];
   /** "Read your messages" (its own switch). */
   messages: boolean;
+  /** The student's wall clock as a UTC timestamp (classroom.ts wallClock), like Schoology's own dates. */
   now: number;
+  /** The student's time zone, for times shown from a real timestamp (a turn-in's). */
+  zone?: string;
   /** A Schoology read that waits out a 429 (patient() in ask.ts). */
   patient: <T>(read: () => Promise<T>) => Promise<T>;
   /** The student's Drafts list (Canva and Google Drive), from our own storage: no Schoology request. */
@@ -391,10 +394,9 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     if (unknown) return unknownClass(all);
     if (scoreArgs.length && !rd.may("grades")) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.grades}" is off in Settings > A.I. Models, so nothing was read.`);
     const grades = needScores ? await rd.grades().catch(() => null) : null;
-    const quick = ["today", "tomorrow", "this_week", "next_week"].includes(String(a.due)) && !scoreArgs.length && status === "any" && a.has_attachments !== true && list.length > 1;
-    const fromCalendar = quick ? await calendarWork(ctx, String(a.due), list.map((c) => c.id)).catch(() => null) : null;
-    const lists = fromCalendar ? list.map((c) => ({ c, xs: fromCalendar.filter((x) => x.section_id === c.id) }))
-      : await Promise.all(list.map(async (c) => ({ c, xs: await rd.assignments(c.id).catch(() => null) })));
+    // every class's own assignments (GET /sections/{id}/assignments): the student's calendar (/users/{id}/events) doesn't
+    // carry every assignment, so a shortcut through it missed work that was due
+    const lists = await Promise.all(list.map(async (c) => ({ c, xs: await rd.assignments(c.id).catch(() => null) })));
     const failed = lists.filter((x) => !x.xs).length;
     const kind = String(a.kind ?? "any"), due = String(a.due ?? "any");
     const win = (ms?: number) => {
@@ -573,7 +575,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     for (let i = 0; i < cand.length; i += 5) await Promise.all(cand.slice(i, i + 5).map(async (t) => {
       try {
         const h = await ctx.patient(() => getHistory(ctx.creds, t.course, t.id, ctx.uid));
-        const newest = adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft);
+        const newest = adaptHistory(h, ctx.uid, ctx.zone ?? "UTC").find((r) => !r.draft);
         if (!newest || newest.created < since || (a.late_only === true && !newest.late)) return;
         files.push(...submittedFiles(h, ctx.uid, t).filter((f) => f.at >= since));
         turned.push({ at: newest.created, ref: { title: t.title || "Untitled", kind: "assignment", href: `/IS/course-hub?course=${enc(t.course)}&a=${enc(t.id)}`,
@@ -650,18 +652,6 @@ export function traceLines(reads: TraceEntry[]): { run: string[]; out: string[] 
 
 // ---------- the calendar as a quick list of what's due ----------
 
-/** Assignments due in a window, from the student's calendar: one request instead of one per class. Null when it can't stand in. */
-async function calendarWork(ctx: ToolContext, due: string, ids: string[]): Promise<Raw[] | null> {
-  const now = ctx.now, today = now - (now % DAY);
-  const span = { today: [0, 1], tomorrow: [1, 2], this_week: [0, 7], next_week: [7, 14] }[due];
-  if (!span) return null;
-  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  const ev = await ctx.patient(() => getUserEvents(ctx.uid, ctx.creds, { start: iso(today + span[0] * DAY), end: iso(today + (span[1] - 1) * DAY) }));
-  // a calendar with nothing at all may just not carry the class work: read the classes then
-  if (!ev.length) return null;
-  const mine = new Set(ids);
-  return ev.filter((e) => e?.assignment_id && mine.has(String(e?.section_id ?? ""))).map((e) => ({ id: String(e.assignment_id), title: e.title, due: e.start, type: e.type, section_id: String(e.section_id) }));
-}
 
 // ---------- grade math (our code, never the model's) ----------
 
@@ -1068,7 +1058,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       if (!a.name || !xs.length) return none(name, a, a.name ? `No assignment matching "${plain(a.name, 60)}".` : "Which assignment?");
       const x = xs.sort((p, q) => Math.abs((p.due ?? now) - now) - Math.abs((q.due ?? now) - now))[0];
       const h = await rd.history(x.sid, x.aid).catch(() => null);
-      const newest = h ? adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft) : undefined;
+      const newest = h ? adaptHistory(h, ctx.uid, ctx.zone ?? "UTC").find((r) => !r.draft) : undefined;
       const ref: AskRef = { title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), newest ? `Turned in ${whenLabel(newest.created)}${newest.late ? " (late)" : ""}` : "Not turned in", newest?.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : "", dueTxt(x.due)].filter(Boolean).join(" · ") };
       return { name, args: a, head: `${x.title}: ${newest ? "turned in" : h ? "not turned in yet" : "couldn't check"}`, items: [ref], more: 0,
         facts: newest ? [`Turned in ${whenLabel(newest.created)}${newest.late ? ", late" : ""}${newest.files.length ? `, with ${newest.files.map((f: any) => f.name ?? f.title ?? "a file").join(", ")}` : ""}.`] : [] };
@@ -1146,7 +1136,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       else if (rd.may("grades")) facts.push("Not graded yet.");
       if (rd.may("grades")) { const gb = await gradebookOf(x.sid, rd).catch(() => null); const r = gb?.rows.find((r) => r.id === x.aid); if (r?.comment) facts.push(`Teacher's comment: ${r.comment}`); if (r?.missing) facts.push("Marked missing."); }
       if (d.submissions === "none") facts.push("It doesn't take a turn-in on Schoology.");
-      else if (rd.may("turnins")) { const h = await rd.history(x.sid, x.aid).catch(() => null); const n = h ? adaptHistory(h, ctx.uid, "UTC").find((r) => !r.draft) : undefined; facts.push(n ? `You turned it in ${whenLabel(n.created)}${n.late ? " (late)" : ""}.` : h ? "You haven't turned it in." : ""); }
+      else if (rd.may("turnins")) { const h = await rd.history(x.sid, x.aid).catch(() => null); const n = h ? adaptHistory(h, ctx.uid, ctx.zone ?? "UTC").find((r) => !r.draft) : undefined; facts.push(n ? `You turned it in ${whenLabel(n.created)}${n.late ? " (late)" : ""}.` : h ? "You haven't turned it in." : ""); }
       const items: AskRef[] = [{ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), dueTxt(x.due), x.sc ? scoreTxt(x.sc) : "", d.maxPoints && !x.sc ? `${num(d.maxPoints)} pts` : ""].filter(Boolean).join(" · ") }];
       if (rd.may("files")) for (const f of d.files.slice(0, 6)) items.push({ title: f.name, kind: "file" as any, href: `${workHref(x.sid, x.aid)}`, sub: `Attached to ${x.title}` });
       for (const l of d.links.slice(0, 4)) facts.push(`Attached link: ${l.title}`);

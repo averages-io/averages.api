@@ -126,9 +126,13 @@ export interface TraceEntry {
 export type Gateway = (line: string) => Promise<Response>;
 type Traced = Credentials & { trace?: TraceEntry[]; gateway?: Gateway; onWait?: (ms: number) => void; noWait?: boolean };
 /** Credentials for one Ask A.I. lookup: no keys or tokens, only the way to ask the API. */
-export type GatedCreds = Credentials & { trace: TraceEntry[]; gateway: Gateway; onWait?: (ms: number) => void };
-export const gatedCreds = (trace: TraceEntry[], gateway: Gateway, onWait?: (ms: number) => void): GatedCreds =>
-  ({ key: "", secret: "", trace, gateway, onWait } as unknown as GatedCreds);
+export type GatedCreds = Credentials & { trace: TraceEntry[]; gateway: Gateway; onWait?: (ms: number) => void; seen?: Map<string, Promise<unknown>> };
+/**
+ * `seen` is the question's own record of reads already made (shared by its lookups, all under one pass): the same
+ * Schoology read asked for again (the class list, by every lookup) is answered from it, not sent to Schoology again.
+ */
+export const gatedCreds = (trace: TraceEntry[], gateway: Gateway, onWait?: (ms: number) => void, seen?: Map<string, Promise<unknown>>): GatedCreds =>
+  ({ key: "", secret: "", trace, gateway, onWait, seen } as unknown as GatedCreds);
 const pathWithQuery = (path: string, query: Record<string, string | number | undefined>) => {
   const q = Object.entries(query).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${v}`).join("&");
   return `/v1${path}${q ? `?${q}` : ""}`;
@@ -163,6 +167,17 @@ export async function schoologyGet<T = unknown>(
  */
 async function gatedGet<T>(path: string, creds: GatedCreds, query: Record<string, string | number | undefined>): Promise<T> {
   const pq = pathWithQuery(path, query);
+  if (creds.seen) {
+    const had = creds.seen.get(pq);
+    if (had) return had as Promise<T>;
+    const p = gatedSend<T>(path, pq, creds);
+    creds.seen.set(pq, p);
+    p.catch(() => creds.seen?.delete(pq));
+    return p;
+  }
+  return gatedSend<T>(path, pq, creds);
+}
+async function gatedSend<T>(path: string, pq: string, creds: GatedCreds): Promise<T> {
   const line = readCmd(pq).slice(2);
   for (let i = 0; ; i++) {
     const entry: TraceEntry = { method: "GET", path: pq, status: 0, ms: 0, line: `$ ${line}` };
