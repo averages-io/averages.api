@@ -10,7 +10,8 @@ let shift = null;
 const fakeNow = () => RealDate.now() + (shift ?? 0);
 globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(fakeNow()); } static now() { return fakeNow(); } };
 const SECRET = "probe-secret-probe-secret-probe-secret-0123456789";
-const UID = "48151623";
+// a new made-up student for each question, so the daily neuron allowance (counted per student) never stops the checks
+let UID = "48151623", asked = 0;
 const CLASSES = [
   ["9001", "AP Human Geog A"], ["9002", "Algebra 2A"], ["9003", "English 101"],
   ["9004", "Hon Biology"], ["9005", "Spanish 2A"], ["9006", "Stock Investing Club"],
@@ -104,6 +105,7 @@ globalThis.fetch = async (input, init) => {
 export default {
   async fetch(req, env, ctx) {
     if (shift === null) shift = FAKE_NOW - RealDate.now();
+    UID = String(48151623 + asked++);
     const b = await req.json();
     sgyCalls = 0; slowLeft = b.slow ?? 0;
     const cookie = `${SESSION_COOKIE}=${await sealSession({ token: "t", tokenSecret: "s", key: "k", secret: "s", uid: UID }, SECRET)}`;

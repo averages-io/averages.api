@@ -180,7 +180,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, memoryCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
+import { ask, checkAskBody, DAILY_NEURONS, memoryCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -1473,6 +1473,15 @@ app.put("/ai/perms", requireSession, async (c) => {
   if (!body || typeof body.on !== "boolean" || (body.boxes !== undefined && (!Array.isArray(body.boxes) || body.boxes.length > BOX_NAMES.length || !body.boxes.every((b: unknown) => (BOX_NAMES as readonly unknown[]).includes(b))))) return c.json({ error: "invalid_body" }, 400);
   const choice = await saveAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid, body.on, body.boxes ?? []);
   return c.json({ saved: true, on: choice.on, boxes: choice.boxes, at: choice.at });
+});
+// Today's Ask A.I. allowance, in neurons: what's left, so the chat can show it before the first question. A number only.
+app.get("/ai/usage", requireSession, async (c) => {
+  const session = c.get("session");
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "not_available_under_13" }, 403);
+  const left = Math.max(0, await askCounter.take(session.uid, Date.now()));
+  return c.json({ left: Math.floor(left), limit: DAILY_NEURONS, pct: Math.min(100, Math.round(((DAILY_NEURONS - left) / DAILY_NEURONS) * 1000) / 10) });
 });
 // Forget the choice: switching to Incognito (which stores nothing on our servers) deletes it. Allowed in Incognito, since
 // deleting is always fine.

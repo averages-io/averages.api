@@ -198,6 +198,8 @@ console.log("\nthe choice, kept by the API (/ai/perms)");
   check("turned off: a pass for nothing", (await sh('grant boxes="courses"', { cookie, env })).data?.boxes, []);
   // switching to Incognito deletes it: nothing about the student stays on our servers
   await req("PUT", "/ai/perms", { cookie, env, body: { on: true, boxes: ["courses"] } });
+  { const u = await req("GET", "/ai/usage", { cookie, env });
+    check("today's neurons left, for the chat", [u.status, u.data?.limit, typeof u.data?.left, u.data?.left <= u.data?.limit], [200, 20, "number", true]); }
   check("deleting needs our app", (await req("DELETE", "/ai/perms", { cookie, env, origin: "https://evil.example" })).status, 403);
   const del = await req("DELETE", "/ai/perms", { cookie, env });
   check("deleted", [del.status, STORE.has(`ask:${U}`), (await req("GET", "/ai/perms", { cookie, env })).data?.saved], [200, false, false]);

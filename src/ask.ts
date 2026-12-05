@@ -10,11 +10,11 @@ import { subjectClasses } from "./subjects.ts";
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 /**
- * Each student's daily Ask A.I. allowance, in Workers AI neurons (what Cloudflare bills by). About 100 everyday questions
- * (one is 7 to 12 neurons), a little over a cent a day at $0.011 per 1,000 neurons. Resets at midnight UTC, as Cloudflare's
- * free allocation does.
+ * Each student's daily Ask A.I. allowance, in Workers AI neurons (what Cloudflare bills by). About 2 everyday questions
+ * (one is 7 to 12 neurons), at most 0.022 cents a day at $0.011 per 1,000 neurons. Resets at midnight UTC, as Cloudflare's
+ * free allocation does. A question is let in while any is left, so the last one can go a little over.
  */
-export const DAILY_NEURONS = 1000;
+export const DAILY_NEURONS = 20;
 /** Neurons per token, from Workers AI's price list (Nov 2026): Granite 4.0 Micro in and out, and bge-m3's embeddings. */
 export const NEURONS_PER_TOKEN = { in: 1542 / 1e6, out: 10158 / 1e6, embed: 1075 / 1e6 };
 /** The neurons a question used: its model tokens, and its embedded text (bge-m3 doesn't report tokens: about 4 characters each). */
