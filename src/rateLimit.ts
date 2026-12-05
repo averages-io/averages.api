@@ -59,6 +59,10 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;
   // The email check looks the domain up (DNS)
   if (method === "POST" && path === "/email/check") return RATE_RULES.data;
+  // removing the verified email (src/emailList.ts)
+  if (method === "DELETE" && path === "/email") return RATE_RULES.data;
+  // the owner's list of verified emails: a key, no session, so per address like the schools' applications
+  if (path === "/owner/emails") return RATE_RULES.signin;
   if (method === "POST" && path === "/auth/signout-everywhere") return RATE_RULES.send;
   if (method === "POST" && path === "/csp-report") return RATE_RULES.csp;
   if (under(path, "/links")) return RATE_RULES.links;

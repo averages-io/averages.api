@@ -176,6 +176,7 @@ import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
 import { endAllSessions, sessionEnded, type GuardLike } from "./sessionGuard.ts";
+import { emailList } from "./emailList.ts";
 import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, EMAIL_CODE_PURPOSE, EMAIL_CODE_TTL, newCode, sameHash, sendFailure, type SendEmailBinding } from "./emailCode.ts";
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
@@ -225,6 +226,7 @@ export { PushStore } from "./pushStore.ts";
 export { CalendarStore } from "./calendar.ts";
 export { HealthStore } from "./healthStore.ts";
 export { SessionGuard } from "./sessionGuard.ts";
+export { EmailList } from "./emailList.ts";
 
 type Bindings = {
   /** Random high-entropy string. Set with: npx wrangler secret put SESSION_SECRET */
@@ -281,6 +283,10 @@ type Bindings = {
   MAINTENANCE_MESSAGE?: string;
   /** The automatic outage check's one record (src/health.ts, src/healthStore.ts). */
   HEALTH?: DurableObjectNamespace;
+  /** Verified Averages emails (src/emailList.ts): one store for the whole app, US jurisdiction. */
+  EMAIL_LIST?: DurableObjectNamespace;
+  /** Unlocks GET /owner/emails (32+ characters, set with `wrangler secret put EMAIL_LIST_KEY`). Unset: the route is off. */
+  EMAIL_LIST_KEY?: string;
   /** "1": Fullscreen for everyone (while its switch is on). "0": only testers (fullscreenTester). Unset counts as "1". */
   FULLSCREEN_PUBLIC?: string;
   /** More school addresses (comma-separated) that see Fullscreen while FULLSCREEN_PUBLIC is "0". */
@@ -1671,7 +1677,8 @@ app.get("/account/export", requireSession, async (c) => {
   const session = c.get("session");
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts] = await Promise.all([
+  const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
+  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail] = await Promise.all([
     isIncognito(session) ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
@@ -1681,6 +1688,7 @@ app.get("/account/export", requireSession, async (c) => {
     // the Drafts lists: names, links and which assignment each is for
     !isIncognito(session) && c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
     !isIncognito(session) && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
+    list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
   ]);
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
@@ -1688,6 +1696,7 @@ app.get("/account/export", requireSession, async (c) => {
     exportedAt: new Date().toISOString(),
     account: { id: session.uid, signIn: session.g ? "Google" : "Schoology", mode: isIncognito(session) ? "Incognito" : "Classic" },
     syncedSettings: sync ? withoutPictures(sync) : null,
+    verifiedEmail,
     notifications: push,
     calendarLink: calendar,
     plus: billing,
@@ -1713,6 +1722,7 @@ app.delete("/account", requireSession, async (c) => {
     forgetPush(c.env, session.uid, c.req.url, undefined, true),
     forgetCalendar(c.env as any, session.uid, c.req.url, undefined, true),
     forgetConnections(c.env, session.uid, c.req.url, true),
+    emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url))?.remove(session.uid) ?? Promise.resolve(),
   ]);
   const failed = results.filter((r) => r.status === "rejected").length;
   for (const r of results) if (r.status === "rejected") console.error("account_delete_failed", r.reason);
@@ -3277,7 +3287,44 @@ app.post("/email/verify", requireSession, async (c) => {
   // run out, or for someone else, or for another address: ask for a new code
   if (!sealed || sealed.u !== session.uid || sealed.e !== email || typeof sealed.h !== "string") return c.json({ error: "code_expired" }, 400);
   if (!sameHash(sealed.h, await codeHash(c.env.SESSION_SECRET, session.uid, email, code))) return c.json({ error: "wrong_code" }, 400);
-  return c.json({ ok: true, email });
+  // Kept so we can reach the student about their account (src/emailList.ts). Classic only: Incognito never gets here.
+  const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
+  let saved = false;
+  if (list) {
+    try { await list.set(session.uid, email, new Date().toISOString()); saved = true; }
+    catch (err) { console.error("email_list_save_failed", err); }
+  }
+  return c.json({ ok: true, email, saved });
+});
+
+/** The student removed their email, or switched to Incognito: forget the verified address. */
+app.delete("/email", requireSession, async (c) => {
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  const session = c.get("session");
+  c.header("Cache-Control", "no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
+  if (list) {
+    try { await list.remove(session.uid); }
+    catch (err) { console.error("email_list_delete_failed", err); return c.json({ error: "delete_failed" }, 502); }
+  }
+  return c.json({ ok: true });
+});
+
+/**
+ * Every verified email, for telling students about their account (a security problem, say). Only with the
+ * EMAIL_LIST_KEY secret as a Bearer token; without the secret set, the route doesn't exist. Paged: ?after=<last uid>.
+ */
+app.get("/owner/emails", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const key = c.env.EMAIL_LIST_KEY ?? "";
+  if (key.length < 32 || !c.env.EMAIL_LIST) return c.json({ error: "not_found" }, 404);
+  const given = /^Bearer\s+(\S+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? "";
+  if (!sameString(given, key)) return c.json({ error: "not_found" }, 404);
+  const after = String(c.req.query("after") ?? "").slice(0, 200), limit = 1000;
+  const rows = await emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url))!.page(after, limit);
+  return c.json({ emails: rows, next: rows.length === limit ? rows[rows.length - 1].uid : null });
 });
 
 app.get("/links/preview", requireSession, async (c) => {
