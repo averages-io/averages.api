@@ -1474,6 +1474,17 @@ app.put("/ai/perms", requireSession, async (c) => {
   const choice = await saveAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid, body.on, body.boxes ?? []);
   return c.json({ saved: true, on: choice.on, boxes: choice.boxes, at: choice.at });
 });
+// Forget the choice: switching to Incognito (which stores nothing on our servers) deletes it. Allowed in Incognito, since
+// deleting is always fine.
+app.delete("/ai/perms", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (c.env.SYNC) await deleteAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid);
+  return c.json({ ok: true });
+});
 
 // Ask A.I.'s commands (aiPass.ts): one command line a request, `{"cmd": "use find_assignments class=\"Spanish 2A\""}`,
 // exactly what its step shows. `grant` takes the session cookie (from our own app only) and gives a pass for the boxes

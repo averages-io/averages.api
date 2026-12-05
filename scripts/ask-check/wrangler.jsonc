@@ -1,0 +1,3 @@
+// Ask A.I.'s checks: `node scripts/ask-check/run.mjs` starts this with `wrangler dev` (real Workers AI models, so it
+// needs your Cloudflare login and spends a little AI usage). Nothing here is deployed.
+{ "name": "ask-check", "main": "worker.js", "compatibility_date": "2026-09-05", "compatibility_flags": ["nodejs_compat"], "ai": { "binding": "AI" } }

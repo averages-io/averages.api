@@ -11,6 +11,7 @@ import { getThread } from "./messages.ts";
 import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type SubmittedFile } from "./submit.ts";
 import type { Credentials } from "./oauth.ts";
 import { ACCESS_DENIED, cmd, readCmd } from "./shellCmd.ts";
+import { subjectClasses } from "./subjects.ts";
 
 type Raw = Record<string, any>;
 const DAY = 86_400_000;
@@ -334,7 +335,9 @@ export function classesNamed<T extends { id: string; name: string }>(all: T[], n
   const words = q.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 || /\d/.test(w));
   const score = (c: T) => { const n = c.name.toLowerCase(); return n.includes(q) ? 100 : words.filter((w) => n.split(/[^\p{L}\p{N}]+/u).some((x) => x === w || (w.length > 3 && x.startsWith(w)))).length; };
   const best = Math.max(0, ...all.map(score));
-  const list = best > 0 ? all.filter((c) => score(c) === best) : [];
+  // "math" is Algebra 2A, "inglés" is English 101: a subject's word, when no class is named that way
+  const bySubject = best > 0 ? [] : subjectClasses(q, all.map((c) => c.name));
+  const list = best > 0 ? all.filter((c) => score(c) === best) : all.filter((c) => bySubject.includes(c.name));
   return { list, unknown: !list.length };
 }
 
@@ -406,8 +409,11 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const list = [...cs].sort((x: any, y: any) => sort === "grade_lowest" ? (graded(x) ? x.pct : 1e9) - (graded(y) ? y.pct : 1e9)
       : sort === "grade_highest" ? (graded(y) ? y.pct : -1) - (graded(x) ? x.pct : -1) : 0);
     const noGrades = grades ? [] : [`Grades weren't shared with Ask A.I. ("${PERM_LABEL.grades}" is off in Settings > A.I. Models), so no grade is known.`];
-    return result(name, a, `${cs.length < every.length ? cs.map((c) => c.name).join(", ") : sort === "grade_lowest" ? "Your classes, lowest grade first" : sort === "grade_highest" ? "Your classes, highest grade first" : "Your classes"}${grades ? "" : " (grades not shared)"}`,
-      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `Current grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20);
+    // one class's grade ("what's my grade in Spanish"): said exactly, by our code
+    const only1: any = cs.length === 1 && cs.length < every.length && grades ? cs[0] : null;
+    const answer = only1 ? (graded(only1) ? `You have ${/^[AEF]/.test(only1.grade) ? "an" : "a"} ${only1.grade} (${num(only1.pct)}%) in ${only1.name}.` : `${only1.name} has no grade yet.`) : undefined;
+    return { ...result(name, a, `${cs.length < every.length ? cs.map((c) => c.name).join(", ") : sort === "grade_lowest" ? "Your classes, lowest grade first" : sort === "grade_highest" ? "Your classes, highest grade first" : "Your classes"}${grades ? "" : " (grades not shared)"}`,
+      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `Current grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20), ...(answer ? { answer } : {}) };
   }
 
   if (name === "find_assignments") {
@@ -693,9 +699,10 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const gpa = Math.round((graded.reduce((s: number, c: any) => s + GPA_SCALE[c.grade], 0) / graded.length) * 100) / 100;
     const projected = computeProjectedGPA(cs.filter((c: any) => c.predicted).map((c: any) => ({ predicted: c.predicted })));
     const facts = [`Estimated GPA: ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"}).`, ...(projected ? [`Projected GPA from predicted grades: ${projected.toFixed(2)}.`] : [])];
-    if (!showNames) return none(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` · projected ${projected.toFixed(2)}` : ""}`, facts);
-    return result(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` (projected ${projected.toFixed(2)})` : ""} · graded classes`, graded.map((c: any) => ({
-      title: c.name, kind: "class", href: `/IS/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20);
+    const answer = `Your GPA is ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"})${projected ? `, and your predicted grades put it at ${projected.toFixed(2)}` : ""}.`;
+    if (!showNames) return { ...none(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` · projected ${projected.toFixed(2)}` : ""}`, facts), answer };
+    return { answer, ...result(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` (projected ${projected.toFixed(2)})` : ""} · graded classes`, graded.map((c: any) => ({
+      title: c.name, kind: "class", href: `/IS/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20) };
   }
 
   if (name === "find_turnins") {

@@ -291,6 +291,19 @@ console.log("\ncode-written answers");
   check("what it takes: said exactly", (await run("what_it_takes", { class: "ap", target: "B+" }, ALL)).answer, "To reach 87% in AP Human Geog A, you need 85% (85/100) on your next 100-point assignment.");
 }
 
+console.log("\nsubjects");
+{
+  const { subjectClasses } = await import("../src/subjects.ts");
+  const names = ["AP Human Geog A", "Algebra 2A", "English 101", "Hon Biology", "Spanish 2A", "Stock Investing Club"];
+  check("math, inglés, ciencias, social studies", [subjectClasses("math", names), subjectClasses("inglés", names), subjectClasses("ciencias", names), subjectClasses("social studies", names)], [["Algebra 2A"], ["English 101"], ["Hon Biology"], ["AP Human Geog A"]]);
+  check("not a subject: nothing", subjectClasses("homework", names), []);
+  check("the class matcher uses them", classesNamed(cs, "math").list.map((c) => c.name), ["Algebra 2A"]);
+  const { ctx, rd } = mk(); const one = await runTool("list_classes", { class: "math" }, ctx, rd);
+  check("one class's grade: said by our code", one.answer, "You have an A (93.82%) in Algebra 2A.");
+  const g = await runTool("get_gpa", {}, mk(["courses", "grades", "gpa"]).ctx, mk(["courses", "grades", "gpa"]).rd);
+  check("GPA: said by our code", /^Your GPA is \d\.\d\d \(unweighted 4\.0 scale, from 3 graded classes\)/.test(g.answer ?? ""), true);
+}
+
 console.log("\nsearch_calendar");
 {
   // the school calendar the student imported: one row a day, a break's weekdays only

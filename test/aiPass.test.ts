@@ -4,7 +4,7 @@
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { boxesFor, keepSchoolDates, makePass, makeToolToken, mayUse, openPass, openToolToken } from "../src/aiPass.ts";
-import { gatedCreds, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
+import { forgetAllReads, gatedCreds, READS, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
 import { traceLines } from "../src/askTools.ts";
 import { cmd, parseLine, readCmd, toolCmd } from "../src/shellCmd.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
@@ -161,6 +161,28 @@ console.log("\nthe runner's reads through the API");
   check("writes are refused: Ask A.I. only reads", await schoologyRequest("PUT", "/messages/inbox/1", gate, {}).then(() => 0, (e) => e.status), 403);
 }
 
+console.log("\nAsk A.I.'s reads, reused by the pages");
+{
+  const was = READS.on, realNow = Date.now;
+  READS.on = true; forgetAllReads();
+  let t = realNow();
+  Date.now = () => t;
+  try {
+    const page = { ...SESSION }, ask = { ...SESSION, trace: [] as TraceEntry[], noWait: true };
+    fetched.length = 0;
+    await schoologyGet("/sections/9001/assignments", ask as any, { start: 0, limit: 200, with_attachments: "true" });
+    t += 60_000;
+    await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
+    check("a page a minute after a question reuses Ask A.I.'s read", fetched.length, 1);
+    t += 61_000;
+    await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
+    check("after 2 minutes it's read again", fetched.length, 2);
+    t += 31_000;
+    await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
+    check("a page's own read is still kept 30 seconds", fetched.length, 3);
+  } finally { Date.now = realNow; READS.on = was; forgetAllReads(); }
+}
+
 console.log("\nthe choice, kept by the API (/ai/perms)");
 {
   const env = { ...ENV, SYNC };
@@ -174,6 +196,15 @@ console.log("\nthe choice, kept by the API (/ai/perms)");
   check("grant: only the kept boxes, whatever is asked for", g.data?.boxes, ["courses"]);
   await req("PUT", "/ai/perms", { cookie, env, body: { on: false } });
   check("turned off: a pass for nothing", (await sh('grant boxes="courses"', { cookie, env })).data?.boxes, []);
+  // switching to Incognito deletes it: nothing about the student stays on our servers
+  await req("PUT", "/ai/perms", { cookie, env, body: { on: true, boxes: ["courses"] } });
+  check("deleting needs our app", (await req("DELETE", "/ai/perms", { cookie, env, origin: "https://evil.example" })).status, 403);
+  const del = await req("DELETE", "/ai/perms", { cookie, env });
+  check("deleted", [del.status, STORE.has(`ask:${U}`), (await req("GET", "/ai/perms", { cookie, env })).data?.saved], [200, false, false]);
+  const kid = `${SESSION_COOKIE}=${await sealSession({ ...(SESSION as any), inc: true }, SECRET)}`;
+  check("an under-13 (Incognito) account can delete too", (await req("DELETE", "/ai/perms", { cookie: kid, env })).status, 200);
+  check("but can't save one", (await req("PUT", "/ai/perms", { cookie: kid, env, body: { on: true, boxes: ["courses"] } })).status, 403);
+  check("nor ask", (await req("POST", "/ai/ask", { cookie: kid, env, body: { question: "what's due", perms: ["assignments"] } })).status, 403);
 }
 
 console.log("\n/ai/ask: every command a step shows is what was sent");

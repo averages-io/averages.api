@@ -93,9 +93,15 @@ async function failure(response: Response, path: string): Promise<SchoologyError
 export const READS = {
   on: typeof navigator !== "undefined" && (navigator as any).userAgent === "Cloudflare-Workers",
   shareMs: 30_000,
+  /**
+   * A read Ask A.I. made (through POST /ai/sh) is kept longer: a page opened right after a question reads the same
+   * things (classes, grades, each class's assignments and discussions), and Schoology's allowance (about 50 requests
+   * every 5 seconds) is shared by both, so the page gets them here instead of waiting out a "slow down".
+   */
+  askShareMs: 120_000,
   max: 400,
 };
-const shared = new Map<string, { at: number; text: string }>();
+const shared = new Map<string, { at: number; text: string; keep: number }>();
 const whoOf = (creds: Credentials) => `${creds.key}\u0000${creds.token ?? ""}`;
 
 /** Forget a student's shared reads: after anything that changes their Schoology. */
@@ -217,11 +223,12 @@ async function schoologyGetShared<T = unknown>(
   const k = `${whoOf(creds)}\u0001${url.href}`;
   const hit = shared.get(k);
   // Kept as text and parsed for each caller, so no request can change another's copy.
-  if (hit && Date.now() - hit.at < READS.shareMs) { noteReused(); if (entry) entry.reused = true; return JSON.parse(hit.text) as T; }
+  if (hit && Date.now() - hit.at < hit.keep) { noteReused(); if (entry) entry.reused = true; return JSON.parse(hit.text) as T; }
   const value = await schoologyGetFresh<T>(path, creds, query);
   const now = Date.now();
-  try { shared.set(k, { at: now, text: JSON.stringify(value) }); } catch { /* not worth keeping */ }
-  if (shared.size > READS.max) for (const [key, v] of shared) { if (now - v.at >= READS.shareMs || shared.size > READS.max * 0.8) shared.delete(key); else break; }
+  const keep = (creds as Traced).noWait ? READS.askShareMs : READS.shareMs;
+  try { shared.delete(k); shared.set(k, { at: now, text: JSON.stringify(value), keep }); } catch { /* not worth keeping */ }
+  if (shared.size > READS.max) for (const [key, v] of shared) { if (now - v.at >= v.keep || shared.size > READS.max * 0.8) shared.delete(key); else break; }
   return value;
 }
 

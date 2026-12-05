@@ -5,6 +5,7 @@
 // the daily limit keeps a count and nothing else.
 
 import { ACCESS_DENIED, cmd, toolLine } from "./shellCmd.ts";
+import { subjectClasses } from "./subjects.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
@@ -142,6 +143,8 @@ const hasBlocked = (s: string) => {
     return SQUEEZED.some((b) => (b.w.length >= 5 || long) && (sq === b.sq || sq.replace(/s$/, "") === b.sq || (b.stem && sq.startsWith(b.sq))));
   });
 };
+/** A topic that ends in a piece of schoolwork ("the osmosis lab", "my unit 3 test"), not a message ("my essay extension"). */
+const WORK_WORD = /\b(labs?|reports?|essays?|tests?|quiz(?:zes)?|exams?|projects?|homework|hw|assignments?|worksheets?|papers?|drafts?|presentations?|frqs?|pruebas?|examen|tareas?)\s*$/i;
 const OFF_TOPIC = /\b(weather|recipe|stock price|bitcoin|crypto|lottery|horoscope|celebrity|movie times|sports score|write (me )?(a|an) (poem|song|story|essay|code))\b/i;
 
 /** Before anything goes on: explicit words and plainly off-topic questions are refused. */
@@ -638,7 +641,9 @@ function targetIn(q: string): string | null {
 export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: string[], names: string[]): void {
   const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["my", "the", "in", "and", "a", "of", "class", "what", "is", "for", "to", "do", "i", "how"].includes(w));
   const qw = words(q);
-  const named = classes.filter((c) => { const cw = words(c); return cw.some((w) => qw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); });
+  const byName = classes.filter((c) => { const cw = words(c); return cw.some((w) => qw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); });
+  // "how am I doing in math", "mi calificación en inglés": the class the subject stands for
+  const named = byName.length ? byName : subjectClasses(q, classes);
   const can = (n: string) => names.includes(n);
   const only = (name: string, args: Record<string, unknown>) => { if (can(name)) calls.splice(0, calls.length, { name, args }); };
   const has = (n: string) => calls.some((c) => c.name === n);
@@ -686,6 +691,8 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what did my teacher say", with no topic and no name: what teachers posted and sent lately, in every class (or the one
   // it names), not a message "named" my teacher
   if (said && !said[2] && /teacher/i.test(said[1])) { only("find_updates", {}); if (can("find_messages") && has("find_updates")) calls.push({ name: "find_messages", args: {} }); }
+  // "what did my teacher say on the osmosis lab": their comment on that work (open_item reads it with the assignment)
+  else if (said && said[2] && WORK_WORD.test(said[2])) only("open_item", { kind: "assignment", name: clean(said[2]) });
   else if (said) only("open_item", { kind: "message", name: clean(said[2] ?? said[1]) });
   // "what are the instructions for the Unit 3 essay": open that assignment
   const opens = q.match(/\b(?:instructions|directions|description|details|requirements|prompt|rubric)\s+(?:for|of|on|to)\s+(.{3,60}?)\s*\??$/i);
@@ -876,7 +883,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what's my grade in chemistry" with no Chemistry class: said plainly, nothing is looked up
   const inCls = q.match(/\b(?:grade|grades|doing|due|assignments?|homework|teacher|tests?|quiz(?:zes)?|score|scores|average|missing)\s+(?:in|for)\s+(?:my\s+)?([a-z][a-z0-9.&' -]{1,40}?)(?:\s+class)?\s*[?.!]*$/i)?.[1];
   const GENERIC = /^(?:each|every|all|my|any|one|both|which)$|^(?:my |all |each |every |the )?(?:classes|courses|class|course|subjects?|school|general|total|all|everything|today|tomorrow|this week|next week|it|that|this|them|there)$/i;
-  if (inCls && classes.length && !named.length && !GENERIC.test(inCls.trim()) && !/\b(days?|weeks?|months?|next|this|last|today|tomorrow|tonight|morning|afternoon|periods?|hours?|minutes|total|general|a row)\b/i.test(inCls) && !/^(?:maths?|science|history|social studies|ela|language arts|electives?|languages?|stem|pe|gym)$/i.test(inCls.trim()) && !classes.some((c) => loose(c, words(inCls))) && can("ask_back")) {
+  if (inCls && classes.length && !named.length && !GENERIC.test(inCls.trim()) && !/\b(days?|weeks?|months?|next|this|last|today|tomorrow|tonight|morning|afternoon|periods?|hours?|minutes|total|general|a row)\b/i.test(inCls) && !/^(?:electives?|languages?|stem)$/i.test(inCls.trim()) && !classes.some((c) => loose(c, words(inCls))) && can("ask_back")) {
     const nm = inCls.trim().replace(/\b\w/g, (x) => x.toUpperCase());
     calls.splice(0, calls.length, { name: "ask_back", args: { question: `You're not in a ${nm} class. Your classes are ${classes.join(", ")}.` } });
   }
