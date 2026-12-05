@@ -159,7 +159,8 @@ console.log("connect");
   checkTrue("code exchange sends the PKCE verifier", tokenBody.includes("code_verifier="));
   check("code exchange uses Basic client auth", tokenAuth, "Basic " + btoa("OC-test:shh"));
   check("status says connected, with the account name", await acct.status(UID), { connected: true, name: "Sam R" });
-  checkTrue("tokens are stored sealed, not as JSON", typeof (await store.get("tokens")) === "string" && !String(await store.get("tokens")).includes("AT1"));
+  // sealed text is base64url: never a quote or a colon, so the plain JSON ("access_token":"AT1") can't show up in it by chance
+  { const stored = await store.get("tokens"); checkTrue("tokens are stored sealed, not as JSON", typeof stored === "string" && !/["':{}]/.test(stored) && !stored.includes("access_token")); }
   await rejects("a state only works once", acct.finishConnect(UID, state, "the-code"), "canva_state_not_found");
 
   let tokenCalls = 0;
