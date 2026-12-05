@@ -990,7 +990,8 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const items = ABILITIES.map((x) => {
         const ready = x.tools.some((t) => allows(TOOL_PERM[t], ctx.perms, ctx.messages));
         const need = ready ? [] : [...new Set(TOOL_PERM[x.tools[0]].filter((n) => !allows([n], ctx.perms, ctx.messages)))];
-        return { title: x.title, kind: "link" as any, href: SETTINGS_URL, sub: ready ? `Try: "${x.ask}"` : `Off: turn on ${need.map((n) => `"${PERM_LABEL[n]}"`).join(" and ")}` };
+        // an example to try, not a link: the app types it into the question box when it's clicked (Dec 2026)
+        return { title: x.title, kind: "example" as any, href: "", sub: ready ? `Try: "${x.ask}"` : `Off: turn on ${need.map((n) => `"${PERM_LABEL[n]}"`).join(" and ")}` };
       });
       const on = items.filter((x) => x.sub.startsWith("Try"));
       return result(name, a, "What Ask A.I. can do", items, [

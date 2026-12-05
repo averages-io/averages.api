@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -294,11 +294,16 @@ check("prompt: tells the model the order", buildPrompt("lowest", mix, "en", [], 
 const withH = buildPrompt("and Biology?", pcs, "en", [{ q: "my grades", a: "Chemistry: B+" }], { classes: 2, assignments: 50 });
 check("prompt: the chat so far comes before the question", withH.map((m) => m.role), ["system", "user", "assistant", "user"]);
 check("prompt: says how much was left out", withH[3].content.includes("the other 48 are not shown"), true);
-const counter = memoryCounter(2);
-check("daily cap", [await counter.take("u", 0), await counter.take("u", 0), await counter.take("u", 0)], [1, 0, -1]);
+const counter = memoryCounter(20);
+check("daily neurons: left before any", await counter.take("u", 0), 20);
+check("daily neurons: spent", await counter.spend("u", 0, 12.5), { used: 12.5, left: 7.5, limit: 20 });
+await counter.spend("u", 0, 9);
+check("daily neurons: used up, no more questions", await counter.take("u", 0), -1);
+check("daily neurons: a new day starts again", await counter.take("u", 86_400_000), 20);
+check("neurons from tokens (Workers AI's rates)", Math.round(neuronsOf({ tokensIn: 1_000_000, tokensOut: 1_000_000, embedTokens: 1_000_000 })), 1542 + 10158 + 1075);
 calls.length = 0; reply = { response: "Quiz is Friday [1]." };
 const r1: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
-check("answers with sources, uses Granite", [r1.parts[0].sources[0].title, calls.some((c) => c.model === ASK_MODEL), r1.remaining], ["Chem quiz", true, 99]);
+check("answers with sources, uses Granite", [r1.parts[0].sources[0].title, calls.some((c) => c.model === ASK_MODEL), r1.remaining], ["Chem quiz", true, DAILY_NEURONS]);
 check("every piece it was given comes back for linking", r1.refs.map((x: any) => x.title), ["Chem quiz", "History essay"]);
 check("steps: what it picked and what wrote the answer", r1.steps.map((x: any) => x.title), ["Picked what fits your question", "Wrote the answer"]);
 check("steps: writing the answer is the model thinking, with no command", r1.steps.find((x: any) => x.title === "Wrote the answer").run, "");
@@ -308,7 +313,13 @@ check("Granite's real answer shape (choices[0].message.content) is read", rC.par
 calls.length = 0; reply = { choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }], usage: { prompt_tokens: 1200, completion_tokens: 34 } };
 const rU: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
 // shown under the answer on hover (Dec 2026): every model call's tokens, added up
-check("tokens used, over every model call", rU.usage, { tokensIn: 1200 * calls.filter((c) => c.model === ASK_MODEL).length, tokensOut: 34 * calls.filter((c) => c.model === ASK_MODEL).length, calls: calls.length });
+{ const n = calls.filter((c) => c.model === ASK_MODEL).length;
+  check("tokens used, over every model call", [rU.usage.tokensIn, rU.usage.tokensOut, rU.usage.calls], [1200 * n, 34 * n, n]);
+  const q = Math.round((1200 * n * 1542 + 34 * n * 10158 + rU.usage.embedTokens * 1075) / 1e4) / 100;
+  check("neurons: this question's, today's, what's left and the share used", rU.neurons, { question: q, today: q, left: Math.floor(DAILY_NEURONS - q), limit: DAILY_NEURONS, pct: Math.round((q / DAILY_NEURONS) * 1000) / 10 });
+  check("remaining is the neurons left", rU.remaining, rU.neurons.left); }
+{ const c2 = memoryCounter(5); await c2.spend("u9", Date.now(), 5);
+  check("allowance used up: cooling_down, before anything is read", ((await ask({ ai: AI, counter: c2 }, "u9", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs)) as any).error, "cooling_down"); }
 check("an answer with no usage reported counts 0 tokens", rC.usage.tokensIn, 0);
 reply = { choices: [] };
 check("an answer in no known shape: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");

@@ -268,7 +268,7 @@ console.log("\nabout Ask A.I. itself (Dec 2026)");
   const run = async (n: string, perms: readonly string[] = ALL) => { const { ctx, rd } = mk(perms); return runTool(n as any, {}, ctx, rd); };
   const tools = await run("list_tools");
   check("list_tools: everything it can do, no Schoology request", [tools.items.length, tools.more, tools.reads.length], [18, 0, 0]);
-  check("list_tools: a ready one has a question to try", tools.items[0], { title: "Your grade in each class", kind: "link", href: "https://app.averages.io/IS/settings?section=ai&model=ask-ai", sub: 'Try: "what\'s my grade in Spanish?"' });
+  check("list_tools: a ready one has a question to try (an example, not a link)", tools.items[0], { title: "Your grade in each class", kind: "example", href: "", sub: 'Try: "what\'s my grade in Spanish?"' });
   check("list_tools: an off one names its box", tools.items.find((x) => x.title.startsWith("Your calendar"))?.sub, 'Off: turn on "Read your calendar"');
   check("list_tools: the count of ready ones is said", /^Ask A\.I\. answers .* (\d+) of the 18 things it can do are ready/.test(tools.facts[0]), true);
   check("list_tools: what it can't do", /can't change anything in Schoology/.test(tools.facts[1]), true);

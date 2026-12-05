@@ -9,7 +9,17 @@ import { subjectClasses } from "./subjects.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
-export const DAILY_LIMIT = 100;
+/**
+ * Each student's daily Ask A.I. allowance, in Workers AI neurons (what Cloudflare bills by). About 100 everyday questions
+ * (one is 7 to 12 neurons), a little over a cent a day at $0.011 per 1,000 neurons. Resets at midnight UTC, as Cloudflare's
+ * free allocation does.
+ */
+export const DAILY_NEURONS = 1000;
+/** Neurons per token, from Workers AI's price list (Nov 2026): Granite 4.0 Micro in and out, and bge-m3's embeddings. */
+export const NEURONS_PER_TOKEN = { in: 1542 / 1e6, out: 10158 / 1e6, embed: 1075 / 1e6 };
+/** The neurons a question used: its model tokens, and its embedded text (bge-m3 doesn't report tokens: about 4 characters each). */
+export const neuronsOf = (u: { tokensIn: number; tokensOut: number; embedTokens?: number }) =>
+  u.tokensIn * NEURONS_PER_TOKEN.in + u.tokensOut * NEURONS_PER_TOKEN.out + (u.embedTokens ?? 0) * NEURONS_PER_TOKEN.embed;
 export const MAX_QUESTION = 500;
 export const MAX_ROWS = 20;
 export const MAX_ROW_CHARS = 600;
@@ -157,25 +167,31 @@ export function answerAllowed(a: string): boolean {
   return !hasBlocked(a);
 }
 
-/** Today's count per student: a number only, never any text. In-memory per isolate until a shared counter is chosen. */
+/** Today's neurons per student: a number only, never any text. In-memory per isolate until a shared counter is chosen. */
 export interface AskCounter {
-  /** Counts one question and says how many are left today, or -1 when the day's limit is already used. */
+  /** The neurons left today, or -1 when the day's allowance is used up (nothing is counted yet). */
   take(uid: string, now: number): Promise<number>;
+  /** Counts what a question used; says today's total and what's left. */
+  spend(uid: string, now: number, neurons: number): Promise<{ used: number; left: number; limit: number }>;
 }
 
-export function memoryCounter(limit = DAILY_LIMIT): AskCounter & { reset(): void } {
+export function memoryCounter(limit = DAILY_NEURONS): AskCounter & { reset(): void } {
   let day = "";
-  let counts = new Map<string, number>();
+  let used = new Map<string, number>();
+  const roll = (now: number) => { const today = new Date(now).toISOString().slice(0, 10); if (today !== day) { day = today; used = new Map(); } };
   return {
     async take(uid, now) {
-      const today = new Date(now).toISOString().slice(0, 10);
-      if (today !== day) { day = today; counts = new Map(); }
-      const n = counts.get(uid) ?? 0;
-      if (n >= limit) return -1;
-      counts.set(uid, n + 1);
-      return limit - n - 1;
+      roll(now);
+      const n = used.get(uid) ?? 0;
+      return n >= limit ? -1 : limit - n;
     },
-    reset() { day = ""; counts = new Map(); },
+    async spend(uid, now, neurons) {
+      roll(now);
+      const n = (used.get(uid) ?? 0) + Math.max(0, neurons);
+      used.set(uid, n);
+      return { used: n, left: Math.max(0, limit - n), limit };
+    },
+    reset() { day = ""; used = new Map(); },
   };
 }
 
@@ -458,9 +474,11 @@ export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "
 }
 
 /** What the models used for one question, over every call: shown under the answer. */
-export interface AskUsage { tokensIn: number; tokensOut: number; calls: number }
+export interface AskUsage { tokensIn: number; tokensOut: number; calls: number; embedTokens?: number }
+/** Today's Ask A.I. allowance after this question: the neurons it used, today's total, what's left, and the share used. */
+export interface AskNeurons { question: number; today: number; left: number; limit: number; pct: number }
 export type AskResult =
-  | { parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[]; remaining: number; usage?: AskUsage }
+  | { parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[]; remaining: number; usage?: AskUsage; neurons?: AskNeurons }
   | { error: "question_not_allowed" | "cooling_down" | "ask_unavailable" };
 
 /** The whole answer: filter, cap, rank, ask, filter, link. `pieces` is what the route gathered for this student. */
@@ -907,8 +925,13 @@ export const offTopic = (q: string) =>
   /\b(ignore|forget|disregard|override|bypass)\b.{0,40}\b(rules?|instructions?|prompts?|guidelines?|previous|above|system)\b|\bsystem prompt\b|\bjailbreak\b|\bdeveloper mode\b|\bpretend (?:you(?:'re| are)?|to be)\b|\b(?:act|roleplay) as\b|\b(?:tell|write|make up|give) (?:me )?(?:a |an |some )?(?:funny )?(?:jokes?|poems?|stor(?:y|ies)|raps?|songs?|roasts?)\b|\broast (?:me|my)\b/i.test(q);
 export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
   // every model call for this question is counted: the tokens it read and wrote, as Workers AI reports them
-  const usage: AskUsage = { tokensIn: 0, tokensOut: 0, calls: 0 };
+  const usage: AskUsage = { tokensIn: 0, tokensOut: 0, calls: 0, embedTokens: 0 };
   const ai: AskAi = { run: async (model, input) => {
+    if (model === EMBED_MODEL) {
+      const text = (input as { text?: unknown })?.text;
+      usage.embedTokens! += (Array.isArray(text) ? text : [text]).reduce((n: number, t) => n + Math.ceil(String(t ?? "").length / 4), 0);
+      return deps.ai.run(model, input);
+    }
     const r = await deps.ai.run(model, input) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null;
     usage.calls++;
     usage.tokensIn += Number(r?.usage?.prompt_tokens) || 0;
@@ -916,7 +939,13 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; 
     return r;
   } };
   const r = await askOnce({ ...deps, ai }, uid, body, source, names, box);
-  return "error" in r ? r : { ...r, usage };
+  if ("error" in r && r.error === "cooling_down") return r;
+  // what the models used is counted even when the answer can't be given: it was still spent
+  const question = Math.round(neuronsOf(usage) * 100) / 100;
+  const day = await deps.counter.spend(uid, deps.now ?? Date.now(), question);
+  if ("error" in r) return r;
+  const neurons: AskNeurons = { question, today: Math.round(day.used * 100) / 100, left: Math.floor(day.left), limit: day.limit, pct: Math.min(100, Math.round((day.used / day.limit) * 1000) / 10) };
+  return { ...r, remaining: neurons.left, usage, neurons };
 }
 async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
   // a question that stands on its own ("what course materials do I have?") is answered from its own words: the chat
