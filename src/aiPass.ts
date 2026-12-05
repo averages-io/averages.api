@@ -50,6 +50,8 @@ const SCOPE: [RegExp, Box[]][] = [
   [/^\/sections\/\d+\/documents(\/\d+)?$/, ["files", "materials"]],
   [/^\/courses\/\d+\/folder\/\d+$/, ["materials", "files"]],
   [/^\/sections\/\d+\/grading_categories$/, ["grades"]],
+  // a grading period's name and dates (which term a grade is for): part of reading grades, and of the GPA
+  [/^\/gradingperiods\/\d+$/, ["grades", "gpa"]],
   [/^\/sections\/\d+\/discussions(\/\d+(\/comments)?)?$/, ["assignments"]],
   [/^\/sections\/\d+\/enrollments$/, ["contacts"]],
   [/^\/sections\/\d+\/updates$/, ["updates"]],

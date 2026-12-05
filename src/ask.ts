@@ -153,6 +153,8 @@ const hasBlocked = (s: string) => {
     return SQUEEZED.some((b) => (b.w.length >= 5 || long) && (sq === b.sq || sq.replace(/s$/, "") === b.sq || (b.stem && sq.startsWith(b.sq))));
   });
 };
+/** A grading period named in a question: "fall", "Q2", "semester 1", "2nd quarter", "last semester", "whole year". */
+export const TERM_IN_Q = /\b(?:fall|autumn|spring|(?:first|second|third|fourth|1st|2nd|3rd|4th|last|previous|past|prior)\s+(?:semester|quarter|trimester|term|marking period|grading period)|(?:semester|sem|quarter|trimester|marking period)\s?[1-4]|q[1-4]|s[12]|mp\s?[1-4]|(?:whole|full|entire)\s+(?:year|course))\b/i;
 /** A topic that ends in a piece of schoolwork ("the osmosis lab", "my unit 3 test"), not a message ("my essay extension"). */
 const WORK_WORD = /\b(labs?|reports?|essays?|tests?|quiz(?:zes)?|exams?|projects?|homework|hw|assignments?|worksheets?|papers?|drafts?|presentations?|frqs?|pruebas?|examen|tareas?)\s*$/i;
 const OFF_TOPIC = /\b(weather|recipe|stock price|bitcoin|crypto|lottery|horoscope|celebrity|movie times|sports score|write (me )?(a|an) (poem|song|story|essay|code))\b/i;
@@ -901,9 +903,16 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what's my grade in chemistry" with no Chemistry class: said plainly, nothing is looked up
   const inCls = q.match(/\b(?:grade|grades|doing|due|assignments?|homework|teacher|tests?|quiz(?:zes)?|score|scores|average|missing)\s+(?:in|for)\s+(?:my\s+)?([a-z][a-z0-9.&' -]{1,40}?)(?:\s+class)?\s*[?.!]*$/i)?.[1];
   const GENERIC = /^(?:each|every|all|my|any|one|both|which)$|^(?:my |all |each |every |the )?(?:classes|courses|class|course|subjects?|school|general|total|all|everything|today|tomorrow|this week|next week|it|that|this|them|there)$/i;
-  if (inCls && classes.length && !named.length && !GENERIC.test(inCls.trim()) && !/\b(days?|weeks?|months?|next|this|last|today|tomorrow|tonight|morning|afternoon|periods?|hours?|minutes|total|general|a row)\b/i.test(inCls) && !/^(?:electives?|languages?|stem)$/i.test(inCls.trim()) && !classes.some((c) => loose(c, words(inCls))) && can("ask_back")) {
+  if (inCls && classes.length && !named.length && !GENERIC.test(inCls.trim()) && !TERM_IN_Q.test(inCls) && !/\b(days?|weeks?|months?|next|this|last|today|tomorrow|tonight|morning|afternoon|periods?|hours?|minutes|total|general|a row)\b/i.test(inCls) && !/^(?:electives?|languages?|stem)$/i.test(inCls.trim()) && !classes.some((c) => loose(c, words(inCls))) && can("ask_back")) {
     const nm = inCls.trim().replace(/\b\w/g, (x) => x.toUpperCase());
     calls.splice(0, calls.length, { name: "ask_back", args: { question: `You're not in a ${nm} class. Your classes are ${classes.join(", ")}.` } });
+  }
+  // "my fall grade in algebra", "what was my Q2 GPA", "grades last semester": that grading period's grades (the class
+  // list or the GPA, which take a term), whatever the model passed
+  const termQ = q.match(TERM_IN_Q)?.[0];
+  if (termQ && /\b(grades?|gpa|grade point|final|get|got|doing|did)\b/i.test(q) && !/\bbreak\b/i.test(q)) {
+    if (!calls.some((c) => c.name === "list_classes" || c.name === "get_gpa") && can("list_classes")) only("list_classes", named.length === 1 ? { class: named[0] } : {});
+    for (const c of calls) if ((c.name === "list_classes" || c.name === "get_gpa") && !c.args.term) c.args.term = termQ;
   }
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);

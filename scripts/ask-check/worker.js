@@ -39,11 +39,15 @@ const CAT_OF = {
   "9005": (t) => (/Prueba|Examen/.test(t) ? "c10" : "c11"),
 };
 /** The class's grade as Schoology works it out: each category's points, weighted (work with no score isn't counted). */
-function gradeOf(id) {
+// the school's grading periods: Semester 1 (Aug 15 to Jan 15), with Q1 (to Oct 15) and Q2 in it; today (Dec 4) is in Q2
+const GP = { "10": { id: "10", title: "Semester 1", start: "2026-08-15", end: "2027-01-15", parent: "0" },
+  "11": { id: "11", title: "Q1", start: "2026-08-15", end: "2026-10-15", parent: "10" }, "12": { id: "12", title: "Q2", start: "2026-10-16", end: "2027-01-15", parent: "10" } };
+const inQ = (q, due) => !q || (q === "p11" ? due <= "2026-10-15" : due > "2026-10-15");
+function gradeOf(id, q = "") {
   const cats = CATS[id];
   if (!cats) return null;
   const per = Object.fromEntries(cats.map((c) => [c.id, { e: 0, p: 0 }]));
-  for (const [title, , got, of] of WORK[id]) { if (got === null || of === null || got === "M") continue; const k = per[CAT_OF[id](title)]; k.e += got; k.p += of; }
+  for (const [title, due, got, of] of WORK[id]) { if (got === null || of === null || got === "M" || !inQ(q, due)) continue; const k = per[CAT_OF[id](title)]; k.e += got; k.p += of; }
   const used = cats.filter((c) => per[c.id].p > 0), W = used.reduce((s, c) => s + c.weight, 0);
   return W ? Math.round((used.reduce((s, c) => s + c.weight * (per[c.id].e / per[c.id].p), 0) / W) * 10000) / 100 : null;
 }
@@ -60,12 +64,13 @@ globalThis.fetch = async (input, init) => {
   sgyCalls++;
   const p = u.pathname;
   let m;
-  if (p === `/v1/users/${UID}/sections`) return json({ section: CLASSES.map(([id, name]) => ({ id, course_title: name, section_title: "Section 1", course_code: name.slice(0, 4).toUpperCase() })) });
+  if (p === `/v1/users/${UID}/sections`) return json({ section: CLASSES.map(([id, name]) => ({ id, course_title: name, section_title: "Section 1", course_code: name.slice(0, 4).toUpperCase(), grading_periods: [10, 11, 12] })) });
+  if ((m = p.match(/^\/v1\/gradingperiods\/(\d+)$/))) return GP[m[1]] ? json(GP[m[1]]) : json({ error: "not found" }, 404);
   if (p === `/v1/users/${UID}/grades`) return json({ section: CLASSES.map(([id]) => ({ section_id: id,
-    final_grade: gradeOf(id) === null ? [] : [{ period_id: "p1", grade: gradeOf(id) }],
+    final_grade: [["p10", ""], ["p11", "p11"], ["p12", "p12"], ["final", ""]].filter(([, q]) => gradeOf(id, q) !== null).map(([period_id, q]) => ({ period_id, grade: gradeOf(id, q) })),
     ...(CATS[id] ? { grading_category: CATS[id] } : {}),
-    period: [{ period_id: "p1", assignment: WORK[id].map(([title, due, got, of], i) => got === "M" ? { assignment_id: `${id}${i}`, grade: null, max_points: of, exception: 3 } : ({ assignment_id: `${id}${i}`, grade: got, max_points: of,
-      timestamp: T(due) + 2 * 86400 + i * 3600, ...(CAT_OF[id] ? { category_id: CAT_OF[id](title) } : {}), ...(COMMENTS[`${id}${i}`] ? { comment: COMMENTS[`${id}${i}`], comment_status: "1" } : {}) })).filter((a) => a.grade !== null || a.exception) }] })) });
+    period: ["p11", "p12"].map((pid) => ({ period_id: pid, period_title: GP[pid.slice(1)].title, assignment: WORK[id].map(([title, due, got, of], i) => !inQ(pid, due) ? { grade: null } : got === "M" ? { assignment_id: `${id}${i}`, grade: null, max_points: of, exception: 3 } : ({ assignment_id: `${id}${i}`, grade: got, max_points: of,
+      timestamp: T(due) + 2 * 86400 + i * 3600, ...(CAT_OF[id] ? { category_id: CAT_OF[id](title) } : {}), ...(COMMENTS[`${id}${i}`] ? { comment: COMMENTS[`${id}${i}`], comment_status: "1" } : {}) })).filter((a) => a.grade !== null || a.exception) })) })) });
   if ((m = p.match(/^\/v1\/sections\/(\d+)\/grading_categories$/))) return json({ grading_category: CATS[m[1]] ?? [] });
   if ((m = p.match(/^\/v1\/sections\/(\d+)\/assignments\/(\d+)$/))) { const i = Number(m[2].slice(4)), w = WORK[m[1]]?.[i]; if (!w) return json({ error: "not found" }, 404);
     return json({ id: m[2], title: w[0], due: `${w[1]} 23:59:00`, max_points: w[3], allow_dropbox: "1", description: DESC[m[2]] ?? "", ...(ATT[m[2]] ? { attachments: { files: { file: [{ id: `${m[2]}0`, title: `${w[0].split(":")[0]} handout 1.pdf`, filename: "handout-1.pdf", filesize: 120000 }] }, links: { link: [{ title: "Rubric (Google Doc)", url: "https://docs.google.com/document/d/x" }] } } } : {}) }); }

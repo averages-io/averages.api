@@ -355,5 +355,46 @@ console.log("\nfind_files: every file");
   check("files: drafts asked for but off says so", (await go({ from: "drafts" }, [...ALL, "files"])).facts[0].startsWith("Drafts weren't shared"), true);
 }
 
+console.log("\ngrading periods (Dec 2026): the current one, as the pages show, or the one the question names");
+{
+  // a student whose school has Semester 1 with Q1 and Q2 in it, and a whole-course grade; today (Dec 4) is in Q2
+  const U2 = "888", before = globalThis.fetch;
+  const GP: Record<string, unknown> = { "10": { id: "10", title: "Semester 1", start: "2026-08-15", end: "2027-01-15", parent: "0" },
+    "11": { id: "11", title: "Q1", start: "2026-08-15", end: "2026-10-15", parent: "10" }, "12": { id: "12", title: "Q2", start: "2026-10-16", end: "2027-01-15", parent: "10" } };
+  const BY: Record<string, Record<string, number>> = { "21": { p10: 88, p11: 92, p12: 84, final: 88 }, "22": { p10: 71, p11: 75, p12: 68, final: 71 } };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(input instanceof Request ? input.url : input));
+    if (u.pathname === `/v1/users/${U2}/sections`) { seen.push(u.pathname); return json({ section: [{ id: "21", course_title: "Hon Biology", section_title: "S1", grading_periods: [10, 11, 12] }, { id: "22", course_title: "Chemistry", section_title: "S1", grading_periods: [10, 11, 12] }] }); }
+    if (u.pathname === `/v1/users/${U2}/grades`) { seen.push(u.pathname); return json({ section: Object.entries(BY).map(([sid, g]) => ({ section_id: sid,
+      final_grade: Object.entries(g).map(([period_id, grade]) => ({ period_id, grade })),
+      period: ["p11", "p12"].map((pid) => ({ period_id: pid, period_title: GP[pid.slice(1)] && (GP[pid.slice(1)] as any).title, assignment: [] })) })) }); }
+    const gp = u.pathname.match(/^\/v1\/gradingperiods\/(\d+)$/);
+    if (gp) { seen.push(u.pathname); return GP[gp[1]] ? json(GP[gp[1]]) : json({}, 404); }
+    return before(input, init);
+  }) as typeof fetch;
+  const mk2 = (perms: readonly string[] = ALL) => {
+    const ctx = { messages: false, creds: { key: "k", secret: "s", token: "t", tokenSecret: "ts", trace: [] as TraceEntry[] } as any, uid: U2, perms: perms as any, now: Date.UTC(2026, 11, 4, 9), patient: <T,>(f: () => Promise<T>) => f() };
+    return { ctx, rd: reader(ctx) };
+  };
+  const go = async (args: Record<string, unknown>, tool = "list_classes", perms: readonly string[] = ALL) => { const { ctx, rd } = mk2(perms); return runTool(tool as any, args, ctx, rd); };
+  const now1 = await go({});
+  check("the current grading period's grades, as the pages show (Q2: today is in it, and it's shorter than Semester 1)", [now1.items.map((x) => x.sub), now1.facts.includes("These grades are for Q2, the current grading period.")], [["Current grade B (84%)", "Current grade D+ (68%)"], true]);
+  check("the grading periods' names and dates are read (under Read your grades)", now1.reads.filter((r) => /gradingperiods/.test(r.path)).length >= 2, true);
+  const q1 = await go({ class: "biology", term: "Q1" });
+  check("Q1: that grading period's grade, said by our code", [q1.items[0].sub, q1.answer], ["Q1 grade A- (92%)", "You got an A- (92%) in Hon Biology for Q1."]);
+  check("fall is semester 1 (still going: have, not got)", (await go({ class: "biology", term: "fall" })).answer, "You have a B+ (88%) in Hon Biology for Semester 1.");
+  check("1st quarter is Q1", (await go({ class: "chemistry", term: "1st quarter" })).answer, "You got a C (75%) in Chemistry for Q1.");
+  check("last quarter: the one that ended last (Q1)", (await go({ class: "chemistry", term: "last quarter" })).answer, "You got a C (75%) in Chemistry for Q1.");
+  check("the whole year: the whole course", (await go({ class: "chemistry", term: "whole year" })).answer, "You have a C- (71%) in Chemistry for the whole course.");
+  check("this semester: the semester going on now (not the current quarter)", (await go({ class: "chemistry", term: "this semester" })).answer, "You have a C- (71%) in Chemistry for Semester 1.");
+  check("this quarter: the current one", (await go({ class: "chemistry", term: "this quarter" })).answer, "You have a D+ (68%) in Chemistry for Q2.");
+  const sp = await go({ class: "chemistry", term: "spring" });
+  check("a grading period the school doesn't have: said, with the ones it has", [sp.head, sp.facts[0]], ['No grading period matches "spring".', "The grading periods are: Semester 1, Q1, Q2, Whole course."]);
+  const gpa = await go({ term: "Q1" }, "get_gpa", ["courses", "grades", "gpa"]);
+  check("the GPA for a grading period", gpa.answer?.startsWith("Your Q1 GPA is 2.85"), true);
+  check("the current GPA, from the current grading period's letters", (await go({}, "get_gpa", ["courses", "grades", "gpa"])).answer?.startsWith("Your GPA is 2.15"), true);
+  globalThis.fetch = before;
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

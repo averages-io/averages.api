@@ -173,6 +173,13 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
   const ALLN = ["list_classes", "find_assignments", "find_turnins", "get_gpa", "find_teachers", "find_events", "find_updates", "recent_grades", "what_it_takes", "what_if", "check_turnin", "ask_back",
     "next_due", "teacher_comments", "open_item", "search", "today", "calculate", "upcoming_tests", "study_plan"];
   const fx = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist: { q: string; a: string }[] = []) => { fixCalls(calls, q, hist, CL, ALLN); return calls; };
+  // grading periods (Dec 2026)
+  check("my fall final grade in algebra: that class, for fall", fx("what was my fall final grade in algebra", [{ name: "what_it_takes", args: { class: "Algebra 2A", target: "A" } }]), [{ name: "list_classes", args: { class: "Algebra 2A", term: "fall" } }]);
+  check("Q2 GPA: the GPA for Q2", fx("what's my Q2 GPA", [{ name: "get_gpa", args: {} }]), [{ name: "get_gpa", args: { term: "Q2" } }]);
+  check("grades last semester: every class, for last semester", fx("what were my grades last semester", [{ name: "list_classes", args: {} }]), [{ name: "list_classes", args: { term: "last semester" } }]);
+  check("a term named in the question reaches the lookup", String(fx("my grade in spanish for semester 1", [{ name: "list_classes", args: { class: "Spanish 2A", term: "Semester 1" } }])[0].args.term).toLowerCase(), "semester 1");
+  check("grade in fall: not a class called Fall", fx("what's my grade in fall?", [{ name: "list_classes", args: {} }])[0].name, "list_classes");
+  check("spring break isn't a grading period", fx("when is spring break", [{ name: "find_events", args: {} }])[0].name, "find_events");
   check("fix4: 'and in X?' after a score cutoff is the assignments in X", fx("and in Hon Biology?", [{ name: "check_turnin", args: {} }], [{ q: "which assignments have scores of 50% or lower?", a: "…" }]), [{ name: "find_assignments", args: { class: "Hon Biology" } }]);
   check("fix4: due this week is the assignments due this week", fx("what do I have due this week?", [{ name: "next_due", args: { count: 1 } }]), [{ name: "find_assignments", args: { due: "this_week", sort: "soonest" } }]);
   check("fix4: tests due next week", fx("any tests due next week?", [{ name: "next_due", args: {} }])[0].args, { due: "next_week", sort: "soonest", kind: "test" });

@@ -79,7 +79,7 @@ console.log("\nwhich boxes may read a path");
   const t: [string, unknown][] = [
     [`/users/${U}/sections`, "courses"], [`/users/${U}/grades`, "grades,gpa"], [`/users/${U}/events`, "calendar"],
     ["/sections/9001/assignments", "assignments,grades,turnins,files"], ["/sections/9001/assignments/5", "assignments,grades,turnins,files"],
-    ["/sections/9001/documents", "files,materials"], ["/courses/9001/folder/0", "materials,files"], ["/sections/9001/grading_categories", "grades"],
+    ["/sections/9001/documents", "files,materials"], ["/courses/9001/folder/0", "materials,files"], ["/sections/9001/grading_categories", "grades"], ["/gradingperiods/4410", "grades,gpa"],
     ["/sections/9001/discussions/4/comments", "assignments"], ["/sections/9001/enrollments", "contacts"], ["/sections/9001/updates", "updates"],
     ["/sections/9001/events", "calendar"], [`/sections/9001/submissions/5/${U}`, "turnins"], ["/messages/inbox/77", "messages"], ["/users/555", "contacts,messages"],
     ["/users/555/sections", null], ["/users/555/grades", null], [`/sections/9001/submissions/5/555`, null], ["/users/me", null], ["/messages/recipients", null], ["/roles/1", null],

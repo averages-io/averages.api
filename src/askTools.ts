@@ -4,6 +4,7 @@
 // (a question about one class reads that class). Every Schoology request a tool makes is noted for the steps.
 
 import type { AskRef, Perm } from "./ask.ts";
+import { adaptTerms, mergeTerms, periodIdsOf, periodInfo, type Term } from "./terms.ts";
 import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
 import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
 import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, getUserEvents, parseFolder, teacherRows } from "./extras.ts";
@@ -89,8 +90,8 @@ const TARGET = { type: "string", description: "The grade wanted: a letter (A, B+
 const POINTS = { type: "number", description: "What the assignment is worth in points, when the question says (else 100)" };
 const CATEGORY = { type: "string", description: "Its grading category (Tests, Homework…), when the question says" };
 const SPECS: Record<ToolName, { description: string; properties: Record<string, unknown> }> = {
-  list_classes: { description: "The student's classes and each class's current grade (when allowed). For: a class's grade, my grades, how many or which classes, best or worst class.", properties: {
-    class: CLASS, sort: { type: "string", enum: ["name", "grade_lowest", "grade_highest"] } } },
+  list_classes: { description: "The student's classes and each class's grade (when allowed): the current grading period's, or the one the question names (\"my fall grade\", \"Q2\"). For: a class's grade, my grades, how many or which classes, best or worst class.", properties: {
+    class: CLASS, sort: { type: "string", enum: ["name", "grade_lowest", "grade_highest"] }, term: { type: "string", description: "A grading period the question names, in its own words: fall, spring, semester 1, Q2, last semester, whole year. Leave out for the current one." } } },
   find_assignments: { description: "The student's assignments, filtered and sorted exactly. For assignments, homework, tests, quizzes, labs, essays, projects, due dates, scores on assignments, best or worst scores, and assignments that have attachments.", properties: {
     class: CLASS,
     name: { type: "string", description: "Words from the assignment's title, when the question names one" },
@@ -122,7 +123,7 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
     type: { type: "string", enum: ["any", "pdf", "doc", "slides", "sheet", "image"] } } },
   find_materials: { description: "Course materials teachers posted: documents, pages and folders (titles only).", properties: {
     class: CLASS, name: { type: "string", description: "Words from the title" } } },
-  get_gpa: { description: "The student's GPA from their current grades, and the GPA their predicted grades are on track for.", properties: {} },
+  get_gpa: { description: "The student's GPA from their current grades (or a grading period's the question names), and the GPA their predicted grades are on track for.", properties: { term: { type: "string", description: "A grading period the question names, in its own words: fall, spring, semester 1, Q2, last semester, whole year. Leave out for the current one." } } },
   find_turnins: { description: "What the student turned in or submitted, and when (with the files they submitted).", properties: {
     class: CLASS, files_only: { type: "boolean", description: "Only the files they submitted" }, late_only: { type: "boolean", description: "Only what was turned in late" },
     when: { type: "string", enum: ["any", "past_week", "past_month"] } } },
@@ -210,7 +211,7 @@ export const TOOL_TITLE: Record<ToolName, string> = {
 const SETTINGS_URL = "https://app.averages.io/IS/settings?section=ai&model=ask-ai";
 /** What each box lets Ask A.I. read, in the student's words (Settings' Authorize list). */
 const PERM_WHAT: Record<Perm | "messages", string> = {
-  courses: "class names, periods, teachers and each class's grade", grades: "scores, letter grades, category weights and teachers' comments",
+  courses: "class names, periods, teachers and each class's grade", grades: "scores, letter grades for each grading period, category weights and teachers' comments",
   assignments: "titles, descriptions, due dates and whether you turned them in", calendar: "events and due dates on your calendar",
   files: "file and folder names, never what's inside", materials: "titles of what your teachers post", gpa: "your GPA and the grades you're on track for",
   turnins: "what you turned in, when, and the file names", contacts: "teacher names, classes and school emails", updates: "posts your teachers make",
@@ -318,14 +319,74 @@ export function reader(ctx: ToolContext) {
     inbox: () => once("inbox", () => getMessages("inbox", ctx.creds, 25)) as Promise<Raw[]>,
     thread: (id: string) => once(`m${id}`, () => getThread(id, ctx.creds, { keepUnread: true })),
     history: (sid: string, aid: string) => once(`h${sid}/${aid}`, () => getHistory(ctx.creds, sid, aid, ctx.uid)),
-    /** Classes, with their grades only when "grades" (or "gpa", for the GPA) was ticked and `withGrades` asks. */
-    async classes(withGrades = false) {
+    /**
+     * The grading terms, as the pages work them out (src/terms.ts): which one is on now, and the grades with each
+     * teacher's copy of a term made one. Reads each grading period's name and dates (under "Read your grades").
+     */
+    terms() {
+      return once("terms", async () => {
+        const [secs, g] = await Promise.all([this.sections(), this.grades()]);
+        const ids = periodIdsOf(secs, g);
+        const info = ids.length > 1 ? await ctx.patient(() => periodInfo(ids, ctx.creds)) : new Map<string, Raw>();
+        const merged = mergeTerms(g, info, secs);
+        return { grades: merged.grades, ...adaptTerms(merged.grades, merged.info, ctx.now, "UTC") };   // ctx.now is the student's own clock
+      }) as Promise<{ grades: Raw[]; TERMS: Term[]; TERM: string }>;
+    },
+    /**
+     * Classes, with their grades only when "grades" (or "gpa", for the GPA) was ticked and `withGrades` asks: the
+     * current grading term's, as the pages show, or `term`'s (a term id from terms()).
+     */
+    async classes(withGrades = false, term = "") {
       const secs = await this.sections();
-      const g = withGrades ? await this.grades().catch(() => []) : [];
-      return adaptCourses(secs, g).COURSES.slice(0, 12);
+      if (!withGrades) return adaptCourses(secs, []).COURSES.slice(0, 12);
+      const t = await this.terms().catch(() => null);
+      if (!t) return adaptCourses(secs, await this.grades().catch(() => [])).COURSES.slice(0, 12);
+      const cs = adaptCourses(secs, t.grades, { terms: t.TERMS, term: t.TERM }).COURSES.slice(0, 12);
+      if (!term || term === t.TERM || !t.TERMS.length) return cs;
+      // another term: its grade where it ended (the whole course keeps its projection)
+      return cs.map((c: any) => { const g = c.terms?.[term]; return g ? { ...c, grade: g.grade, pct: g.pct, predicted: g.predicted, predictedPct: g.predictedPct, trend: g.trend } : { ...c, grade: "", pct: null, predicted: "", predictedPct: null }; });
     },
     may,
   };
+}
+
+/** A term's kind and number, from its name or the question's words: "Semester 1", "fall", "Q2", "2nd quarter", "MP3". */
+const ORD: Record<string, string> = { first: "1", "1st": "1", one: "1", second: "2", "2nd": "2", two: "2", third: "3", "3rd": "3", three: "3", fourth: "4", "4th": "4", four: "4" };
+function termTags(text: string): Set<string> {
+  const t = ` ${String(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `, out = new Set<string>();
+  const kind = (k: string, re: RegExp) => { for (const m of t.matchAll(re)) { const n = ORD[m[1]] ?? ORD[m[2]] ?? m[1] ?? m[2]; if (n && /^\d$/.test(n)) out.add(k + n); } };
+  kind("s", / (?:semester|sem|s) ?([1-4]) | ([a-z0-9]+) (?:semester|sem) /g);
+  kind("q", / (?:quarter|qtr|q) ?([1-4]) | ([a-z0-9]+) quarter /g);
+  kind("t", / (?:trimester|tri|t) ?([1-3]) | ([a-z0-9]+) trimester /g);
+  kind("m", / (?:marking period|mp) ?([1-4]) | ([a-z0-9]+) marking period /g);
+  if (/ (?:fall|autumn|otoño) /.test(t)) out.add("s1");
+  if (/ (?:spring|primavera) /.test(t)) out.add("s2");
+  return out;
+}
+/**
+ * The grading term a question's words name, from the school's own terms: its kind and number ("fall" is semester 1,
+ * "Q2", "2nd quarter"), else words of its name, else "last semester" (the one that ended last), else "whole year" (the
+ * whole course). "" when the words name none of them; null when nothing was asked for (the current term).
+ */
+export function termNamed(terms: Term[], current: string, words: unknown, today: string): string | null {
+  const w = String(words ?? "").trim().toLowerCase();
+  const kindW = (/semester|quarter|trimester|marking period|term|grading period/.exec(w) ?? [""])[0];
+  const KIND: Record<string, string> = { semester: "s", quarter: "q", trimester: "t", "marking period": "m" };
+  // terms of the kind the words say ("quarter": Q1, 2nd Quarter), by their names
+  const ofKind = (list: Term[]) => !KIND[kindW] ? list : list.filter((t) => [...termTags(t.title)].some((x) => x[0] === KIND[kindW]) || t.title.toLowerCase().includes(kindW));
+  if (!w || /^(?:now|current|the current one|this one)$/.test(w)) return null;
+  // "this semester": the one of that kind going on today (the current term, when it's that kind or none is)
+  if (/^(?:this|current|the current)\b/.test(w)) { const on = ofKind(terms.filter((t) => t.id !== "final" && t.start && t.end && t.start <= today && today <= t.end)); return on.some((t) => t.id === current) || !on.length ? null : on[0].id; }
+  if (/\b(?:whole|full|entire) (?:year|course|class)\b|\b(?:year|overall|course) (?:grade|final)\b|^(?:final|year|overall|whole course)$/.test(w)) return terms.some((t) => t.id === "final") ? "final" : "";
+  const want = termTags(w);
+  if (want.size) { const hit = terms.find((t) => [...termTags(t.title)].some((x) => want.has(x))); if (hit) return hit.id; }
+  if (/\b(?:last|previous|past|prior)\b/.test(w)) {
+    const last = ofKind(terms.filter((t) => t.id !== "final" && t.end && t.end < today)).sort((a, b) => b.end.localeCompare(a.end))[0];
+    return last ? last.id : "";
+  }
+  const own = w.split(/[^\p{L}\p{N}]+/u).filter((x) => x.length > 1 && !/^(?:the|my|grade|grades|final|term|semester|quarter|period|grading|marking|in|for|of)$/.test(x));
+  const byWords = own.length ? terms.find((t) => own.every((x) => t.title.toLowerCase().includes(x))) : undefined;
+  return byWords ? byWords.id : want.size || own.length ? "" : null;
 }
 
 /** The classes a "class" argument means: by name words ("ap" → "AP Human Geog A"); every class when left out. */
@@ -396,11 +457,25 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const { list, unknown } = classesNamed(all, showNames ? a.class : "");
     return { all, list, unknown };
   };
+  // the grading term a grade is for: the current one, as the pages show, or the one the question names ("fall", "Q2")
+  const termFor = async (): Promise<{ id: string; facts: string[]; label: string; ended?: boolean } | { err: Omit<ToolResult, "reads"> }> => {
+    const t = await rd.terms().catch(() => null);
+    if (!t || !t.TERMS.length) return { id: "", facts: a.term ? ["Schoology lists one grading period for these classes, so this is that grade."] : [], label: "" };
+    const day = new Date(now).toISOString().slice(0, 10);
+    const id = termNamed(t.TERMS, t.TERM, a.term, day);
+    if (id === "") return { err: none(name, a, `No grading period matches "${plain(a.term, 40)}".`, [`The grading periods are: ${t.TERMS.map((x) => x.title).join(", ")}.`, `The current one is ${t.TERMS.find((x) => x.id === t.TERM)?.title ?? "not known"}.`]) };
+    const use = id ?? t.TERM, term = t.TERMS.find((x) => x.id === use), title = term?.title ?? "", nowTitle = t.TERMS.find((x) => x.id === t.TERM)?.title ?? "";
+    const ended = !!(term && term.end && term.end < day);
+    return { id: use, label: title, ended, facts: title ? [use === t.TERM ? `These grades are for ${title}, the current grading period.` : use === "final" ? "These grades are for the whole course (every grading period)."
+      : ended ? `These grades are for ${title}, which has ended (the current grading period is ${nowTitle}): where they ended.` : `These grades are for ${title}, which is still going (the current grading period is ${nowTitle}).`] : [] };
+  };
   const unknownClass = (all: { name: string }[]) => none(name, a, `No class matches "${plain(a.class, 60)}".`, showNames ? [`The classes are: ${all.map((c) => c.name).join(", ")}.`] : []);
 
   if (name === "list_classes") {
     const grades = rd.may("grades");
-    const every = await rd.classes(grades);
+    const tm = grades ? await termFor() : { id: "", facts: [] as string[], label: "", ended: false };
+    if ("err" in tm) return tm.err;
+    const every = await rd.classes(grades, tm.id);
     const want = classesNamed(every, a.class);
     if (want.unknown) return unknownClass(every);
     const cs = want.list;
@@ -408,12 +483,13 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const graded = (c: any) => typeof c.pct === "number" && c.grade && c.grade !== "—";
     const list = [...cs].sort((x: any, y: any) => sort === "grade_lowest" ? (graded(x) ? x.pct : 1e9) - (graded(y) ? y.pct : 1e9)
       : sort === "grade_highest" ? (graded(y) ? y.pct : -1) - (graded(x) ? x.pct : -1) : 0);
-    const noGrades = grades ? [] : [`Grades weren't shared with Ask A.I. ("${PERM_LABEL.grades}" is off in Settings > A.I. Models), so no grade is known.`];
+    const noGrades = grades ? tm.facts : [`Grades weren't shared with Ask A.I. ("${PERM_LABEL.grades}" is off in Settings > A.I. Models), so no grade is known.`];
     // one class's grade ("what's my grade in Spanish"): said exactly, by our code
     const only1: any = cs.length === 1 && cs.length < every.length && grades ? cs[0] : null;
-    const answer = only1 ? (graded(only1) ? `You have ${/^[AEF]/.test(only1.grade) ? "an" : "a"} ${only1.grade} (${num(only1.pct)}%) in ${only1.name}.` : `${only1.name} has no grade yet.`) : undefined;
+    const inTerm = tm.label && a.term ? (tm.id === "final" ? " for the whole course" : ` for ${tm.label}`) : "";
+    const answer = only1 ? (graded(only1) ? `You ${inTerm && tm.ended ? "got" : "have"} ${/^[AEF]/.test(only1.grade) ? "an" : "a"} ${only1.grade} (${num(only1.pct)}%) in ${only1.name}${inTerm}.` : `${only1.name} has no grade${inTerm || " yet"}.`) : undefined;
     return { ...result(name, a, `${cs.length < every.length ? cs.map((c) => c.name).join(", ") : sort === "grade_lowest" ? "Your classes, lowest grade first" : sort === "grade_highest" ? "Your classes, highest grade first" : "Your classes"}${grades ? "" : " (grades not shared)"}`,
-      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `Current grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20), ...(answer ? { answer } : {}) };
+      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `${tm.label && a.term ? tm.label : "Current"} grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20), ...(answer ? { answer } : {}) };
   }
 
   if (name === "find_assignments") {
@@ -693,13 +769,15 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
 
   if (name === "get_gpa") {
     // "Read your GPA and predictions": the GPA (and each class's letter, with "courses") from the grades
-    const cs = await rd.classes(true);
+    const tm = await termFor();
+    if ("err" in tm) return tm.err;
+    const cs = await rd.classes(true, tm.id);
     const graded = cs.filter((c: any) => c.grade && Object.prototype.hasOwnProperty.call(GPA_SCALE, c.grade));
     if (!graded.length) return none(name, a, "No class has a letter grade yet, so there's no GPA.");
     const gpa = Math.round((graded.reduce((s: number, c: any) => s + GPA_SCALE[c.grade], 0) / graded.length) * 100) / 100;
     const projected = computeProjectedGPA(cs.filter((c: any) => c.predicted).map((c: any) => ({ predicted: c.predicted })));
-    const facts = [`Estimated GPA: ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"}).`, ...(projected ? [`Projected GPA from predicted grades: ${projected.toFixed(2)}.`] : [])];
-    const answer = `Your GPA is ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"})${projected ? `, and your predicted grades put it at ${projected.toFixed(2)}` : ""}.`;
+    const facts = [`Estimated GPA: ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"}).`, ...(projected ? [`Projected GPA from predicted grades: ${projected.toFixed(2)}.`] : []), ...tm.facts];
+    const answer = `Your ${tm.label && a.term ? (tm.id === "final" ? "whole-course " : tm.label + " ") : ""}GPA is ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"})${projected ? `, and your predicted grades put it at ${projected.toFixed(2)}` : ""}.`;
     if (!showNames) return { ...none(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` · projected ${projected.toFixed(2)}` : ""}`, facts), answer };
     return { answer, ...result(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` (projected ${projected.toFixed(2)})` : ""} · graded classes`, graded.map((c: any) => ({
       title: c.name, kind: "class", href: `/IS/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20) };
