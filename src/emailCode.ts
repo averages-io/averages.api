@@ -12,6 +12,7 @@ export interface SendEmailBinding {
     subject: string;
     text?: string;
     html?: string;
+    headers?: Record<string, string>;
   }): Promise<{ messageId: string }>;
 }
 

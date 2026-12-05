@@ -2,7 +2,7 @@
 // can send. Emails are signed here with a test key, the way Resend signs (relaxed/relaxed, rsa-sha256).
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/broadcast.test.ts
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
-import { addressIn, canonBody, decodeWords, dkimPasses, readEmail, sendersFrom, testSubject, FOOTER_TEXT } from "../src/broadcast.ts";
+import { addressIn, canonBody, decodeWords, dkimPasses, readEmail, replyToSender, safeMessageId, sendersFrom, testSubject, FOOTER_TEXT } from "../src/broadcast.ts";
 import { handleListEmail } from "../src/index.ts";
 
 let passed = 0;
@@ -120,7 +120,26 @@ function incoming(raw: string, to = "students@averages.io") {
   check("too big: turned down", [await handleListEmail(x.msg, ENV, lookup), x.rejected.length], ["too_large", 1]);
   busy = true;
   x = incoming(sign(HEAD(), BODY));
-  check("while one is going out: the sender is told", [await handleListEmail(x.msg, ENV, lookup), sent.length, sent[0]?.to, /^Not sent/.test(sent[0]?.subject)], ["busy", 1, "help@averages.io", true]);
+  check("while one is going out: the sender gets a reply", [await handleListEmail(x.msg, ENV, lookup), sent.length, sent[0]?.to, sent[0]?.subject, sent[0]?.text.split("\n")[0], sent[0]?.headers], ["busy", 1, "help@averages.io", "Re: Account notice", "Status: Not sent", { "In-Reply-To": "<abc123@resend.dev>", References: "<abc123@resend.dev>" }]);
+  check("the original subject is kept for the reply (TEST: included)", started[1]?.asSent, "TEST: Account notice");
+}
+
+console.log("\nthe reply with the status");
+{
+  const out: any[] = [];
+  const ok = { async send(m: any) { out.push(m); return {}; } };
+  await replyToSender(ok, { from: "no-reply@averages.io", to: "help@averages.io", subject: "Account notice", messageId: "<abc@resend.dev>", status: "Sent", lines: ["Sent to 85 of 85 students."] });
+  check("a reply in the same thread", [out[0].subject, out[0].text, out[0].headers, out[0].from], ["Re: Account notice", "Status: Sent\n\nSent to 85 of 85 students.\n", { "In-Reply-To": "<abc@resend.dev>", References: "<abc@resend.dev>" }, { email: "no-reply@averages.io", name: "Averages.io" }]);
+  out.length = 0;
+  await replyToSender(ok, { from: "n@a.io", to: "h@a.io", subject: "RE: hi", messageId: "<abc@resend.dev>", status: "Sent", lines: [] });
+  check("no second Re:", out[0].subject, "RE: hi");
+  out.length = 0;
+  await replyToSender(ok, { from: "n@a.io", to: "h@a.io", subject: "hi", messageId: "<x@y>\r\nBcc: evil@x.com", status: "Sent", lines: [] });
+  check("an odd Message-ID: no threading headers (nothing can be added)", [out[0].headers, safeMessageId("<a b@c>"), safeMessageId("abc@c"), safeMessageId("<abc@c.io>")], [undefined, "", "", "<abc@c.io>"]);
+  out.length = 0;
+  const picky = { async send(m: any) { if (m.headers) throw Object.assign(new Error("no"), { code: "E_VALIDATION_ERROR" }); out.push(m); return {}; } };
+  await replyToSender(picky, { from: "n@a.io", to: "h@a.io", subject: "hi", messageId: "<abc@resend.dev>", status: "Sent", lines: [] });
+  check("threading headers turned down: sent again without them", [out.length, out[0]?.headers, out[0]?.subject], [1, undefined, "Re: hi"]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

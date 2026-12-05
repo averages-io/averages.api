@@ -5,11 +5,12 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { sendFailure, type SendEmailBinding } from "./emailCode.ts";
+import { replyToSender } from "./broadcast.ts";
 
 export interface EmailRow { uid: string; email: string; verifiedAt: string }
 
 /** An email to students@averages.io being sent, a batch at a time (src/broadcast.ts). Deleted once it's all gone. */
-export interface Broadcast { id: string; sender: string; subject: string; text: string; html: string; test: boolean }
+export interface Broadcast { id: string; sender: string; subject: string; text: string; html: string; test: boolean; /** as the sender wrote it, for the reply */ asSent?: string }
 interface Job extends Broadcast { cursor: string; sent: number; failed: number; total: number; waits: number }
 export const BATCH = 40;
 const LIMIT_WAIT_MS = 60 * 60 * 1000;   // the sending limit was reached: try again in an hour
@@ -92,14 +93,11 @@ export class EmailList extends DurableObject<{ EMAIL?: SendEmailBinding; EMAIL_F
     if (!email) return;
     const lines = job.test
       ? [`Your test went only to you (${job.sender}), as students would see it. To send it to everyone, send it again without "TEST:" at the start of the subject.`]
-      : [`Your email went to ${job.sent} of ${job.total} student${job.total === 1 ? "" : "s"}.` + (job.failed ? ` ${job.failed} couldn't be delivered.` : "")];
-    if (problem) lines.unshift(problem);
+      : [`Sent to ${job.sent} of ${job.total} student${job.total === 1 ? "" : "s"}.` + (job.failed ? ` ${job.failed} couldn't be delivered.` : "")];
+    if (problem) lines.push(problem);
+    const status = job.test ? "Test sent" : job.sent === 0 && job.total > 0 ? "Not sent" : problem || job.failed ? "Partly sent" : "Sent";
     try {
-      await email.send({
-        to: job.sender, from: { email: this.env.EMAIL_FROM || "no-reply@averages.io", name: "Averages.io" },
-        subject: `${job.test ? "Test sent" : problem ? "Not all sent" : "Sent"}: ${job.subject}`.slice(0, 300),
-        text: lines.join("\n\n") + "\n",
-      });
+      await replyToSender(email, { from: this.env.EMAIL_FROM || "no-reply@averages.io", to: job.sender, subject: job.asSent || job.subject, messageId: job.id, status, lines });
     } catch (err) { console.error("broadcast_report_failed", err); }
   }
 

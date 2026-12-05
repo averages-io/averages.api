@@ -189,6 +189,30 @@ export function readEmail(raw: string): { subject: string; text: string; html: s
   return { subject: decodeWords(firstHeader(headers, "subject")).trim().slice(0, 300), text, html, messageId: firstHeader(headers, "message-id").slice(0, 300) };
 }
 
+/** A Message-ID safe to put back in a header ("<id@host>", nothing that could start another header), or "". */
+export function safeMessageId(id: string): string {
+  return /^<[^<>\s]{3,250}>$/.test(id) ? id : "";
+}
+
+/**
+ * Tells the sender how it went, as a reply to the email they sent (same Gmail thread): "Status: Sent" and the numbers.
+ * Threading headers that the mail service turns down are dropped and it's sent again, so the answer still arrives.
+ */
+export async function replyToSender(
+  email: { send(m: any): Promise<unknown> },
+  m: { from: string; to: string; subject: string; messageId: string; status: string; lines: string[] },
+): Promise<void> {
+  const subject = (/^re:/i.test(m.subject) ? m.subject : "Re: " + m.subject).slice(0, 300);
+  const text = [`Status: ${m.status}`, ...m.lines].join("\n\n") + "\n";
+  const base = { to: m.to, from: { email: m.from, name: "Averages.io" }, subject, text };
+  const id = safeMessageId(m.messageId);
+  if (id) {
+    try { await email.send({ ...base, headers: { "In-Reply-To": id, References: id } }); return; }
+    catch (err) { console.error("students_list_reply_threading_failed", err); }
+  }
+  await email.send(base);
+}
+
 /** STUDENTS_LIST_SENDERS ("a@x, b@x") or the default pair. */
 export function sendersFrom(v: string | undefined): string[] {
   const list = String(v ?? "").split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => /@/.test(s));

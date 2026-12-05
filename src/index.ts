@@ -177,7 +177,7 @@ import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./ex
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
 import { endAllSessions, sessionEnded, type GuardLike } from "./sessionGuard.ts";
 import { emailList } from "./emailList.ts";
-import { addressIn, decodeWords, dkimPasses, firstHeader, latin1, LIST_ADDRESS, MAX_RAW_BYTES, readEmail, sendersFrom, splitMessage, testSubject, type KeyLookup } from "./broadcast.ts";
+import { addressIn, decodeWords, dkimPasses, firstHeader, latin1, LIST_ADDRESS, MAX_RAW_BYTES, readEmail, replyToSender, sendersFrom, splitMessage, testSubject, type KeyLookup } from "./broadcast.ts";
 import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, EMAIL_CODE_PURPOSE, EMAIL_CODE_TTL, newCode, sameHash, sendFailure, type SendEmailBinding } from "./emailCode.ts";
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
@@ -3490,11 +3490,11 @@ export async function handleListEmail(message: IncomingEmail, env: Bindings, loo
   const list = emailList(env.EMAIL_LIST, false);
   if (!list) return log("no_list");
   const mail = readEmail(raw), { test, subject } = testSubject(mail.subject);
-  const r = await list.startBroadcast({ id: mail.messageId, sender, subject, text: mail.text, html: mail.html, test });
+  const r = await list.startBroadcast({ id: mail.messageId, sender, subject, text: mail.text, html: mail.html, test, asSent: mail.subject });
   if (!r.started && r.why === "busy" && env.EMAIL) {
     try {
-      await env.EMAIL.send({ to: sender, from: { email: env.EMAIL_FROM || DEFAULT_EMAIL_FROM, name: "Averages.io" }, subject: `Not sent: ${subject}`.slice(0, 300),
-        text: "Your last email to students@averages.io is still going out. Send this one again once you get its report.\n" });
+      await replyToSender(env.EMAIL, { from: env.EMAIL_FROM || DEFAULT_EMAIL_FROM, to: sender, subject: mail.subject || subject, messageId: mail.messageId, status: "Not sent",
+        lines: ["Your last email to students@averages.io is still going out. Send this one again once you get its reply."] });
     } catch (err) { console.error("students_list_busy_notice_failed", err); }
   }
   return log(r.started ? (test ? "test_started" : "started") : r.why ?? "not_started");
