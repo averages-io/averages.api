@@ -177,6 +177,7 @@ import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./ex
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
 import { endAllSessions, sessionEnded, type GuardLike } from "./sessionGuard.ts";
 import { emailList } from "./emailList.ts";
+import { addressIn, decodeWords, dkimPasses, firstHeader, latin1, LIST_ADDRESS, MAX_RAW_BYTES, readEmail, sendersFrom, splitMessage, testSubject, type KeyLookup } from "./broadcast.ts";
 import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, EMAIL_CODE_PURPOSE, EMAIL_CODE_TTL, newCode, sameHash, sendFailure, type SendEmailBinding } from "./emailCode.ts";
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
@@ -287,6 +288,8 @@ type Bindings = {
   EMAIL_LIST?: DurableObjectNamespace;
   /** Unlocks GET /owner/emails (32+ characters, set with `wrangler secret put EMAIL_LIST_KEY`). Unset: the route is off. */
   EMAIL_LIST_KEY?: string;
+  /** Who can email students@averages.io (comma-separated); each needs a DKIM signature from their own domain. */
+  STUDENTS_LIST_SENDERS?: string;
   /** "1": Fullscreen for everyone (while its switch is on). "0": only testers (fullscreenTester). Unset counts as "1". */
   FULLSCREEN_PUBLIC?: string;
   /** More school addresses (comma-separated) that see Fullscreen while FULLSCREEN_PUBLIC is "0". */
@@ -3463,7 +3466,39 @@ export default {
   queue: async (batch: MessageBatch<unknown>, env: Bindings) => handleRetryBatch(batch, retryHandlers(env)),
   // Every 15 minutes (wrangler.jsonc triggers): the automatic outage check (src/health.ts)
   scheduled: async (_event: unknown, env: Bindings, ctx: ExecutionContext) => { ctx.waitUntil(checkHealth(await withFlags(env))); },
+  // Mail to students@averages.io (Email Routing sends it here): see handleListEmail
+  email: async (message: IncomingEmail, env: Bindings) => { await handleListEmail(message, env); },
 };
+
+/** The parts of an incoming email (Cloudflare Email Routing) this uses. */
+export interface IncomingEmail { from: string; to: string; raw: ReadableStream<Uint8Array>; rawSize: number; setReject(reason: string): void }
+
+/**
+ * Mail to students@averages.io (src/broadcast.ts): from an allowed sender with a valid DKIM signature, it goes to every
+ * verified email, a batch at a time (src/emailList.ts). Anything else is dropped without a reply, so a forged
+ * sender gets nothing back.
+ */
+export async function handleListEmail(message: IncomingEmail, env: Bindings, lookup?: KeyLookup): Promise<string> {
+  const log = (why: string) => { console.log(JSON.stringify({ event: "students_list", result: why })); return why; };
+  if (String(message.to).toLowerCase() !== LIST_ADDRESS) { message.setReject("Unknown address"); return log("unknown_address"); }
+  if (message.rawSize > MAX_RAW_BYTES) { message.setReject("Message too large: 1 MB at most, without attachments"); return log("too_large"); }
+  const raw = latin1(new Uint8Array(await new Response(message.raw).arrayBuffer()));
+  const sender = addressIn(decodeWords(firstHeader(splitMessage(raw).headers, "from")));
+  if (!sender || !sendersFrom(env.STUDENTS_LIST_SENDERS).includes(sender)) return log("sender_not_allowed");
+  const dkim = await dkimPasses(raw, sender.split("@")[1], lookup);
+  if (!dkim.pass) return log("dkim_" + dkim.why);
+  const list = emailList(env.EMAIL_LIST, false);
+  if (!list) return log("no_list");
+  const mail = readEmail(raw), { test, subject } = testSubject(mail.subject);
+  const r = await list.startBroadcast({ id: mail.messageId, sender, subject, text: mail.text, html: mail.html, test });
+  if (!r.started && r.why === "busy" && env.EMAIL) {
+    try {
+      await env.EMAIL.send({ to: sender, from: { email: env.EMAIL_FROM || DEFAULT_EMAIL_FROM, name: "Averages.io" }, subject: `Not sent: ${subject}`.slice(0, 300),
+        text: "Your last email to students@averages.io is still going out. Send this one again once you get its report.\n" });
+    } catch (err) { console.error("students_list_busy_notice_failed", err); }
+  }
+  return log(r.started ? (test ? "test_started" : "started") : r.why ?? "not_started");
+}
 
 /** One round of the outage check, kept in HealthStore. Never throws. */
 export async function checkHealth(env: Bindings, fetcher?: (url: string, init?: RequestInit) => Promise<Response>, retryMs?: number): Promise<void> {

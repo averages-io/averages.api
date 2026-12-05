@@ -4,10 +4,18 @@
 // removes the address, switches to Incognito or deletes their account.
 
 import { DurableObject } from "cloudflare:workers";
+import { sendFailure, type SendEmailBinding } from "./emailCode.ts";
 
 export interface EmailRow { uid: string; email: string; verifiedAt: string }
 
-export class EmailList extends DurableObject {
+/** An email to students@averages.io being sent, a batch at a time (src/broadcast.ts). Deleted once it's all gone. */
+export interface Broadcast { id: string; sender: string; subject: string; text: string; html: string; test: boolean }
+interface Job extends Broadcast { cursor: string; sent: number; failed: number; total: number; waits: number }
+export const BATCH = 40;
+const LIMIT_WAIT_MS = 60 * 60 * 1000;   // the sending limit was reached: try again in an hour
+const MAX_WAITS = 72;                   // three days of that, then give up and say so
+
+export class EmailList extends DurableObject<{ EMAIL?: SendEmailBinding; EMAIL_FROM?: string }> {
   private ready = false;
   private table(): void {
     if (this.ready) return;
@@ -31,6 +39,70 @@ export class EmailList extends DurableObject {
     this.ctx.storage.sql.exec("DELETE FROM emails WHERE uid = ?", uid);
   }
 
+  /**
+   * Starts sending an email to everyone on the list (to the sender only for a test). One at a time: while one is
+   * going out, another is turned down. The same email delivered twice (same Message-ID) is sent once.
+   */
+  async startBroadcast(b: Broadcast): Promise<{ started: boolean; total?: number; why?: "busy" | "repeat" }> {
+    this.table();
+    if (await this.ctx.storage.get<Job>("job")) return { started: false, why: "busy" };
+    const seen = (await this.ctx.storage.get<string[]>("seenIds")) ?? [];
+    if (b.id && seen.includes(b.id)) return { started: false, why: "repeat" };
+    if (b.id) await this.ctx.storage.put("seenIds", [...seen, b.id].slice(-50));
+    const total = b.test ? 1 : Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n);
+    await this.ctx.storage.put("job", { ...b, cursor: "", sent: 0, failed: 0, total, waits: 0 } satisfies Job);
+    await this.ctx.storage.setAlarm(Date.now());
+    return { started: true, total };
+  }
+
+  async alarm(): Promise<void> {
+    const job = await this.ctx.storage.get<Job>("job");
+    if (!job) return;
+    const email = this.env.EMAIL;
+    const from = { email: this.env.EMAIL_FROM || "no-reply@averages.io", name: "Averages.io" };
+    if (!email) { await this.finish(job, "Email sending isn't set up on the API, so nothing was sent."); return; }
+    const to = job.test ? [{ uid: "", email: job.sender }] : await this.page(job.cursor, BATCH);
+    for (const r of to) {
+      try {
+        await email.send({ to: r.email, from, subject: job.subject, text: job.text, html: job.html });
+        job.sent++;
+      } catch (err) {
+        if (sendFailure(err).status === 429) {
+          // the account's sending limit: keep our place and carry on later
+          job.waits++;
+          if (job.waits > MAX_WAITS) { await this.finish(job, "Stopped: the sending limit was still reached after three days of trying."); return; }
+          await this.ctx.storage.put("job", job);
+          await this.ctx.storage.setAlarm(Date.now() + LIMIT_WAIT_MS);
+          return;
+        }
+        job.failed++;
+        console.error(JSON.stringify({ event: "broadcast_send_failed", code: String((err as { code?: unknown })?.code ?? "") }));
+      }
+      if (r.uid) job.cursor = r.uid;
+    }
+    if (job.test || to.length < BATCH) { await this.finish(job, ""); return; }
+    await this.ctx.storage.put("job", job);
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
+  }
+
+  /** Tells the sender how it went, then forgets the email. */
+  private async finish(job: Job, problem: string): Promise<void> {
+    await this.ctx.storage.delete("job");
+    const email = this.env.EMAIL;
+    if (!email) return;
+    const lines = job.test
+      ? [`Your test went only to you (${job.sender}), as students would see it. To send it to everyone, send it again without "TEST:" at the start of the subject.`]
+      : [`Your email went to ${job.sent} of ${job.total} student${job.total === 1 ? "" : "s"}.` + (job.failed ? ` ${job.failed} couldn't be delivered.` : "")];
+    if (problem) lines.unshift(problem);
+    try {
+      await email.send({
+        to: job.sender, from: { email: this.env.EMAIL_FROM || "no-reply@averages.io", name: "Averages.io" },
+        subject: `${job.test ? "Test sent" : problem ? "Not all sent" : "Sent"}: ${job.subject}`.slice(0, 300),
+        text: lines.join("\n\n") + "\n",
+      });
+    } catch (err) { console.error("broadcast_report_failed", err); }
+  }
+
   /** A page of the list, in student-ID order, from after `after`. */
   async page(after: string, limit: number): Promise<EmailRow[]> {
     this.table();
@@ -46,6 +118,7 @@ export interface EmailListLike {
   get(uid: string): Promise<EmailRow | null>;
   remove(uid: string): Promise<void>;
   page(after: string, limit: number): Promise<EmailRow[]>;
+  startBroadcast(b: Broadcast): Promise<{ started: boolean; total?: number; why?: "busy" | "repeat" }>;
 }
 
 /** The one list, or null where there's no EMAIL_LIST binding (a local setup without it: nothing is kept). */

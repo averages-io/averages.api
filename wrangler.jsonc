@@ -29,6 +29,8 @@
     // TURNSTILE_HOSTNAMES (never localhost here; wrangler dev on this machine adds it by itself).
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGPcp9YvLlPAQg1C",
     "TURNSTILE_HOSTNAMES": "app.averages.io",
+    // Who can email students@averages.io (src/broadcast.ts); each needs a DKIM signature from averages.io (Resend)
+    "STUDENTS_LIST_SENDERS": "help@averages.io, martin.volkov@averages.io",
     "VAPID_PUBLIC_KEY": "BOiujaTWwvcGdegG6HdCOCkyuYqKK-WgOMx8HAde1XZP4jN9wPfnDvjlLdjOFKNImJWzR3GHRf8vvsAmVZXyGg0"
   },
   "durable_objects": {
