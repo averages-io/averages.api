@@ -11,3 +11,5 @@ dist/
 *.key
 # Google's downloaded OAuth file (client_secret_....json)
 client_secret*.json
+# the web push key pair (the private key is the VAPID_PRIVATE_JWK secret)
+vapid.txt
