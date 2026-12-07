@@ -36,6 +36,8 @@ fixed Schoology calls, so you can see exactly what is asked for.
   your Canva, Google Drive and OneDrive connections; your notification subscriptions;
   your calendar link. Each is deleted when you turn it off or disconnect, and
   **Delete account** removes all of them at once.
+- **Classic mode only:** your on-time streak, as one number (not what you turned in or
+  when). Switching to Incognito or deleting your account deletes it.
 - **Averages Plus:** your Stripe customer and subscription IDs and status. Card
   details stay with Stripe.
 - **Where:** everything is kept in Cloudflare's US jurisdiction, one store per student.

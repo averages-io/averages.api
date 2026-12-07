@@ -215,6 +215,7 @@ import { aiSearchCheck, downNow, healthMessage, healthStore, HEALTH_SERVICES, ne
 import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openDriveExport } from "./driveExport.ts";
 import { canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
+import { cleanStreak, deleteStreak, loadStreak, saveStreak, type StreakStoreLike } from "./streak.ts";
 import { cleanFolderName, newJobId, parseSaveFiles, SAVE_CRED_TTL_S, SAVE_JOB_RE, SAVE_MAX_FILES, SAVE_SPACING_S, saveOneFile } from "./canvaSave.ts";
 
 // The Durable Object classes have to be exported from the Worker's main module
@@ -333,6 +334,12 @@ function syncKV(env: Bindings, uid: string, requestUrl: string): KVLike {
     const ns = isLocalRequest(requestUrl) ? env.SYNC : env.SYNC.jurisdiction("us" as DurableObjectJurisdiction);
     return ns.get(ns.idFromName(uid));
   });
+}
+
+/** This student's sync store itself, for the on-time streak's one key (streak.ts). Same local-dev exception. */
+function streakStore(env: Bindings, uid: string, requestUrl: string): StreakStoreLike {
+  const ns = isLocalRequest(requestUrl) ? env.SYNC : env.SYNC.jurisdiction("us" as DurableObjectJurisdiction);
+  return ns.get(ns.idFromName(uid)) as unknown as StreakStoreLike;
 }
 
 /** This student's CanvaStore, in the US (same local-dev exception as syncKV above). */
@@ -1515,6 +1522,42 @@ app.delete("/ai/perms", requireSession, async (c) => {
   return c.json({ ok: true });
 });
 
+// The on-time streak after turning in work (streak.ts): one number, nothing about what was turned in. Classic mode only:
+// the app saves it after a turn-in and deletes it when the student switches to Incognito. DELETE is allowed in Incognito.
+app.get("/streak", requireSession, async (c) => {
+  const session = c.get("session");
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "incognito_mode" }, 403);
+  if (!c.env.SYNC) return c.json({ error: "not_configured" }, 503);
+  return c.json({ streak: await loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid) });
+});
+app.put("/streak", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (isIncognito(session)) return c.json({ error: "incognito_mode" }, 403);
+  if (!c.env.SYNC) return c.json({ error: "not_configured" }, 503);
+  let body: any;
+  try { body = await c.req.json(); } catch { return c.json({ error: "invalid_body" }, 400); }
+  // exactly one field, a whole number: nothing else is kept, whatever a request carries
+  const streak = body && typeof body === "object" && Object.keys(body).length === 1 ? cleanStreak(body.streak) : null;
+  if (streak === null) return c.json({ error: "invalid_body" }, 400);
+  await saveStreak(streakStore(c.env, session.uid, c.req.url), session.uid, streak);
+  return c.json({ streak });
+});
+app.delete("/streak", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (c.env.SYNC) await deleteStreak(streakStore(c.env, session.uid, c.req.url), session.uid);
+  return c.json({ ok: true });
+});
+
 // Ask A.I.'s commands (aiPass.ts): one command line a request, `{"cmd": "use find_assignments class=\"Spanish 2A\""}`,
 // exactly what its step shows. `grant` takes the session cookie (from our own app only) and gives a pass for the boxes
 // asked for, for 3 minutes; everything else takes the pass, or a lookup's token for its reads, as a Bearer token. The
@@ -1692,7 +1735,7 @@ app.get("/account/export", requireSession, async (c) => {
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
-  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail] = await Promise.all([
+  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak] = await Promise.all([
     isIncognito(session) ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
@@ -1703,6 +1746,7 @@ app.get("/account/export", requireSession, async (c) => {
     !isIncognito(session) && c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
     !isIncognito(session) && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
     list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
+    !isIncognito(session) && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
   ]);
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
@@ -1711,6 +1755,7 @@ app.get("/account/export", requireSession, async (c) => {
     account: { id: session.uid, signIn: session.g ? "Google" : "Schoology", mode: isIncognito(session) ? "Incognito" : "Classic" },
     syncedSettings: sync ? withoutPictures(sync) : null,
     verifiedEmail,
+    onTimeStreak: streak,
     notifications: push,
     calendarLink: calendar,
     plus: billing,
@@ -1718,6 +1763,28 @@ app.get("/account/export", requireSession, async (c) => {
     drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
   });
 });
+
+/**
+ * Deletes everything the API keeps about a student: synced settings and pictures, the Ask A.I. choice, the on-time
+ * streak, notifications, the calendar link, Canva, Google Drive and OneDrive (with their drafts lists) and the verified
+ * email. Strict: the answer counts what couldn't be deleted. Used by Delete account and by switching to Incognito.
+ */
+async function forgetStudent(c: any, session: SessionData): Promise<number> {
+  const results = await Promise.allSettled([
+    // No SYNC binding (a local setup without it): nothing was ever stored there.
+    c.env.SYNC ? deleteSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
+    c.env.SYNC ? deleteAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
+    c.env.SYNC ? deleteStreak(streakStore(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
+    // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
+    deleteAllMedia(c.env.MEDIA as unknown as MediaBucket | undefined, session.uid, true),
+    forgetPush(c.env, session.uid, c.req.url, undefined, true),
+    forgetCalendar(c.env as any, session.uid, c.req.url, undefined, true),
+    forgetConnections(c.env, session.uid, c.req.url, true),
+    emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url))?.remove(session.uid) ?? Promise.resolve(),
+  ]);
+  for (const r of results) if (r.status === "rejected") console.error("account_delete_failed", r.reason);
+  return results.filter((r) => r.status === "rejected").length;
+}
 
 app.delete("/account", requireSession, async (c) => {
   const session = c.get("session");
@@ -1727,24 +1794,27 @@ app.delete("/account", requireSession, async (c) => {
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   const billing = await askSelf(c, "GET", "/billing/status");
   if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
-  const results = await Promise.allSettled([
-    // No SYNC binding (a local setup without it): nothing was ever stored there.
-    c.env.SYNC ? deleteSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
-    c.env.SYNC ? deleteAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
-    // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
-    deleteAllMedia(c.env.MEDIA as unknown as MediaBucket | undefined, session.uid, true),
-    forgetPush(c.env, session.uid, c.req.url, undefined, true),
-    forgetCalendar(c.env as any, session.uid, c.req.url, undefined, true),
-    forgetConnections(c.env, session.uid, c.req.url, true),
-    emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url))?.remove(session.uid) ?? Promise.resolve(),
-  ]);
-  const failed = results.filter((r) => r.status === "rejected").length;
-  for (const r of results) if (r.status === "rejected") console.error("account_delete_failed", r.reason);
+  const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
   endSession(c);
   c.header("Set-Cookie", clearAccessCookie(!isLocalRequest(c.req.url)), { append: true });
   c.header("Set-Cookie", clearProfileCookie(!isLocalRequest(c.req.url)), { append: true });
   clearCfClearance(c);
+  return c.json({ ok: true });
+});
+
+// Switching to Incognito: everything Delete account deletes, but the student stays signed in. The app switches only on
+// ok, so nothing is left on our servers when it says Incognito. Plus can't be used with Incognito (409, as above).
+app.post("/account/incognito", requireSession, async (c) => {
+  const session = c.get("session");
+  const foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  const billing = await askSelf(c, "GET", "/billing/status");
+  if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
+  const failed = await forgetStudent(c, session);
+  if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
   return c.json({ ok: true });
 });
 

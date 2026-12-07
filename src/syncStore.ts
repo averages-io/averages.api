@@ -13,6 +13,11 @@ export class SyncStore extends DurableObject {
     await this.ctx.storage.put(key, value);
   }
 
+  /** Deletes one key and nothing else (the on-time streak, streak.ts). */
+  async deleteKey(key: string): Promise<void> {
+    await this.ctx.storage.delete(key);
+  }
+
   /**
    * Deletes the record and everything else this object holds, so turning sync
    * off leaves nothing behind for this student.
