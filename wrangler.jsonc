@@ -48,7 +48,9 @@
       // "Sign out everywhere" (src/sessionGuard.ts): one tiny store per student, US jurisdiction.
       { "name": "SESSIONS", "class_name": "SessionGuard" },
       // Verified Averages emails (src/emailList.ts): one store for the whole app, US jurisdiction.
-      { "name": "EMAIL_LIST", "class_name": "EmailList" }
+      { "name": "EMAIL_LIST", "class_name": "EmailList" },
+      // Ask A.I.'s daily allowance (src/askUsage.ts): one tiny store per student (the day and a number), US jurisdiction.
+      { "name": "ASK_USAGE", "class_name": "AskUsage" }
     ]
   },
   // Workers AI: Advanced translation's server fallback, a Plus perk (src/translate.ts).
@@ -112,7 +114,8 @@
     // v13 added the Admin Panel's store (removed); Cloudflare needs it deleted, not just dropped
     { "tag": "v13", "new_sqlite_classes": ["AdminStore"] },
     { "tag": "v14", "deleted_classes": ["AdminStore"] },
-    { "tag": "v15", "new_sqlite_classes": ["EmailList"] }
+    { "tag": "v15", "new_sqlite_classes": ["EmailList"] },
+    { "tag": "v16", "new_sqlite_classes": ["AskUsage"] }
   ],
   // Every 15 minutes: the automatic outage check (src/health.ts).
   "triggers": { "crons": ["*/15 * * * *"] }

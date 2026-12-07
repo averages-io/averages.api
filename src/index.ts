@@ -182,7 +182,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, DAILY_NEURONS, memoryCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
+import { ask, checkAskBody, DAILY_NEURONS, memoryCounter, type AskCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -228,6 +228,8 @@ export { CalendarStore } from "./calendar.ts";
 export { HealthStore } from "./healthStore.ts";
 export { SessionGuard } from "./sessionGuard.ts";
 export { EmailList } from "./emailList.ts";
+export { AskUsage } from "./askUsage.ts";
+import { storeCounter, type UsageStub } from "./askUsage.ts";
 
 type Bindings = {
   /** Random high-entropy string. Set with: npx wrangler secret put SESSION_SECRET */
@@ -286,6 +288,7 @@ type Bindings = {
   HEALTH?: DurableObjectNamespace;
   /** Verified Averages emails (src/emailList.ts): one store for the whole app, US jurisdiction. */
   EMAIL_LIST?: DurableObjectNamespace;
+  ASK_USAGE?: DurableObjectNamespace;
   /** Unlocks GET /owner/emails (32+ characters, set with `wrangler secret put EMAIL_LIST_KEY`). Unset: the route is off. */
   EMAIL_LIST_KEY?: string;
   /** Who can email students@averages.io (comma-separated); each needs a DKIM signature from their own domain. */
@@ -1186,7 +1189,15 @@ app.post("/translate", requireSession, async (c) => {
 /** How much of one reply from the API a step carries: the whole of nearly every one (a long assignment list can be more). */
 const REPLY_MAX = 64_000;
 // Ask A.I. (src/ask.ts): Plus only. Reads only what the student allowed (`perms`), for this one request; keeps nothing.
-const askCounter = memoryCounter();
+// Today's allowance per student is kept in one shared store each (src/askUsage.ts), so it holds across every Worker copy;
+// this copy's own count is only the fallback when there's no store (local tests) or it can't answer.
+const askMemory = memoryCounter();
+function askCounterFor(env: Bindings, requestUrl: string): AskCounter {
+  const store = env.ASK_USAGE;
+  if (!store) return askMemory;
+  const ns = isLocalRequest(requestUrl) ? store : store.jurisdiction("us" as DurableObjectJurisdiction);
+  return storeCounter((uid) => ns.get(ns.idFromName(uid)) as unknown as UsageStub, askMemory);
+}
 app.post("/ai/ask", requireSession, async (c) => {
   const session = c.get("session");
   const foreign = notFromOurApp(c);
@@ -1418,7 +1429,7 @@ app.post("/ai/ask", requireSession, async (c) => {
   const answer = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ ai: c.env.AI as any, counter: askCounter, now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
+      r = await ask({ ai: c.env.AI as any, counter: askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
     } catch (e) {
       // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
       console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
@@ -1489,7 +1500,7 @@ app.get("/ai/usage", requireSession, async (c) => {
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   if (isIncognito(session)) return c.json({ error: "not_available_under_13" }, 403);
-  const left = Math.max(0, await askCounter.take(session.uid, Date.now()));
+  const left = Math.max(0, await askCounterFor(c.env, c.req.url).take(session.uid, Date.now()));
   return c.json({ left: Math.floor(left), limit: DAILY_NEURONS, pct: Math.min(100, Math.round(((DAILY_NEURONS - left) / DAILY_NEURONS) * 1000) / 10) });
 });
 // Forget the choice: switching to Incognito (which stores nothing on our servers) deletes it. Allowed in Incognito, since

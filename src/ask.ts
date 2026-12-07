@@ -169,7 +169,7 @@ export function answerAllowed(a: string): boolean {
   return !hasBlocked(a);
 }
 
-/** Today's neurons per student: a number only, never any text. In-memory per isolate until a shared counter is chosen. */
+/** Today's neurons per student: a number only, never any text. Shared per student in src/askUsage.ts; memoryCounter is one copy's own. */
 export interface AskCounter {
   /** The neurons left today, or -1 when the day's allowance is used up (nothing is counted yet). */
   take(uid: string, now: number): Promise<number>;
