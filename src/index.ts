@@ -79,6 +79,10 @@ import {
   findDesignByTitle,
   getDesign,
   importFile,
+  uploadAsset,
+  isCanvaAsset,
+  canvaAssetsEnabled,
+  ASSET_WRITE_SCOPE,
   importTitle,
   listDesigns,
   MAX_IMPORT_BYTES,
@@ -261,6 +265,8 @@ type Bindings = {
   CANVA_REDIRECT_URI?: string;
   CANVA_EXPORT_ENABLED?: string;
   CANVA_FOLDERS_ENABLED?: string;
+  /** "1": Save to > Canva sends pictures to the student's Canva uploads (asks for asset:read and asset:write). */
+  CANVA_ASSETS_ENABLED?: string;
   CANVA_PERMISSION_PROBE?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -2646,7 +2652,7 @@ app.get("/canva/connect", async (c) => {
   const probe = c.req.query("probe") === "1";
   try {
     // The scopes depend on switches that can come from Flagship (src/flags.ts): pass them in.
-    return c.redirect(await canvaStore(c.env, session.uid, c.req.url).beginConnect(returnTo, { CANVA_EXPORT_ENABLED: c.env.CANVA_EXPORT_ENABLED, CANVA_FOLDERS_ENABLED: c.env.CANVA_FOLDERS_ENABLED, CANVA_PERMISSION_PROBE: c.env.CANVA_PERMISSION_PROBE }, probe));
+    return c.redirect(await canvaStore(c.env, session.uid, c.req.url).beginConnect(returnTo, { CANVA_EXPORT_ENABLED: c.env.CANVA_EXPORT_ENABLED, CANVA_FOLDERS_ENABLED: c.env.CANVA_FOLDERS_ENABLED, CANVA_ASSETS_ENABLED: c.env.CANVA_ASSETS_ENABLED, CANVA_PERMISSION_PROBE: c.env.CANVA_PERMISSION_PROBE }, probe));
   } catch (error) {
     errorCode(error, "canva_connect_failed");
     return c.redirect(`${origin}${withQuery(returnTo, "canva", "failed")}`);
@@ -3519,6 +3525,9 @@ export function retryHandlers(env: Bindings): RetryHandlers {
         findImported: (token, name) => findDesignByTitle(token, importTitle(name)),
         moveToFolder: async (uid, designId, folderId) => moveItem(await stub.accessTokenWithScope(uid, FOLDER_WRITE_SCOPE), designId, folderId),
         maxBytes: MAX_IMPORT_BYTES,
+        ...(canvaAssetsEnabled(env)
+          ? { assets: { is: isCanvaAsset, token: (uid: string) => stub.accessTokenWithScope(uid, ASSET_WRITE_SCOPE), upload: (token: string, name: string, bytes: ArrayBuffer) => uploadAsset(token, name, bytes) } }
+          : {}),
       });
     },
     async gaveUp(message) {

@@ -107,6 +107,18 @@ function deps(over: Partial<SaveFileDeps> = {}, log: string[] = []): SaveFileDep
   log = [];
   check("the folder refusing a move: still saved", await saveOneFile(deps({ moveToFolder: async () => { throw new Error("canva_folder_failed"); } }, log)), "done");
   log = [];
+  // pictures: to the student's Canva uploads (the asset API), not imported as designs
+  const pic = { findFile: async () => ({ name: "Map.png", size: 1000, downloadPath: "https://api.schoology.com/v1/attachment/2" }) };
+  const assets = { is: (n: string) => /\.png$/i.test(n), token: async () => "ATOKEN", upload: async (t: string, n: string) => (log.push(`upload ${t} ${n}`), { id: "A1" }) };
+  log = [];
+  check("a picture: uploaded as an asset, nothing imported or moved", [await saveOneFile(deps({ ...pic, assets }, log)), log], ["done", ["upload ATOKEN Map.png", 'record {"state":"done","name":"Map.png","assets":["A1"]}']]);
+  log = [];
+  check("a PDF with assets on: still imported", [await saveOneFile(deps({ assets }, log)), log[0]], ["done", "import Notes.pdf"]);
+  log = [];
+  check("assets off: a picture is imported, as before", [await saveOneFile(deps({ ...pic }, log)), log[0]], ["done", "import Map.png"]);
+  log = [];
+  check("a connection without asset:write: failed, reconnect", [await quiet(() => saveOneFile(deps({ ...pic, assets: { ...assets, token: async () => { throw new Error("canva_reconnect_needed"); } } }, log))), log.at(-1)], ["drop", 'record {"state":"failed","name":"Map.png","error":"canva_reconnect_needed"}']);
+  log = [];
   check("saved before: that design is used", [await saveOneFile(deps({ importFile: async () => { throw new Error("canva_duplicate_import"); } }, log)), log.at(-1)], ["done", 'record {"state":"done","name":"Notes.pdf","designs":["DOLD"]}']);
   log = [];
   check("job stopped or file done: nothing happens", [await saveOneFile(deps({ take: async () => null }, log)), log], ["drop", []]);

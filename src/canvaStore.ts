@@ -14,7 +14,7 @@ export class CanvaStore extends DurableObject<CanvaConfig> {
 
   beginConnect(
     returnTo: string,
-    switches?: { CANVA_EXPORT_ENABLED?: string; CANVA_FOLDERS_ENABLED?: string; CANVA_PERMISSION_PROBE?: string },
+    switches?: { CANVA_EXPORT_ENABLED?: string; CANVA_FOLDERS_ENABLED?: string; CANVA_ASSETS_ENABLED?: string; CANVA_PERMISSION_PROBE?: string },
     probe?: boolean,
   ): Promise<string> {
     if (switches) this.account.env = { ...this.account.env, ...switches };
@@ -87,7 +87,7 @@ export class CanvaStore extends DurableObject<CanvaConfig> {
   saveTake(id: string, i: number): Promise<{ item: SaveItem; sealed: string; uid: string; folderId: string | null } | null> {
     return this.jobs().take(id, i);
   }
-  saveRecord(id: string, i: number, result: { state: "done" | "failed"; name?: string; designs?: string[]; error?: string }): Promise<void> {
+  saveRecord(id: string, i: number, result: { state: "done" | "failed"; name?: string; designs?: string[]; assets?: string[]; error?: string }): Promise<void> {
     return this.jobs().record(id, i, result);
   }
   saveStop(id: string): Promise<SaveStatus | null> {

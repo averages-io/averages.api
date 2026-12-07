@@ -18,6 +18,14 @@ export function canvaFoldersEnabled(env: { CANVA_FOLDERS_ENABLED?: string }): bo
   return env.CANVA_FOLDERS_ENABLED === "1";
 }
 
+/** Uploading pictures to the student's Canva uploads (Save to > Canva). Read: to see how the upload went. */
+export const ASSET_SCOPES = ["asset:read", "asset:write"];
+export const ASSET_WRITE_SCOPE = "asset:write";
+
+export function canvaAssetsEnabled(env: { CANVA_ASSETS_ENABLED?: string }): boolean {
+  return env.CANVA_ASSETS_ENABLED === "1";
+}
+
 export const PROBE_SCOPES = ["design:permission:read", "design:permission:write", "folder:permission:write"];
 
 export function canvaProbeEnabled(env: { CANVA_PERMISSION_PROBE?: string }): boolean {
@@ -31,12 +39,13 @@ export function canvaProbeEnabled(env: { CANVA_PERMISSION_PROBE?: string }): boo
  * affected.
  */
 export function canvaScopes(
-  env: { CANVA_EXPORT_ENABLED?: string; CANVA_FOLDERS_ENABLED?: string; CANVA_PERMISSION_PROBE?: string },
+  env: { CANVA_EXPORT_ENABLED?: string; CANVA_FOLDERS_ENABLED?: string; CANVA_ASSETS_ENABLED?: string; CANVA_PERMISSION_PROBE?: string },
   opts: { probe?: boolean } = {},
 ): string {
   const scopes = [CANVA_SCOPES];
   if (canvaExportEnabled(env)) scopes.push(EXPORT_SCOPE);
   if (canvaFoldersEnabled(env)) scopes.push(FOLDER_READ_SCOPE, FOLDER_WRITE_SCOPE);
+  if (canvaAssetsEnabled(env)) scopes.push(...ASSET_SCOPES);
   if (opts.probe && canvaProbeEnabled(env)) scopes.push(...PROBE_SCOPES);
   return scopes.join(" ");
 }
@@ -93,7 +102,7 @@ export function statusForCode(code: string): number {
   if (code === "canva_folder_not_allowed") return 403;
   if (code === "canva_missing_permission") return 403;
   if (code === "canva_rate_limited") return 429;
-  if (code === "canva_invalid_file" || code === "canva_import_failed") return 422;
+  if (code === "canva_invalid_file" || code === "canva_import_failed" || code === "canva_upload_failed") return 422;
   if (code === "canva_timeout" || code === "canva_import_timeout" || code === "canva_unreachable") return 504;
   if (/^canva_(callback|state|jwt)_/.test(code)) return 400;
   return 502;
@@ -723,6 +732,53 @@ export async function importFile(
     if (status === "failed") {
       const err = failure(poll, "import", job?.job?.error);
       throw err.message === "canva_import_failed" ? new CanvaError("canva_import_failed", 422) : err;
+    }
+  }
+  throw new CanvaError("canva_import_timeout", 504);
+}
+
+/** Pictures Canva keeps as uploads (its asset API takes images, not PDFs or Office files: those are imported as designs). */
+const ASSET_EXTS = new Set(["jpg", "jpeg", "png", "heic", "gif", "tif", "tiff", "webp"]);
+export function isCanvaAsset(filename: string): boolean {
+  const m = filename.toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+  return !!m && ASSET_EXTS.has(m[1]);
+}
+
+/**
+ * Uploads one picture to the student's Canva uploads (POST /asset-uploads, then its job until it's done).
+ * The name is at most 50 characters, sent base64 like the import title. Answers the new asset's id.
+ */
+export async function uploadAsset(
+  token: string,
+  filename: string,
+  bytes: ArrayBuffer,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<{ id: string }> {
+  const name = Array.from(filename.trim() || "Upload").slice(0, 50).join("");
+  const nameBytes = new TextEncoder().encode(name);
+  const create = await canvaFetch(`${CANVA_API}/asset-uploads`, {
+    method: "POST",
+    headers: { ...bearer(token), "Content-Type": "application/octet-stream", "Asset-Upload-Metadata": JSON.stringify({ name_base64: btoa(String.fromCharCode(...nameBytes)) }) },
+    body: bytes,
+  });
+  const created = await readJson(create);
+  if (!create.ok || !created?.job?.id) throw failure(create, "upload", created);
+  if (created.job.status === "success" && created.job.asset?.id) return { id: String(created.job.asset.id) };
+  const jobId = String(created.job.id);
+  // Polling is limited to 180 a minute per student.
+  let waitMs = 600;
+  for (let attempt = 0; attempt < 14; attempt++) {
+    await wait(waitMs);
+    waitMs = Math.min(Math.round(waitMs * 1.6), 5000);
+    const poll = await canvaFetch(`${CANVA_API}/asset-uploads/${encodeURIComponent(jobId)}`, { headers: bearer(token) });
+    const job = await readJson(poll);
+    if (!poll.ok) throw failure(poll, "upload", job);
+    const status = job?.job?.status;
+    if (status === "success" && job.job.asset?.id) return { id: String(job.job.asset.id) };
+    if (status === "failed") {
+      const code = String(job?.job?.error?.code ?? "");
+      if (code === "file_too_big") throw new CanvaError("file_too_large", 413);
+      throw new CanvaError(code === "import_failed" ? "canva_invalid_file" : "canva_upload_failed", 422);
     }
   }
   throw new CanvaError("canva_import_timeout", 504);

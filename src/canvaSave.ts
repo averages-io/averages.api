@@ -36,6 +36,8 @@ export interface SaveItem extends SaveFile {
   name?: string;
   /** Designs made from it (a long PDF can make more than one). */
   designs?: string[];
+  /** A picture saved to the student's Canva uploads instead (Canva's asset API): its asset id. */
+  assets?: string[];
   /** Why it failed: a short code (file_too_large, canva_invalid_file, ...). */
   error?: string;
 }
@@ -175,7 +177,7 @@ export class SaveJobs {
   }
 
   /** One file's result. The last one closes the job and deletes the sealed sign-in. */
-  async record(id: string, i: number, result: { state: "done" | "failed"; name?: string; designs?: string[]; error?: string }, now = Date.now()): Promise<void> {
+  async record(id: string, i: number, result: { state: "done" | "failed"; name?: string; designs?: string[]; assets?: string[]; error?: string }, now = Date.now()): Promise<void> {
     const jobs = await this.all(now);
     const job = jobs.find((j) => j.id === id);
     const item = job?.items[i];
@@ -184,6 +186,7 @@ export class SaveJobs {
       item.state = result.state;
       if (result.name) item.name = result.name;
       if (result.designs?.length) item.designs = result.designs;
+      if (result.assets?.length) item.assets = result.assets;
       if (result.error) item.error = result.error;
     } else if (result.name && !item.name) item.name = result.name;
     if (!job.finishedAt && job.items.every((x) => x.state !== "waiting")) Object.assign(job, close(job, now));
@@ -218,7 +221,7 @@ function close(job: SaveJob, now: number, why?: string): SaveJob {
 /** Everything one file needs, so the tests can run it without Schoology or Canva. */
 export interface SaveFileDeps {
   take(): Promise<{ item: SaveItem; sealed: string; uid: string; folderId: string | null } | null>;
-  record(result: { state: "done" | "failed"; name?: string; designs?: string[]; error?: string }): Promise<void>;
+  record(result: { state: "done" | "failed"; name?: string; designs?: string[]; assets?: string[]; error?: string }): Promise<void>;
   /** The sealed sign-in, opened; null when it can't be (expired, tampered). */
   openSession(sealed: string): Promise<unknown | null>;
   /** The file's name, size and download path from its assignment or document; null when it isn't there. */
@@ -230,6 +233,16 @@ export interface SaveFileDeps {
   findImported(token: string, name: string): Promise<{ id: string } | null>;
   moveToFolder(uid: string, designId: string, folderId: string): Promise<void>;
   maxBytes: number;
+  /**
+   * Pictures go to the student's Canva uploads (the asset API takes images only; everything else is imported
+   * as a design). Missing: every file is imported, as before.
+   */
+  assets?: {
+    is(name: string): boolean;
+    /** A token that may upload (asset:write); throws canva_reconnect_needed for a connection made without it. */
+    token(uid: string): Promise<string>;
+    upload(token: string, name: string, bytes: ArrayBuffer): Promise<{ id: string }>;
+  };
 }
 
 /** Error codes that mean "try this file again later". */
@@ -267,6 +280,13 @@ export async function saveOneFile(deps: SaveFileDeps): Promise<RetryOutcome> {
     if (file.size > deps.maxBytes) {
       await deps.record({ state: "failed", name, error: "file_too_large" });
       return "drop";
+    }
+    if (deps.assets && deps.assets.is(name)) {
+      const token = await deps.assets.token(work.uid);
+      const { bytes } = await deps.download(session, file.downloadPath);
+      const asset = await deps.assets.upload(token, name, bytes);
+      await deps.record({ state: "done", name, assets: [asset.id] });
+      return "done";
     }
     const token = await deps.canvaToken(work.uid);
     let designs: { id: string }[];
