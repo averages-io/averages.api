@@ -2837,12 +2837,31 @@ app.post("/canva/save", requireSession, async (c) => {
   } catch {
     return c.json({ error: "invalid_body" }, 400);
   }
-  const one = parseSaveFiles([body])?.[0];
+  // A course material ({ section, kind: assignment | document, parent, file }) or a file the student turned in
+  // ({ section, kind: submission, parent: the assignment, revision, file }).
+  const turned = body && typeof body === "object" && body.kind === "submission";
+  const one = turned
+    ? ([body.section, body.parent, body.revision, body.file].every((id) => typeof id === "string" && ID_RE.test(id)) ? body as { section: string; parent: string; revision: string; file: string } : null)
+    : parseSaveFiles([body])?.[0];
   if (!one) return c.json({ error: "bad_request" }, 400);
   const store = canvaStore(c.env, session.uid, c.req.url);
   try {
-    const raw = one.kind === "assignment" ? await getAssignment(one.section, one.parent, session) : await getDocument(one.section, one.parent, session);
-    const file = findAttachment(raw, one.file);
+    let file: { name: string; downloadPath: string; size: number } | null;
+    if (turned) {
+      const s = one as { section: string; parent: string; revision: string; file: string };
+      let history: unknown;
+      try {
+        history = await getHistory(session, s.section, s.parent, session.uid);
+      } catch (error) {
+        if (error instanceof SchoologyError && error.status === 404) return c.json({ error: "file_not_found" }, 404);
+        throw error;
+      }
+      file = findSubmittedFile(history, session.uid, s.revision, s.file);
+    } else {
+      const m = one as { section: string; kind: string; parent: string; file: string };
+      const raw = m.kind === "assignment" ? await getAssignment(m.section, m.parent, session) : await getDocument(m.section, m.parent, session);
+      file = findAttachment(raw, m.file);
+    }
     if (!file || !file.downloadPath) return c.json({ error: "file_not_found" }, 404);
     if (file.size > MAX_IMPORT_BYTES) return c.json({ error: "file_too_large", name: file.name }, 413);
     if (canvaAssetsEnabled(c.env) && isCanvaAsset(file.name)) {
