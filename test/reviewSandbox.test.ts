@@ -377,6 +377,8 @@ console.log("\nintegrations aren't refused as demo");
   check("Canva status: answers (not set up here)", [canva.res.status, canva.data.configured, notDemo(canva)], [200, false, true]);
   const edit = await call("/canva/edit", { cookie, json: { section: CHEM, assignment: LAB4, fileId: "7400000001" } });
   check("Edit in Canva: not configured, not refused", [edit.data.error, notDemo(edit)], ["canva_not_configured", true]);
+  const save = await call("/canva/save", { cookie, json: { section: CHEM, kind: "assignment", parent: LAB4, file: "7400000001" } });
+  check("Save to Canva: not configured, not refused", [save.data.error, notDemo(save)], ["canva_not_configured", true]);
   const drafts = await call("/canva/drafts", { cookie });
   check("Canva drafts: not refused", notDemo(drafts), true);
   const put = await call("/sync/settings", { method: "PUT", cookie, json: { settings: { theme: "dark" } } });

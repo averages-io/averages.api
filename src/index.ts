@@ -2820,6 +2820,56 @@ app.post("/canva/edit", requireSession, async (c) => {
   }
 });
 
+/**
+ * Save to > Canva, one file a request (the page sends them one after another): a picture goes to the student's
+ * Canva uploads (asset API, with CANVA_ASSETS_ENABLED), anything else is imported as a design. Right away, like
+ * Edit in Canva: Save folder to Canva's queue is parked (wrangler.jsonc), so /canva/save-folder answers 503.
+ * Body: { section, kind: "assignment" | "document", parent, file }.
+ */
+app.post("/canva/save", requireSession, async (c) => {
+  const blocked = canvaGuard(c) ?? notFromOurApp(c);
+  if (blocked) return blocked;
+  const session = c.get("session");
+  if (isGoogle(session)) return c.json({ error: "classroom_not_supported" }, 403);
+  let body: any;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid_body" }, 400);
+  }
+  const one = parseSaveFiles([body])?.[0];
+  if (!one) return c.json({ error: "bad_request" }, 400);
+  const store = canvaStore(c.env, session.uid, c.req.url);
+  try {
+    const raw = one.kind === "assignment" ? await getAssignment(one.section, one.parent, session) : await getDocument(one.section, one.parent, session);
+    const file = findAttachment(raw, one.file);
+    if (!file || !file.downloadPath) return c.json({ error: "file_not_found" }, 404);
+    if (file.size > MAX_IMPORT_BYTES) return c.json({ error: "file_too_large", name: file.name }, 413);
+    if (canvaAssetsEnabled(c.env) && isCanvaAsset(file.name)) {
+      const token = await store.accessTokenWithScope(session.uid, ASSET_WRITE_SCOPE);
+      const { bytes } = await downloadAttachment(file.downloadPath, session, MAX_IMPORT_BYTES);
+      await uploadAsset(token, file.name, bytes);
+      return c.json({ saved: "upload", name: file.name });
+    }
+    const token = await store.accessToken(session.uid);
+    const { bytes, contentType } = await downloadAttachment(file.downloadPath, session, MAX_IMPORT_BYTES);
+    let designs: DesignInfo[];
+    try {
+      designs = await importFile(token, file.name, bytes, mimeForName(file.name) ?? (contentType || undefined));
+    } catch (error) {
+      // Saved before (here, Edit in Canva, or a folder): it's already in their Canva.
+      if (!(error instanceof Error && error.message.includes("canva_duplicate_import"))) throw error;
+      const found = await findDesignByTitle(token, importTitle(file.name));
+      if (!found) throw error;
+      designs = [found];
+    }
+    if (!designs.length) return c.json({ error: "canva_import_failed", name: file.name }, 422);
+    return c.json({ saved: "design", name: file.name, designs: designs.length });
+  } catch (error) {
+    return canvaFailure(c, error, "canva_save_failed");
+  }
+});
+
 const SAVE_PURPOSE = "canva-save";
 app.post("/canva/save-folder", requireSession, async (c) => {
   const blocked = canvaGuard(c) ?? notFromOurApp(c);
