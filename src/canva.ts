@@ -657,6 +657,8 @@ function failure(res: Response, what: string, json?: any): CanvaError {
   if (res.status === 401) return new CanvaError("canva_reconnect_needed", 409);
   if (res.status === 403) return new CanvaError("canva_missing_permission", 403);
   if (res.status === 429) return new CanvaError("canva_rate_limited", 429);
+  // Canva's own reason, for the logs (wrangler tail): the app only gets the general code below
+  console.error("canva_call_failed", what, res.status, String(json?.code ?? "").slice(0, 80), String(json?.message ?? "").slice(0, 200));
   return new CanvaError(`canva_${what}_failed`, 502);
 }
 
@@ -777,6 +779,7 @@ export async function uploadAsset(
     if (status === "success" && job.job.asset?.id) return { id: String(job.job.asset.id) };
     if (status === "failed") {
       const code = String(job?.job?.error?.code ?? "");
+      console.error("canva_upload_job_failed", code.slice(0, 80), String(job?.job?.error?.message ?? "").slice(0, 200));
       if (code === "file_too_big") throw new CanvaError("file_too_large", 413);
       throw new CanvaError(code === "import_failed" ? "canva_invalid_file" : "canva_upload_failed", 422);
     }

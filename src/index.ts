@@ -2629,15 +2629,19 @@ app.get("/canva/status", requireSession, async (c) => {
     const status = await store.status(c.get("session").uid);
     let turnIn: "off" | "ready" | "reconnect" = "off";
     let folders: "off" | "ready" | "reconnect" = "off";
+    // Save to Canva for pictures: their Canva uploads need asset:write, which a connection made before it was asked for lacks
+    let pictures: "off" | "ready" | "reconnect" = "off";
     const exportOn = canvaExportEnabled(c.env);
     const foldersOn = canvaFoldersEnabled(c.env);
-    if ((exportOn || foldersOn) && status.connected) {
+    const assetsOn = canvaAssetsEnabled(c.env);
+    if ((exportOn || foldersOn || assetsOn) && status.connected) {
       const granted = await store.grantedScopes(c.get("session").uid).catch(() => null);
       const has = (scope: string) => !granted || granted.includes(scope);
       if (exportOn) turnIn = has(EXPORT_SCOPE) ? "ready" : "reconnect";
       if (foldersOn) folders = has(FOLDER_READ_SCOPE) && has(FOLDER_WRITE_SCOPE) ? "ready" : "reconnect";
+      if (assetsOn) pictures = has(ASSET_WRITE_SCOPE) && has("asset:read") ? "ready" : "reconnect";
     }
-    return c.json({ configured: true, ...status, turnIn, folders });
+    return c.json({ configured: true, ...status, turnIn, folders, pictures });
   } catch (error) {
     return canvaFailure(c, error, "canva_status_failed");
   }
