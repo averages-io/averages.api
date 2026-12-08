@@ -218,7 +218,7 @@ import {
 import { canvaExportRoutes, contentDisposition } from "./canvaExport.ts";
 import { aiSearchCheck, downNow, healthMessage, healthStore, HEALTH_SERVICES, nextRecord, readHealth, runChecks, type HealthAnswer } from "./health.ts";
 import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openDriveExport } from "./driveExport.ts";
-import { canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
+import { appFolder, canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
 import { cleanStreak, deleteStreak, loadStreak, saveStreak, type StreakStoreLike } from "./streak.ts";
 import { cleanFolderName, newJobId, parseSaveFiles, SAVE_CRED_TTL_S, SAVE_JOB_RE, SAVE_MAX_FILES, SAVE_SPACING_S, saveOneFile } from "./canvaSave.ts";
@@ -2831,6 +2831,25 @@ app.post("/canva/edit", requireSession, async (c) => {
  * Edit in Canva: Save folder to Canva's queue is parked (wrangler.jsonc), so /canva/save-folder answers 503.
  * Body: { section, kind: "assignment" | "document", parent, file }.
  */
+/**
+ * Files what Save to Canva just made (a picture's asset, or imported designs) in the student's Averages.io folder,
+ * making the folder when it isn't there. Best effort: without folder permission, or when Canva won't move it, the
+ * item stays where Canva put it (uploads, or the top level) and this answers null.
+ */
+async function fileInAppFolder(store: ReturnType<typeof canvaStore>, uid: string, itemIds: string[]): Promise<string | null> {
+  if (!itemIds.length) return null;
+  try {
+    await store.accessTokenWithScope(uid, FOLDER_READ_SCOPE);
+    const token = await store.accessTokenWithScope(uid, FOLDER_WRITE_SCOPE);
+    const folder = await appFolder(token);
+    for (const id of itemIds) await moveItem(token, id, folder);
+    return folder;
+  } catch (error) {
+    console.error("canva_app_folder_failed", error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
+
 app.post("/canva/save", requireSession, async (c) => {
   const blocked = canvaGuard(c) ?? notFromOurApp(c);
   if (blocked) return blocked;
@@ -2872,8 +2891,9 @@ app.post("/canva/save", requireSession, async (c) => {
     if (canvaAssetsEnabled(c.env) && isCanvaAsset(file.name)) {
       const token = await store.accessTokenWithScope(session.uid, ASSET_WRITE_SCOPE);
       const { bytes } = await downloadAttachment(file.downloadPath, session, MAX_IMPORT_BYTES);
-      await uploadAsset(token, file.name, bytes);
-      return c.json({ saved: "upload", name: file.name });
+      const asset = await uploadAsset(token, file.name, bytes);
+      const folder = await fileInAppFolder(store, session.uid, [asset.id]);
+      return c.json({ saved: "upload", name: file.name, ...(folder ? { folder } : {}) });
     }
     const token = await store.accessToken(session.uid);
     const { bytes, contentType } = await downloadAttachment(file.downloadPath, session, MAX_IMPORT_BYTES);
@@ -2888,7 +2908,8 @@ app.post("/canva/save", requireSession, async (c) => {
       designs = [found];
     }
     if (!designs.length) return c.json({ error: "canva_import_failed", name: file.name }, 422);
-    return c.json({ saved: "design", name: file.name, designs: designs.length });
+    const folder = await fileInAppFolder(store, session.uid, designs.map((d) => d.id));
+    return c.json({ saved: "design", name: file.name, designs: designs.length, ...(folder ? { folder } : {}) });
   } catch (error) {
     return canvaFailure(c, error, "canva_save_failed");
   }

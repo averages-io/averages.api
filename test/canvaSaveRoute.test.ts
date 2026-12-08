@@ -13,7 +13,9 @@ function check(name: string, actual: unknown, expected: unknown) {
 }
 const SECRET = "canva-save-route-secret";
 const PIC = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
-let scopes: string[] | null = ["design:content:write", "design:meta:read", "profile:read", "asset:read", "asset:write"];
+const ALL = ["design:content:write", "design:meta:read", "profile:read", "asset:read", "asset:write", "folder:read", "folder:write"];
+let scopes: string[] | null = ALL;
+let folderThere = false, moveRefused = false;
 let jobFails = "";
 const calls: { method: string; url: string; headers: Headers; body?: any }[] = [];
 const canvaStub = {
@@ -33,6 +35,9 @@ globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
   if (url.hostname === "api.schoology.com" && url.pathname.startsWith("/v1/attachment/5/")) return new Response(PIC, { headers: { "Content-Type": "image/jpeg", "Content-Length": String(PIC.byteLength) } });
   if (url.href === "https://api.canva.com/rest/v1/asset-uploads") return json({ job: { id: "J1", status: "in_progress" } });
   if (url.href === "https://api.canva.com/rest/v1/asset-uploads/J1") return json(jobFails ? { job: { id: "J1", status: "failed", error: { code: jobFails, message: "nope" } } } : { job: { id: "J1", status: "success", asset: { id: "A1", type: "image", name: "Summer day.jpg" } } });
+  if (url.pathname === "/rest/v1/folders/root/items") return json({ items: folderThere ? [{ type: "folder", folder: { id: "FAFold1", name: "Averages.io" } }, { type: "folder", folder: { id: "FAFother", name: "Averages.io old" } }] : [{ type: "folder", folder: { id: "FAFother", name: "School" } }] });
+  if (url.href === "https://api.canva.com/rest/v1/folders" && (init.method ?? "GET") === "POST") return json({ folder: { id: "FAFnew1", name: JSON.parse(String(init.body)).name } });
+  if (url.href === "https://api.canva.com/rest/v1/folders/move") return moveRefused ? json({ code: "permission_denied" }, 403) : new Response(null, { status: 204 });
   return json({ error: "unexpected " + url.href }, 500);
 }) as typeof fetch;
 
@@ -49,12 +54,28 @@ async function save(body: unknown) {
 console.log("\nPOST /canva/save: a picture attached to an assignment");
 {
   const r = await save({ section: "111", kind: "assignment", parent: "601", file: "5" });
-  check("200: saved to the uploads", [r.status, r.data], [200, { saved: "upload", name: "Summer day.jpg" }]);
+  check("200: saved, and filed in a new Averages.io folder", [r.status, r.data], [200, { saved: "upload", name: "Summer day.jpg", folder: "FAFnew1" }]);
+  const mk = calls.find((c) => c.url === "https://api.canva.com/rest/v1/folders" && c.method === "POST");
+  check("the folder was made at the top level, named Averages.io", JSON.parse(String(mk?.body)), { name: "Averages.io", parent_folder_id: "root" });
+  check("the picture was moved into it", JSON.parse(String(calls.find((c) => c.url.endsWith("/folders/move"))?.body)), { to_folder_id: "FAFnew1", item_id: "A1" });
   const up = calls.find((c) => c.url === "https://api.canva.com/rest/v1/asset-uploads")!;
   check("sent to Canva's asset upload, as the student, with the picture's bytes", [up.method, up.headers.get("Authorization"), up.headers.get("Content-Type"), new Uint8Array(up.body as ArrayBuffer).length], ["POST", "Bearer CANVA-TOKEN", "application/octet-stream", PIC.byteLength]);
   check("named in Asset-Upload-Metadata (base64)", atob(JSON.parse(up.headers.get("Asset-Upload-Metadata") ?? "{}").name_base64 ?? ""), "Summer day.jpg");
   check("then asked Canva how the upload went", calls.some((c) => c.url.endsWith("/asset-uploads/J1")), true);
   check("never imported as a design", calls.some((c) => c.url.includes("/imports")), false);
+}
+{
+  calls.length = 0; folderThere = true;
+  const r = await save({ section: "111", kind: "assignment", parent: "601", file: "5" });
+  check("the folder already there: used, not made again", [r.data.folder, calls.some((c) => c.url === "https://api.canva.com/rest/v1/folders" && c.method === "POST")], ["FAFold1", false]);
+  calls.length = 0; moveRefused = true;
+  const r2 = await save({ section: "111", kind: "assignment", parent: "601", file: "5" });
+  check("Canva won't move it: still saved (in the uploads), no folder", [r2.status, r2.data.saved, r2.data.folder], [200, "upload", undefined]);
+  moveRefused = false;
+  calls.length = 0; scopes = ALL.filter((x) => !x.startsWith("folder:"));
+  const r3 = await save({ section: "111", kind: "assignment", parent: "601", file: "5" });
+  check("no folder permission: still saved, no folder calls", [r3.status, r3.data.folder, calls.some((c) => c.url.includes("/folders"))], [200, undefined, false]);
+  scopes = ALL;
 }
 {
   scopes = ["design:content:write", "design:meta:read", "profile:read"];

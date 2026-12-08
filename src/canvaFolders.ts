@@ -128,6 +128,24 @@ export async function moveItem(token: string, itemId: string, toFolderId: string
   await res.body?.cancel().catch(() => {});
 }
 
+/** The folder Save to Canva files things in, at the top of the student's Canva Projects. */
+export const APP_FOLDER_NAME = "Averages.io";
+
+/** The id of the student's Averages.io folder: the one at the top level with that exact name, else a new one. */
+export async function appFolder(token: string): Promise<string> {
+  let continuation: string | undefined;
+  for (let page = 0; page < 3; page++) {
+    const { items, continuation: next } = await listFolderItems(token, "root", continuation);
+    const hit = items.find((it) => it.type === "folder" && it.name === APP_FOLDER_NAME);
+    if (hit) return hit.id;
+    if (!next) break;
+    continuation = next;
+  }
+  const made = await createFolder(token, APP_FOLDER_NAME, "root");
+  if (!FOLDER_ID_RE.test(made.id)) throw new CanvaError("canva_folder_failed", 502);
+  return made.id;
+}
+
 /* ── routes ────────────────────────────────────────────────────────── */
 
 function failure(c: C, error: unknown, fallback: string) {
