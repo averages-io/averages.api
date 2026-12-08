@@ -73,6 +73,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (under(path, "/data")) return RATE_RULES.data;
   if (under(path, "/account")) return method === "GET" ? RATE_RULES.data : RATE_RULES.send;
   if (under(path, "/submit")) return RATE_RULES.submit;
+  if (under(path, "/comments")) return method === "POST" ? RATE_RULES.send : RATE_RULES.data;
   if (under(path, "/push")) return method === "GET" && path === "/push/config" ? null : RATE_RULES.push;
   if (method === "GET" && /^\/canva\/exports\/[^/]+$/.test(path)) return RATE_RULES.canvaPoll;
   if (method === "GET" && /^\/canva\/save-folder\/[^/]+$/.test(path)) return RATE_RULES.canvaPoll;

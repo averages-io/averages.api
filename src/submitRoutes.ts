@@ -97,9 +97,9 @@ const MAX_PEOPLE = 8;
  * Names and photos for the people who commented, by Schoology's GET /users/{id} (a student may read
  * a teacher's). Anyone it won't answer for is left out; the app shows them as "Your teacher".
  */
-async function commenters(session: SessionData, uids: string[]): Promise<Record<string, { name: string; photo: string }>> {
+export async function commenters(session: SessionData, uids: string[], max = MAX_PEOPLE): Promise<Record<string, { name: string; photo: string }>> {
   const out: Record<string, { name: string; photo: string }> = {};
-  await Promise.all([...new Set(uids)].filter((id) => ID_RE.test(id)).slice(0, MAX_PEOPLE).map(async (id) => {
+  await Promise.all([...new Set(uids)].filter((id) => ID_RE.test(id)).slice(0, max).map(async (id) => {
     const u: any = await schoologyGet(`/users/${id}`, session).catch(() => null);
     if (!u || String(u.uid ?? u.id ?? "") !== id) return;
     const name = Array.from(toPlainText(u.name_display ?? "") || toPlainText(`${u.name_first ?? ""} ${u.name_last ?? ""}`)).slice(0, 120).join("").trim();

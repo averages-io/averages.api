@@ -365,6 +365,25 @@ console.log("\nlocked work and submission comments");
   check("no comments: empty", none.data.comments, []);
 }
 
+console.log("\nclass comments");
+{
+  const detail = await call(`/data/assignment?section=${ENG}&id=${ESSAY}`, { cookie });
+  check("comments are on for the essay", detail.data.comments, true);
+  const first = await call(`/comments/assignment?section=${ENG}&id=${ESSAY}&tz=${TZ}`, { cookie });
+  check("a classmate's question and the teacher's reply under it", [first.res.status, first.data.comments.map((c: any) => [c.mine, c.parent === "" ? "top" : "reply", c.text])], [200, [[false, "top", "Does the 800 to 1200 words include the works cited page?"], [false, "reply", "No, just the essay itself."]]]);
+  check("their names come along", Object.values(first.data.people).map((p: any) => p.name).length, 2);
+  const top = first.data.comments[0].id;
+  const reply = await call(`/comments/assignment?tz=${TZ}`, { cookie, json: { section: ENG, id: ESSAY, text: "Thanks, that helps!", parent: top } });
+  check("replying", [reply.res.status, reply.data.ok, reply.data.comment.mine, reply.data.comment.parent], [200, true, true, top]);
+  const own = await call(`/comments/assignment?tz=${TZ}`, { cookie, json: { section: ENG, id: ESSAY, text: "Can we use first person?" } });
+  check("a new comment", [own.res.status, own.data.comment.parent], [200, ""]);
+  const after = await call(`/comments/assignment?section=${ENG}&id=${ESSAY}`, { cookie });
+  check("both show, in order", after.data.comments.map((c: any) => [c.mine, c.parent === top ? "reply" : c.parent ? "?" : "top"]), [[false, "top"], [false, "reply"], [true, "reply"], [true, "top"]]);
+  check("empty: refused", (await call("/comments/assignment", { cookie, json: { section: ENG, id: ESSAY, text: "  " } })).data.error, "empty_comment");
+  check("bad parent: refused", (await call("/comments/assignment", { cookie, json: { section: ENG, id: ESSAY, text: "hi", parent: "../1" } })).data.error, "bad_request");
+  check("none yet: empty", (await call(`/comments/assignment?section=${ALG}&id=7100000207`, { cookie })).data.comments, []);
+}
+
 console.log("\nwhat was turned in (Files page, 2026-10-09)");
 {
   const { res, data } = await call("/data/submissions", { cookie });

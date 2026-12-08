@@ -202,6 +202,7 @@ import type { PushStore } from "./pushStore.ts";
 import { pushConfigured } from "./pushStore.ts";
 import { forgetPush, pushRoutes } from "./push.ts";
 import { submitRoutes } from "./submitRoutes.ts";
+import { commentsRoutes } from "./comments.ts";
 import { addSharedPhotos, deleteAllMedia, mediaRoutes, syncShareSections, type MediaBucket } from "./media.ts";
 import {
   adaptHistory,
@@ -3535,6 +3536,7 @@ app.route("/media", mediaRoutes({
 }) as any);
 
 app.route("/submit", submitRoutes({ requireSession, fromOurApp: notFromOurApp }));
+app.route("/comments", commentsRoutes({ requireSession, fromOurApp: notFromOurApp }));
 app.route(
   "/canva",
   canvaExportRoutes({

@@ -10,6 +10,7 @@ import {
   SEED_THREADS,
   SEEDED_REVISIONS,
   SEEDED_SUBMISSION_COMMENTS,
+  SEEDED_CLASS_COMMENTS,
   STUDENT,
   makePdf,
   titrationPng,
@@ -67,6 +68,8 @@ const state = {
   uploads: new Map<string, { filename: string; filesize: number; md5: string; uploaded: boolean; at: number; bytes?: Uint8Array }>(),
   /** Comments the reviewer added to their own turn-ins (a file turn-in's description), oldest first. */
   comments: [] as { section: string; assignment: string; id: number; comment: string; created: number }[],
+  /** Class comments the reviewer added under assignments, oldest first. */
+  classComments: [] as { section: string; assignment: string; id: number; comment: string; parent: string; created: number }[],
   /** Turned-in revisions, oldest first. */
   revisions: [] as { section: string; assignment: string; raw: Raw }[],
   nextThread: 7800000100,
@@ -87,6 +90,7 @@ export function resetSandbox(): void {
   state.uploads.clear();
   state.revisions = [];
   state.comments = [];
+  state.classComments = [];
 }
 
 function keep<T>(list: T[], item: T): void {
@@ -208,7 +212,7 @@ function assignmentJson(s: SectionDef, a: AssignmentDef, now: number, withAttach
     is_final: "0",
     show_comments: "1",
     allow_dropbox: a.dropbox ? "1" : "0",
-    allow_discussion: a.type === "discussion" ? "1" : "0",
+    allow_discussion: "1", // Schoology's default: the class comments box is on
     published: "1",
     type: a.type,
     grade_item_id: a.id,
@@ -575,6 +579,17 @@ function submissionComments(s: SectionDef, a: AssignmentDef, now: number): Respo
   return json(200, { comment: all, total: all.length });
 }
 
+/** The class comments under an assignment: the seeded ones (classmates and the teacher), then the reviewer's. */
+function classComments(s: SectionDef, a: AssignmentDef, now: number): Response {
+  const who = (w: string) => (w === "teacher" ? s.teacher.uid : CLASSMATES.find((m) => m.first === w)?.uid ?? s.teacher.uid);
+  const seeded = SEEDED_CLASS_COMMENTS.filter((c) => c.section === s.id && c.assignment === a.id)
+    .map((c) => ({ id: c.id, uid: who(c.who), comment: c.text, parent_id: c.parent ?? "0", created: unix(now - c.hoursAgo * HOUR), status: "1" }));
+  const mine = state.classComments.filter((c) => c.section === s.id && c.assignment === a.id)
+    .map((c) => ({ id: String(c.id), uid: REVIEW_UID, comment: c.comment, parent_id: c.parent || "0", created: String(c.created), status: "1" }));
+  const all = [...seeded, ...mine];
+  return json(200, { comment: all, total: all.length });
+}
+
 /* ── The router ────────────────────────────────────────────────────────── */
 
 const truthy = (v: string | null) => v !== null && v !== "" && v !== "0" && v !== "false";
@@ -653,6 +668,10 @@ function get(path: string[], url: URL, now: number): Response {
     if (!s) return notFound();
     if (sub === "assignments" && path.length === 3) {
       return json(200, { assignment: s.assignments.map((a) => assignmentJson(s, a, now, withAttachments)), total: s.assignments.length });
+    }
+    if (sub === "assignments" && path.length === 5 && extra === "comments") {
+      const a = assignmentIn(s, subId);
+      return a ? classComments(s, a, now) : notFound();
     }
     if (sub === "assignments" && path.length === 4) {
       const a = assignmentIn(s, subId);
@@ -756,6 +775,17 @@ function post(path: string[], body: unknown, now: number): Response {
     const a = s ? assignmentIn(s, path[3]) : null;
     if (!s || !a) return notFound();
     return submit(s, a, path[4], parsed, now);
+  }
+  if (path[0] === "sections" && path[2] === "assignments" && path.length === 5 && path[4] === "comments") {
+    const s = sectionById(path[1]);
+    const a = s ? assignmentIn(s, path[3]) : null;
+    if (!s || !a) return notFound();
+    const text = parsed && typeof parsed.comment === "string" ? parsed.comment.trim() : "";
+    if (!text || text.length > 4000) return json(400, { error: "Comment required" });
+    const parent = parsed && /^\d+$/.test(String(parsed.parent_id ?? "")) ? String(parsed.parent_id) : "";
+    const row = { section: String(path[1]), assignment: String(path[3]), id: state.nextComment++, comment: text, parent, created: Math.floor(now / 1000) };
+    keep(state.classComments, row);
+    return json(201, { id: String(row.id), uid: REVIEW_UID, comment: row.comment, parent_id: parent || "0", created: unix(now), status: "1" });
   }
   if (path[0] === "sections" && path[2] === "submissions" && path.length === 6 && path[5] === "comments") {
     const s = sectionById(path[1]);

@@ -43,7 +43,7 @@ async function call(method: string, path: string, o: { cookie?: string; origin?:
 
 /* ── Every route, read from the source, so a new one is covered the day it's added ── */
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
-const MOUNT: Record<string, string> = { "push.ts": "/push", "billingRoutes.ts": "/billing", "calendar.ts": "/calendar", "media.ts": "/media", "submitRoutes.ts": "/submit", "canvaExport.ts": "/canva", "canvaFolders.ts": "/canva" };
+const MOUNT: Record<string, string> = { "push.ts": "/push", "billingRoutes.ts": "/billing", "calendar.ts": "/calendar", "media.ts": "/media", "submitRoutes.ts": "/submit", "comments.ts": "/comments", "canvaExport.ts": "/canva", "canvaFolders.ts": "/canva" };
 const routes: [string, string][] = [];
 for (const f of readdirSync(SRC)) {
   if (!f.endsWith(".ts")) continue;

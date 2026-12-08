@@ -397,6 +397,12 @@ export const SCHOOL_EVENTS: { id: string; title: string; description: string; st
 ];
 
 /** Submissions already on file, so a history isn't empty before the reviewer tries it. */
+/** Class comments under an assignment (everyone in the class sees them). `who`: "teacher" or a classmate's first name. */
+export const SEEDED_CLASS_COMMENTS: { section: string; assignment: string; id: string; who: string; hoursAgo: number; text: string; parent?: string }[] = [
+  { section: "7000000003", assignment: "7100000307", id: "7970000001", who: "Maya", hoursAgo: 30, text: "Does the 800 to 1200 words include the works cited page?" },
+  { section: "7000000003", assignment: "7100000307", id: "7970000002", who: "teacher", hoursAgo: 28, text: "No, just the essay itself.", parent: "7970000001" },
+];
+
 /** A teacher's comment on a seeded turn-in (Schoology's submission comments), oldest first. */
 export const SEEDED_SUBMISSION_COMMENTS: { section: string; assignment: string; id: string; daysAgo: number; text: string }[] = [
   { section: "7000000001", assignment: "7100000105", id: "7960000001", daysAgo: 8, text: "Got it, thanks. Check the units in your second table before the next lab." },

@@ -308,7 +308,7 @@ export interface SubmissionComment {
 }
 
 /** A comment as plain text with its line breaks kept (Schoology may send plain text or a little HTML). */
-function commentText(value: unknown): string {
+export function commentText(value: unknown): string {
   const html = String(value ?? "").slice(0, 100_000).replace(/\r\n?/g, "\n").replace(/<\s*(br|\/p|\/div|\/li)\b[^<>]*>/gi, "\n");
   return decodeEntities(html.replace(/<[^<>]*>/g, ""))
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
@@ -416,7 +416,7 @@ function revisionFiles(rev: Raw): Revision["files"] {
 }
 
 /** Schoology's seconds (number or numeric string) as ms; tolerates ms. */
-function epochMs(value: unknown): number {
+export function epochMs(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n > 1e12 ? Math.floor(n) : Math.floor(n * 1000);
