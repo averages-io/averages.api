@@ -87,9 +87,17 @@ export const dohKey: KeyLookup = async (name) => {
   return txt.find((t) => /(^|;)\s*p=/.test(t)) ?? null;
 };
 
-/** Whether the message carries a valid DKIM signature from `domain` (or one of its subdomains) covering From. */
+/**
+ * Headers an email may have only once (RFC 5322). A second copy is refused: a signature covers the last one (read
+ * from the bottom up), while the sender and subject are read from the first, so an extra From or Subject added on top
+ * of a signed averages.io email would otherwise go out to every student under an allowed sender's name.
+ */
+export const ONCE_HEADERS = ["from", "sender", "reply-to", "to", "cc", "subject", "date", "message-id", "mime-version", "content-type", "content-transfer-encoding"];
+
+/** Whether the message carries a valid DKIM signature from `domain` (or one of its subdomains) covering From and Subject. */
 export async function dkimPasses(raw: string, domain: string, lookup: KeyLookup = dohKey, now = Date.now()): Promise<{ pass: boolean; why: string }> {
   const { headers, body } = splitMessage(raw);
+  if (ONCE_HEADERS.some((n) => headers.filter((h) => h.name === n).length > 1)) return { pass: false, why: "duplicate_header" };
   const sigs = headers.filter((h) => h.name === "dkim-signature");
   if (!sigs.length) return { pass: false, why: "no_signature" };
   let why = "no_signature_from_domain";
@@ -102,6 +110,8 @@ export async function dkimPasses(raw: string, domain: string, lookup: KeyLookup 
     if (t.x && Number(t.x) * 1000 < now) { why = "expired"; continue; }
     const signed = t.h.toLowerCase().split(":").filter(Boolean);
     if (!signed.includes("from")) { why = "from_not_signed"; continue; }
+    // the subject goes out to every student as written, so it has to be the one that was signed too
+    if (headers.some((h) => h.name === "subject") && !signed.includes("subject")) { why = "subject_not_signed"; continue; }
     const [hc, bc] = (t.c ?? "simple/simple").toLowerCase().split("/");
     const hRelaxed = hc === "relaxed", bRelaxed = (bc ?? "simple") === "relaxed";
     if (await sha256b64(canonBody(body, bRelaxed)) !== t.bh) { why = "body_changed"; continue; }

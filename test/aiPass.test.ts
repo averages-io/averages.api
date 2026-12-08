@@ -3,7 +3,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/aiPass.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { boxesFor, keepSchoolDates, makePass, makeToolToken, mayUse, openPass, openToolToken } from "../src/aiPass.ts";
+import { boxesFor, keepSchoolDates, keptTotal, makePass, makeToolToken, mayUse, noteRead, noteUse, OUTPUTS_ALL_MAX, OUTPUTS_MAX, openPass, openToolToken, outputData } from "../src/aiPass.ts";
 import { forgetAllReads, gatedCreds, READS, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
 import { traceLines } from "../src/askTools.ts";
 import { cmd, parseLine, readCmd, toolCmd } from "../src/shellCmd.ts";
@@ -243,6 +243,20 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   check("refused by the API: the command, then the 403", [s2?.run, s2?.out], ["$ use find_assignments", ['403 Access denied ("Read your assignments" is off in Ask A.I. settings, so nothing was read)']]);
   check("the refusal's reply is the API's own", [s2?.res?.[0]?.status, JSON.parse(s2?.res?.[0]?.body ?? "{}")], [403, { error: "access_denied", off: ["assignments"] }]);
   check("no assignments were read from Schoology", fetched.filter((f) => f.includes("/assignments")), []);
+}
+
+console.log("\nwhat a pass keeps in memory");
+{
+  // replies are kept for `ls /ai/outputs` up to OUTPUTS_MAX per question and OUTPUTS_ALL_MAX for every question together
+  const big = { assignment: [{ title: "x".repeat(60_000) }] };
+  const row = noteUse("mem-a", "use find_assignments", true);
+  for (let i = 0; i < 6; i++) noteRead("mem-a", row, `dir /schoology/sections/1/assignments page=${i}`, big);
+  const kept = outputData("mem-a")[0];
+  check("one question keeps at most OUTPUTS_MAX of replies (the rest are counted, not kept)", [OUTPUTS_MAX <= 200_000, kept.got.length, JSON.stringify(kept.got).length <= OUTPUTS_MAX + 2000], [true, 3, true]);
+  const before = keptTotal();
+  for (let p = 0; p < 60; p++) { const r = noteUse("mem-" + p, "use find_assignments", true); for (let i = 0; i < 3; i++) noteRead("mem-" + p, r, "dir /schoology/sections/1/assignments", big); }
+  check("every question together stays under OUTPUTS_ALL_MAX", [keptTotal() <= OUTPUTS_ALL_MAX, keptTotal() > before], [true, true]);
+  check("past the total, a lookup's line is still kept", outputData("mem-59")[0]?.lookup, "find_assignments");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

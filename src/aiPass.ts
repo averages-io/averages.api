@@ -96,8 +96,15 @@ export const allowedBoxes = (choice: AskChoice | null): Box[] => (choice?.on ? c
 
 type Got = { cmd: string; data: unknown };
 type Row = { line: string; ok: boolean; reads: number; answered?: boolean; got: Got[] };
-/** The most data one pass keeps for `ls /ai/outputs`, in characters of JSON: past it, a read is counted but not kept. */
-export const OUTPUTS_MAX = 2_000_000;
+/**
+ * The most data one pass keeps for `ls /ai/outputs`, in characters of JSON: past it, a read is counted but not kept.
+ * It's held in this Worker copy's memory (128 MB in all, shared by every request it serves), so it stays small, and
+ * OUTPUTS_ALL_MAX caps every pass together: when many questions run at once, the replies stop being kept (each
+ * lookup's line still is) rather than the Worker running out of memory and failing every request on it.
+ */
+export const OUTPUTS_MAX = 200_000;
+export const OUTPUTS_ALL_MAX = 8_000_000;
+let keptAll = 0;
 const LOG = new Map<string, { exp: number; rows: Row[]; sent: number; size: number; school?: unknown[] }>();
 /** The school calendar dates the app sent with the question, kept for this pass only (`dir /calendar/school`). */
 export const keepSchoolDates = (passId: string, dates: unknown[]) => { logOf(passId).school = dates; };
@@ -108,7 +115,7 @@ export const SH_PER_PASS = 200;
 export const countCommand = (passId: string) => ++logOf(passId).sent <= SH_PER_PASS;
 const logOf = (passId: string) => {
   const now = Date.now();
-  for (const [k, v] of LOG) if (v.exp < now) LOG.delete(k);
+  for (const [k, v] of LOG) if (v.exp < now) { keptAll = Math.max(0, keptAll - v.size); LOG.delete(k); }
   let l = LOG.get(passId);
   if (!l) { l = { exp: now + PASS_TTL * 1000, rows: [], sent: 0, size: 0 }; LOG.set(passId, l); }
   return l;
@@ -130,8 +137,9 @@ export function noteRead(passId: string, row: number, cmd?: string, data?: unkno
 }
 const keep = (l: { size: number }, r: Row, cmd: string, data: unknown) => {
   const n = JSON.stringify(data ?? null).length;
-  if (l.size + n > OUTPUTS_MAX) return;
+  if (l.size + n > OUTPUTS_MAX || keptAll + n > OUTPUTS_ALL_MAX) return;
   l.size += n;
+  keptAll += n;
   r.got.push({ cmd, data });
 };
 /** Each lookup run under a pass, and what it got: Schoology's replies as they came (or the API's own answer). */
@@ -139,6 +147,8 @@ export function outputData(passId: string): { lookup: string; status: string; go
   return (LOG.get(passId)?.rows ?? []).map((r) => ({ lookup: r.line, status: !r.ok ? "403 Access denied" : r.answered ? "answered" : "granted", got: r.got }));
 }
 /** One line per lookup: `find_assignments class="Spanish 2A"  granted · 3 reads`, `get_gpa  403 Access denied`. */
+/** For tests: how much every pass keeps together, in characters. */
+export const keptTotal = () => keptAll;
 export function outputRows(passId: string): string[] {
   return (LOG.get(passId)?.rows ?? []).map((r) => `${r.line}  ${!r.ok ? "403 Access denied" : r.answered ? "answered" : `granted · ${r.reads} ${r.reads === 1 ? "read" : "reads"}`}`);
 }

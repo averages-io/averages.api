@@ -54,7 +54,10 @@ check("folded and spaced headers (relaxed)", await dkimPasses(sign(["From:   Hel
 check("a changed body", await dkimPasses(sign(HEAD(), BODY).replace("fixed", "broke"), "averages.io", lookup), { pass: false, why: "body_changed" });
 check("a changed From", await dkimPasses(sign(HEAD(), BODY).replace("From: Averages.io Help <help@averages.io>", "From: Averages.io Help <martin.volkov@averages.io>"), "averages.io", lookup), { pass: false, why: "bad_signature" });
 check("a changed subject", await dkimPasses(sign(HEAD(), BODY).replace("Subject: Account notice", "Subject: Click this"), "averages.io", lookup), { pass: false, why: "bad_signature" });
-check("a second From added on top (the signed one is the last)", await dkimPasses("From: evil <help@averages.io>\r\n" + sign(HEAD(), BODY), "averages.io", lookup), { pass: true, why: "ok" });
+check("a second From added on top of a signed email: refused", await dkimPasses("From: evil <help@averages.io>\r\n" + sign(HEAD(), BODY), "averages.io", lookup), { pass: false, why: "duplicate_header" });
+check("a second Subject added on top: refused", await dkimPasses("Subject: Click this\r\n" + sign(HEAD(), BODY), "averages.io", lookup), { pass: false, why: "duplicate_header" });
+check("a second Content-Type added on top: refused", await dkimPasses("Content-Type: text/html\r\n" + sign(HEAD(), BODY), "averages.io", lookup), { pass: false, why: "duplicate_header" });
+check("Subject not signed", await dkimPasses(sign(HEAD(), BODY, { h: "from:to" }), "averages.io", lookup), { pass: false, why: "subject_not_signed" });
 check("signed by another domain", await dkimPasses(sign(HEAD(), BODY, { d: "evil.example" }), "averages.io", lookup), { pass: false, why: "no_signature_from_domain" });
 check("signed with a key that isn't published there", await dkimPasses(sign(HEAD(), BODY, { s: "other" }), "averages.io", lookup), { pass: false, why: "bad_signature" });
 check("a selector with no key", await dkimPasses(sign(HEAD(), BODY, { s: "nokey" }), "averages.io", lookup), { pass: false, why: "no_key" });
@@ -111,6 +114,9 @@ function incoming(raw: string, to = "students@averages.io") {
   check("a forged From (no signature): dropped, nothing sent back", [await handleListEmail(x.msg, ENV, lookup), started.length, sent.length, x.rejected], ["dkim_no_signature", 2, 0, []]);
   x = incoming(sign(HEAD("someone@averages.io"), BODY));
   check("an averages.io address that isn't allowed: dropped", [await handleListEmail(x.msg, ENV, lookup), started.length], ["sender_not_allowed", 2]);
+  // another averages.io email (signed, from an address that isn't allowed) with an allowed From and a new Subject put on top
+  x = incoming("From: Averages.io Help <help@averages.io>\r\nSubject: Read this now\r\n" + sign(HEAD("no-reply@averages.io", "Your code is 123456"), BODY));
+  check("a signed email replayed under an allowed sender's name: dropped", [await handleListEmail(x.msg, ENV, lookup), started.length, sent.length], ["dkim_duplicate_header", 2, 0]);
   x = incoming(sign(HEAD("Sam <sam@gmail.com>"), BODY, { d: "gmail.com" }));
   check("another domain: dropped", [await handleListEmail(x.msg, { ...ENV, STUDENTS_LIST_SENDERS: "help@averages.io" }, lookup), started.length], ["sender_not_allowed", 2]);
   x = incoming(sign(HEAD(), BODY), "other@averages.io");
