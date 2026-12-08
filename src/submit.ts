@@ -327,6 +327,8 @@ export function adaptSubmissionComment(raw: unknown, me: string, tz: string): Su
   const text = Array.from(commentText(c.comment)).slice(0, 4000).join("");
   const files = rawRevisionFiles(c).length;
   if (!text && !files) return null;
+  // Schoology adds "Revision 1 submitted" under the student's name with each turn-in; the app shows versions itself
+  if (uid === me && !files && /^Revision \d+ submitted$/.test(text)) return null;
   const created = epochMs(c.created);
   return { id, uid, mine: uid === me, created, when: created ? formatWhen(created, tz) : "", text, ...(files ? { files } : {}) };
 }
