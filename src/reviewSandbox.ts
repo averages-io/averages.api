@@ -9,6 +9,7 @@ import {
   SECTIONS,
   SEED_THREADS,
   SEEDED_REVISIONS,
+  SEEDED_SUBMISSION_COMMENTS,
   STUDENT,
   makePdf,
   titrationPng,
@@ -213,7 +214,7 @@ function assignmentJson(s: SectionDef, a: AssignmentDef, now: number, withAttach
     grade_item_id: a.id,
     available: "1",
     completed: a.graded ? "1" : "0",
-    dropbox_locked: "0",
+    dropbox_locked: a.locked ? "1" : "0",
     folder_id: a.folder ?? "0",
     assignment_type: "basic",
     count_in_grade: "1",
@@ -541,6 +542,7 @@ function putUpload(fileId: string, body: unknown): Response {
 
 function submit(s: SectionDef, a: AssignmentDef, kind: string, body: Raw | null, now: number): Response {
   if (!a.dropbox) return json(403, { error: "This assignment does not accept submissions" });
+  if (a.locked) return json(403, { error: "This assignment is locked" });
   const dueMs = a.due ? schoologyLocalMs(wall(a.due, now), SANDBOX_ZONE) : null;
   const raw: Raw = { revision_id: String(state.nextRevision++), uid: REVIEW_UID, created: unix(now), late: dueMs !== null && dueMs < now ? 1 : 0, draft: 0 };
   if (kind === "file") {
@@ -561,6 +563,16 @@ function submit(s: SectionDef, a: AssignmentDef, kind: string, body: Raw | null,
 function history(s: SectionDef, a: AssignmentDef, now: number): Response {
   const mine = state.revisions.filter((r) => r.section === s.id && r.assignment === a.id).map((r) => r.raw);
   return json(200, { revision: [...seededRevisions(s.id, a.id, now), ...mine] });
+}
+
+/** The comments on the reviewer's turn-in: the teacher's seeded ones, then whatever the reviewer added. */
+function submissionComments(s: SectionDef, a: AssignmentDef, now: number): Response {
+  const seeded = SEEDED_SUBMISSION_COMMENTS.filter((c) => c.section === s.id && c.assignment === a.id)
+    .map((c) => ({ id: c.id, uid: s.teacher.uid, comment: c.text, created: unix(now - c.daysAgo * DAY), status: "1" }));
+  const mine = state.comments.filter((c) => c.section === s.id && c.assignment === a.id)
+    .map((c) => ({ id: String(c.id), uid: REVIEW_UID, comment: c.comment, created: String(c.created), status: "1" }));
+  const all = [...seeded, ...mine];
+  return json(200, { comment: all, total: all.length });
 }
 
 /* ── The router ────────────────────────────────────────────────────────── */
@@ -680,6 +692,10 @@ function get(path: string[], url: URL, now: number): Response {
     if (sub === "submissions" && path.length === 5 && extra) {
       const a = assignmentIn(s, subId);
       return a ? history(s, a, now) : notFound();
+    }
+    if (sub === "submissions" && path.length === 6 && path[4] === REVIEW_UID && path[5] === "comments") {
+      const a = assignmentIn(s, subId);
+      return a ? submissionComments(s, a, now) : notFound();
     }
     return notFound();
   }

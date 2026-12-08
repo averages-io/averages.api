@@ -279,8 +279,67 @@ export function cleanDescription(value: unknown): string | null {
  * isn't in its docs. So the route treats a failure here as "the files are
  * in, the description isn't", never as a failed turn-in.
  */
-export async function commentOnSubmission(creds: Credentials, section: string, assignment: string, uid: string, text: string): Promise<void> {
-  await schoologyPostJson(`/sections/${section}/submissions/${assignment}/${uid}/comments`, creds, { comment: text });
+export async function commentOnSubmission(creds: Credentials, section: string, assignment: string, uid: string, text: string): Promise<any> {
+  const { json } = await schoologyPostJson(`/sections/${section}/submissions/${assignment}/${uid}/comments`, creds, { comment: text });
+  return json;
+}
+
+/** Most comments one assignment's activity shows. */
+export const MAX_COMMENTS = 100;
+
+/** The comments on this student's submission. */
+export async function getSubmissionComments(creds: Credentials, section: string, assignment: string, uid: string): Promise<any> {
+  return schoologyGet(`/sections/${section}/submissions/${assignment}/${uid}/comments`, creds, { limit: MAX_COMMENTS });
+}
+
+/** One comment on a submission, for the app. `mine`: the student wrote it (the app shows their own name and photo). */
+export interface SubmissionComment {
+  id: string;
+  uid: string;
+  mine: boolean;
+  /** Epoch ms (0 when Schoology didn't say). */
+  created: number;
+  /** "Oct 6, 2:05 PM" in the student's time zone. */
+  when: string;
+  /** Plain text, line breaks kept, at most 4000 characters. */
+  text: string;
+  /** How many files are attached to it (they open on Schoology). Only sent when there are some. */
+  files?: number;
+}
+
+/** A comment as plain text with its line breaks kept (Schoology may send plain text or a little HTML). */
+function commentText(value: unknown): string {
+  const html = String(value ?? "").slice(0, 100_000).replace(/\r\n?/g, "\n").replace(/<\s*(br|\/p|\/div|\/li)\b[^<>]*>/gi, "\n");
+  return decodeEntities(html.replace(/<[^<>]*>/g, ""))
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+    .split("\n").map((l) => l.replace(/\s+/g, " ").trim()).join("\n")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** One comment, or null when it has no usable id or author, was removed, or has neither text nor files. */
+export function adaptSubmissionComment(raw: unknown, me: string, tz: string): SubmissionComment | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Raw;
+  const id = String(c.id ?? "");
+  const uid = String(c.uid ?? "");
+  if (!ID_RE.test(id) || !(ID_RE.test(uid) || uid === me)) return null;
+  if (c.status !== undefined && c.status !== null && String(c.status) === "0") return null;
+  const text = Array.from(commentText(c.comment)).slice(0, 4000).join("");
+  const files = rawRevisionFiles(c).length;
+  if (!text && !files) return null;
+  const created = epochMs(c.created);
+  return { id, uid, mine: uid === me, created, when: created ? formatWhen(created, tz) : "", text, ...(files ? { files } : {}) };
+}
+
+/** The comments for the app, oldest first, at most MAX_COMMENTS (the newest ones). */
+export function adaptSubmissionComments(payload: unknown, me: string, tz: string): SubmissionComment[] {
+  const out: SubmissionComment[] = [];
+  for (const raw of listOf(payload, "comment")) {
+    const c = adaptSubmissionComment(raw, me, tz);
+    if (c && !out.some((x) => x.id === c.id)) out.push(c);
+  }
+  out.sort((a, b) => a.created - b.created || Number(a.id) - Number(b.id));
+  return out.slice(-MAX_COMMENTS);
 }
 
 /** Step 3: hand the uploaded files in. */

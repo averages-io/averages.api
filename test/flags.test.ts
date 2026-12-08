@@ -78,6 +78,8 @@ const OFF = (k: string) => ({ ...ENV, FLAGS: flags({ [k]: false }) });
 check("messages off → 503 feature_off", await json(await call("/messages", OFF("messaging-features"))), [503, { error: "feature_off", feature: "messaging-features" }]);
 check("turn in off → /submit/text 503", (await call("/submit/text", OFF("turnin-feature"), { method: "POST" })).status, 503);
 check("turn in off → /submit/history still answers (401 without a session)", (await call("/submit/history", OFF("turnin-feature"))).status, 401);
+check("turn in off → /submit/comments still answers (401 without a session)", (await call("/submit/comments", OFF("turnin-feature"))).status, 401);
+check("turn in off → POST /submit/comment 503", (await call("/submit/comment", OFF("turnin-feature"), { method: "POST" })).status, 503);
 check("/data/submissions and /data/submission-file need no switch", [featureForRoute("GET", "/data/submissions"), featureForRoute("GET", "/data/submission-file"), featureForRoute("GET", "/data/files")], [[], [], []]);
 check("turn in off → /data/submissions still answers (401 without a session)", (await call("/data/submissions", OFF("turnin-feature"))).status, 401);
 check("on: the route runs as before (401 without a session)", (await call("/messages", ENV)).status, 401);

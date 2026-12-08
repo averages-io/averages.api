@@ -729,10 +729,12 @@ export function adaptAssignments(
         id: String(assignment?.id ?? ""),
         ...(isOutsideTool(assignment) ? { outside: true } : {}),
         ...(["0", 0, false, "false"].includes(assignment?.allow_dropbox) ? { noDropbox: true } : {}),
+        // the teacher locked submissions: the work stays visible, but Schoology takes no new versions
+        ...(!["0", 0, false, "false"].includes(assignment?.allow_dropbox) && ["1", 1, true, "true"].includes(assignment?.dropbox_locked) ? { locked: true } : {}),
       };
 
       if (dayIn(dueMs, tz) === today) {
-        TODAY.push({ title: item.title, courseId, id: item.id, ...(item.outside ? { outside: true } : {}), ...(item.noDropbox ? { noDropbox: true } : {}) });
+        TODAY.push({ title: item.title, courseId, id: item.id, ...(item.outside ? { outside: true } : {}), ...(item.noDropbox ? { noDropbox: true } : {}), ...(item.locked ? { locked: true } : {}) });
       }
 
       // "Completed" is deliberately not inferred here — Schoology reports

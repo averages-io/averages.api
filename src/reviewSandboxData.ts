@@ -40,6 +40,8 @@ export interface AssignmentDef {
   due?: DueSpec;
   /** Takes a turned-in file or text (Schoology's dropbox). */
   dropbox?: boolean;
+  /** The teacher locked submissions (Schoology's dropbox_locked): it stays visible, new versions are refused. */
+  locked?: boolean;
   files?: string[];
   links?: { title: string; url: string }[];
   folder?: string;
@@ -302,7 +304,7 @@ export const SECTIONS: SectionDef[] = [
       { id: "7100000301", title: "Reading Journal 1", type: "assignment", category: 2, maxPoints: 50, description: "Chapters 1-2 reflections.", graded: { earned: 44, daysAgo: 37 }, dropbox: true },
       { id: "7100000302", title: "Vocabulary Quiz", type: "assessment", category: 2, maxPoints: 50, description: "Words from chapters 1-3.", graded: { earned: 41, daysAgo: 28 } },
       { id: "7100000303", title: "Chapter 3 Discussion", type: "discussion", category: 1, maxPoints: 100, description: "Why does Candy agree to let Carlson shoot his dog?", graded: { earned: 79, daysAgo: 20 } },
-      { id: "7100000304", title: "Essay Draft", type: "assignment", category: 0, maxPoints: 100, description: "First draft of your persuasive essay.", graded: { earned: 76, daysAgo: 11 }, dropbox: true },
+      { id: "7100000304", title: "Essay Draft", type: "assignment", category: 0, maxPoints: 100, description: "First draft of your persuasive essay.", graded: { earned: 76, daysAgo: 11 }, dropbox: true, locked: true },
       { id: "7100000305", title: "Grammar Check", type: "assessment", category: 2, maxPoints: 100, description: "Commas, semicolons and run-ons.", graded: { earned: 73, daysAgo: 2 } },
       { id: "7100000306", title: "Chapter 6 Discussion", type: "discussion", category: 1, maxPoints: 20, description: "Is the ending of the novel inevitable? Reply to two classmates.", due: [-3, 23, 59] },
       { id: "7100000307", title: "Persuasive Essay: Final Draft", type: "assignment", category: 0, maxPoints: 100, description: "<p>Revise your draft using my comments and the rubric (attached). 800-1200 words, MLA format.</p>", due: [5, 23, 59], dropbox: true, files: ["7400000007"] },
@@ -395,6 +397,11 @@ export const SCHOOL_EVENTS: { id: string; title: string; description: string; st
 ];
 
 /** Submissions already on file, so a history isn't empty before the reviewer tries it. */
+/** A teacher's comment on a seeded turn-in (Schoology's submission comments), oldest first. */
+export const SEEDED_SUBMISSION_COMMENTS: { section: string; assignment: string; id: string; daysAgo: number; text: string }[] = [
+  { section: "7000000001", assignment: "7100000105", id: "7960000001", daysAgo: 8, text: "Got it, thanks. Check the units in your second table before the next lab." },
+];
+
 export const SEEDED_REVISIONS: { section: string; assignment: string; revisionId: string; daysAgo: number; body?: string; file?: { id: string; filename: string; filesize: number } }[] = [
   { section: "7000000001", assignment: "7100000105", revisionId: "7950000001", daysAgo: 9, file: { id: "7900000001", filename: "Lab Report 3 - Alex Rivera.pdf", filesize: 184_320 } },
   { section: "7000000003", assignment: "7100000304", revisionId: "7950000002", daysAgo: 13, body: "<p>Schools should start later in the morning. Teenagers need more sleep than they get now, and studies of districts that moved their start times show better attendance and grades.</p>" },

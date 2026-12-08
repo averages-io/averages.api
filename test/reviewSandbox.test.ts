@@ -346,6 +346,25 @@ console.log("\nturning in");
   check("an assignment from another class: 404", wrongClass.res.status, 404);
 }
 
+console.log("\nlocked work and submission comments");
+{
+  const detail = await call(`/data/assignment?section=${ENG}&id=7100000304`, { cookie });
+  check("a locked assignment says so", [detail.res.status, detail.data.submissions], [200, "closed"]);
+  const again = await call("/submit/text", { cookie, json: { section: ENG, assignment: "7100000304", body: "<p>One more try</p>" } });
+  check("and takes no new version", [again.res.status, again.data.error], [403, "turn_in_not_allowed"]);
+  const open = await call(`/data/assignment?section=${CHEM}&id=7100000105`, { cookie });
+  check("an unlocked one is open", open.data.submissions, "open");
+
+  const seeded = await call(`/submit/comments?section=${CHEM}&assignment=7100000105&tz=${TZ}`, { cookie });
+  check("the teacher's comment on the turn-in, with their name", [seeded.res.status, seeded.data.comments.map((x: any) => [x.mine, x.text]), Object.values(seeded.data.people).map((p: any) => p.name).length], [200, [[false, "Got it, thanks. Check the units in your second table before the next lab."]], 1]);
+  const posted = await call(`/submit/comment?tz=${TZ}`, { cookie, json: { section: CHEM, assignment: "7100000105", text: "Fixed the units, thanks!" } });
+  check("posting a comment", [posted.res.status, posted.data.ok, posted.data.comment.mine, posted.data.comment.text], [200, true, true, "Fixed the units, thanks!"]);
+  const after = await call(`/submit/comments?section=${CHEM}&assignment=7100000105`, { cookie });
+  check("it shows after the teacher's", after.data.comments.map((x: any) => [x.mine, x.text]), [[false, "Got it, thanks. Check the units in your second table before the next lab."], [true, "Fixed the units, thanks!"]]);
+  const none = await call(`/submit/comments?section=${ALG}&assignment=7100000207`, { cookie });
+  check("no comments: empty", none.data.comments, []);
+}
+
 console.log("\nwhat was turned in (Files page, 2026-10-09)");
 {
   const { res, data } = await call("/data/submissions", { cookie });

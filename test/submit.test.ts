@@ -366,6 +366,20 @@ function schoology(c: Call): Response | Promise<Response> {
   if (p === "/v1/sections/111/submissions/601/4242" && c.method === "GET") {
     return json({ revision: [{ revision_id: 7, uid: 4242, created: AT, late: 0, draft: 0, attachments: { files: { file: [{ id: 88433, title: "essay.pdf", filesize: 20 }] } } }] });
   }
+  if (p === "/v1/sections/111/submissions/601/4242/comments" && c.method === "GET") {
+    return json({ comment: [
+      { id: 992, uid: 7001, comment: "Nice work.<br>Fix the <b>citation</b> &amp; resubmit.", created: AT + 120, status: "1" },
+      { id: 991, uid: 4242, comment: "My essay\n\nfinal draft", created: AT + 60 },
+      { id: 993, uid: 7001, comment: "", created: AT + 180 },
+      { id: 994, uid: 7002, comment: "removed", created: AT + 200, status: "0" },
+      { id: 995, uid: 7003, comment: "", created: AT + 240, attachments: { files: { file: [{ id: 5, title: "marked.pdf" }] } } },
+      { id: "x9", uid: 7001, comment: "no id" },
+    ], total: 6 });
+  }
+  if (p === "/v1/sections/111/submissions/602/4242/comments") return json({}, 404);
+  if (p === "/v1/sections/111/submissions/603/4242/comments" && c.method === "POST") return json({}, 403);
+  if (p === "/v1/users/7001") return json({ uid: 7001, name_display: "Ms. <i>Rivera</i>", picture_url: "https://asset-cdn.schoology.com/pictures/x.jpg" });
+  if (p === "/v1/users/7003") return json({ uid: 9999, name_display: "Someone else" });
   if (p === "/v1/sections/111/submissions/602/4242") return json({}, 404);
   return json({ error: "unexpected" }, 500);
 }
@@ -589,6 +603,41 @@ console.log("\nGET /submit/history");
   check("a bad time zone falls back to UTC", (await call("/submit/history?section=111&assignment=601&tz=Not/AZone", { cookie: student })).data.revisions[0].when, "Oct 6, 9:05 PM");
   check("bad ids: 400", await errorOf(call("/submit/history?section=111&assignment=6x", { cookie: student })), [400, "bad_request"]);
   check("Incognito can see its history", (await call("/submit/history?section=111&assignment=601", { cookie: incognito })).res.status, 200);
+}
+
+console.log("\nGET /submit/comments");
+{
+  calls = [];
+  const { res, data } = await call("/submit/comments?section=111&assignment=601&tz=America/Los_Angeles", { cookie: student });
+  check("200: the student's and the teacher's, oldest first; empty, removed and id-less ones left out", [res.status, data.comments.map((x: any) => [x.id, x.uid, x.mine, x.text, x.files ?? 0])], [200, [
+    ["991", "4242", true, "My essay\n\nfinal draft", 0],
+    ["992", "7001", false, "Nice work.\nFix the citation & resubmit.", 0],
+    ["995", "7003", false, "", 1],
+  ]]);
+  check("times in the student's zone", [data.comments[0].created, data.comments[0].when], [(AT + 60) * 1000, "Oct 6, 2:06 PM"]);
+  check("names and photos for the others only; a /users answer for someone else is ignored", data.people, { "7001": { name: "Ms. Rivera", photo: "https://asset-cdn.schoology.com/pictures/x.jpg" } });
+  check("asked for this student's own comments", calls[0].url.origin + calls[0].url.pathname, "https://api.schoology.com/v1/sections/111/submissions/601/4242/comments");
+  check("never looked up the student themself", calls.some((x) => x.url.pathname === "/v1/users/4242"), false);
+  check("nothing there yet (404): empty", (await call("/submit/comments?section=111&assignment=602", { cookie: student })).data, { comments: [], people: {} });
+  check("bad ids: 400", await errorOf(call("/submit/comments?section=111&assignment=6x", { cookie: student })), [400, "bad_request"]);
+}
+
+console.log("\nPOST /submit/comment");
+{
+  const post = (json: Record<string, unknown>) => call("/submit/comment", { method: "POST", cookie: student, json });
+  calls = [];
+  const { res, data } = await post({ section: "111", assignment: "601", text: "  Fixed it\r\n\r\n\r\nthanks\u0007 " });
+  check("200 with Schoology's new comment", [res.status, data.ok, data.comment && data.comment.id], [200, true, "990"]);
+  check("posted to this student's submission comments, cleaned", [calls[0].method, calls[0].url.href, JSON.parse(String(calls[0].body))], ["POST", "https://api.schoology.com/v1/sections/111/submissions/601/4242/comments", { comment: "Fixed it\n\nthanks" }]);
+  check("signed", await signatureOk("POST", calls[0].url.href, calls[0].headers.get("Authorization") ?? ""), true);
+  calls = [];
+  check("empty: 400, nothing sent", [await errorOf(post({ section: "111", assignment: "601", text: "  \n " })), calls.length], [[400, "empty_comment"], 0]);
+  check("over 1000 characters: 400", await errorOf(post({ section: "111", assignment: "601", text: "é".repeat(1001) })), [400, "comment_too_long"]);
+  check("not text: 400", await errorOf(post({ section: "111", assignment: "601", text: 5 })), [400, "bad_request"]);
+  check("bad ids: 400", await errorOf(post({ section: "111", assignment: "../601", text: "hi" })), [400, "bad_request"]);
+  check("none of those reached Schoology", calls.length, 0);
+  check("Schoology refusing: said as such", await errorOf(post({ section: "111", assignment: "603", text: "hi" })), [403, "comment_not_allowed"]);
+  check("from another site: refused", (await call("/submit/comment", { method: "POST", cookie: student, origin: "https://evil.example", json: { section: "111", assignment: "601", text: "hi" } })).res.status, 403);
 }
 
 /* ═══ Canva: scopes ══════════════════════════════════════════════════ */

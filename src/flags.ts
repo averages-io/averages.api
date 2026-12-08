@@ -173,7 +173,8 @@ export function featureForRoute(method: string, path: string): FeatureKey[] {
   }
   if (/^\/cloud\/gdrive(\/|$)/.test(path)) need.push("drive-integration");
   if (/^\/cloud\/onedrive(\/|$)/.test(path)) need.push("onedrive-integration");
-  if (path.startsWith("/submit/") && !(m === "GET" && path === "/submit/history")) need.push("turnin-feature");
+  // Reading what was turned in (and its comments) stays open when turning in is off.
+  if (path.startsWith("/submit/") && !(m === "GET" && (path === "/submit/history" || path === "/submit/comments"))) need.push("turnin-feature");
   if (path === "/messages" || path.startsWith("/messages/")) need.push("messaging-features");
   if (path.startsWith("/push/") && m !== "DELETE" && path !== "/push/config") need.push("notifications-features");
   if (path === "/billing/checkout" || path === "/billing/portal") need.push("billing");

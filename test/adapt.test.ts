@@ -349,6 +349,12 @@ console.log("\ndiscussions, new quizzes and Updated (2026-11-06)");
   check("graded or dated, published discussions are work", d.map((x) => [x.id, x.type, x.allow_dropbox, x.description]), [[701, "discussion", "0", "Post, then reply twice."]]);
   const { OVERDUE } = adaptAssignments({ "9": d.concat([{ id: 705, title: "Unit 3 Quiz", type: "assessment_v2", due: "2026-10-20 23:59:00" }]) }, "UTC", Date.parse("2026-11-06T00:00:00Z"));
   check("listed with their type; a new Test/Quiz is a test", OVERDUE.map((x) => [x.title, x.type, x.noDropbox ?? false]), [["Unit 3 Quiz", "assessment", false], ["Was George right?", "discussion", true]]);
+  const locked = adaptAssignments({ "9": [
+    { id: 801, title: "Locked essay", type: "assignment", due: "2026-10-20 23:59:00", allow_dropbox: "1", dropbox_locked: 1 },
+    { id: 802, title: "Open essay", type: "assignment", due: "2026-10-21 23:59:00", allow_dropbox: "1", dropbox_locked: 0 },
+    { id: 803, title: "No dropbox", type: "assignment", due: "2026-10-22 23:59:00", allow_dropbox: "0", dropbox_locked: "1" },
+  ] }, "UTC", Date.parse("2026-11-06T00:00:00Z")).OVERDUE;
+  check("locked submissions are marked (not when there's no dropbox at all)", locked.map((x: any) => [x.title, x.locked ?? false]), [["Locked essay", true], ["Open essay", false], ["No dropbox", false]]);
   const courses = [{ id: "9", updated: "3d ago" }];
   const now = Date.parse("2026-11-06T12:00:00Z");
   freshenUpdated(courses, [], { "9": [{ id: 1, last_updated: String(Math.floor((now - 2 * 3600_000) / 1000)) }] }, now);
