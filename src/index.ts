@@ -1156,6 +1156,13 @@ export async function unlimitedAsk(env: any, session: SessionData, me: (s: Sessi
   }
   return hit.ids.some((id) => list.includes(id));
 }
+/**
+ * Live testing on a developer's own machine (scripts/ask-live.mjs against `wrangler dev`): ASK_TEST_UNLIMITED=1 in
+ * .dev.vars lifts the daily limit. Only for requests to localhost, so it can never apply to the deployed API.
+ */
+function askTestUnlimited(c: any): boolean {
+  return isLocalRequest(c.req.url) && String(c.env.ASK_TEST_UNLIMITED ?? "") === "1";
+}
 /** Tests: forget what this copy has looked up. */
 export function forgetSchools(): void {
   SCHOOL_OF.clear();
@@ -1395,7 +1402,7 @@ app.post("/ai/ask", requireSession, async (c) => {
   const answerOnce = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ ai: c.env.AI as any, counter: (await unlimitedAsk(c.env, session)) ? unlimitedCounter() : askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
+      r = await ask({ ai: c.env.AI as any, counter: (await unlimitedAsk(c.env, session)) || askTestUnlimited(c) ? unlimitedCounter() : askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
     } catch (e) {
       // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
       console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
@@ -1578,7 +1585,9 @@ app.post("/ai/sh", async (c) => {
     }
     if (!target.startsWith("/schoology/")) return denied();
     const path = target.slice("/schoology".length);
-    if (!/^(\/[A-Za-z0-9_]+)+$/.test(path) || p.pos.length !== 1 || p.name !== (/\/\d+$/.test(path) ? "cat" : "dir") || !mayRead(path, tok.uid, tok.boxes)) return denied();
+    // the reviewer's id ("r:reviewer") is the one path part with a colon; its reads go to the pretend Schoology
+    const plainPath = tok.uid === REVIEW_UID ? path.split(`/${REVIEW_UID}`).join("/reviewer") : path;
+    if (!/^(\/[A-Za-z0-9_]+)+$/.test(plainPath) || p.pos.length !== 1 || p.name !== (/\/\d+$/.test(path) ? "cat" : "dir") || !mayRead(path, tok.uid, tok.boxes)) return denied();
     const query = Object.fromEntries(Object.entries(p.kv).map(([k, v]) => [k, String(v)]));
     // the student's own sign-in, opened here only; a 429 goes straight back for the runner to wait out
     const trace: TraceEntry[] = [];

@@ -824,7 +824,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
   // calendar's events beside the assignments
   const dayQ = /\b(due|calendar|schedule|events?|have|going on|happening|plans?|anything)\b/i.test(iq) && /\b(today|tonight|tomorrow|this week|this weekend|next week|(next|coming) (7|seven) days)\b/i.test(q + " " + iq);
-  const winOf = (t: string) => /\b(today|tonight)\b/i.test(t) ? "today" : /\btomorrow\b/i.test(t) ? "tomorrow" : /\bnext week\b/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(t) ? "this_week" : "";
+  const winOf = (t: string) => /\b(today|tonight|hoy|aujourd'hui|heute|hoje)\b/i.test(t) ? "today" : /\b(tomorrow|mañana|demain|morgen|amanhã)(?!\s+(?:por|de) la)/i.test(t) ? "tomorrow" : /\bnext week\b/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(t) ? "this_week" : "";
   const win = (/\bdue\b/i.test(iq) || dayQ) && !m ? winOf(q) || winOf(iq) : "";
   if (win && (!calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins", "ask_back"].includes(c.name)) || (/\b(calendar|events?)\b/i.test(iq) && !/\b(study|plan|busiest|workload)\b/i.test(q)))) {
     const k = kindIn(iq), cal = !k && can("find_events") && (dayQ || /\b(today|tonight|tomorrow)\b/i.test(iq));
@@ -837,7 +837,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   }
   // "what assignments are due in that class", "what homework do I have in bio", "what's due": a list of work, whatever
   // the model picked (after a chat about grades it tended to pick the class list again)
-  const WORK_LIST = /\b(?:what|which|any|list|show(?: me)?|tell me|give me)\b.{0,30}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:assignments?|homework)\s+(?:do i have|are (?:there|due|left)|due|left|in)\b|\bwhat(?:'s| is)\s+(?:due|left to do)\b/i;
+  const WORK_LIST = /\b(?:tareas?|deberes|devoirs|aufgaben|hausaufgaben|tarefas?)\b|\b(?:what|which|any|list|show(?: me)?|tell me|give me)\b.{0,30}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:assignments?|homework)\s+(?:do i have|are (?:there|due|left)|due|left|in)\b|\bwhat(?:'s| is)\s+(?:due|left to do)\b/i;
   const WORK_TOOLS = ["find_assignments", "missing_work", "upcoming_tests", "next_due", "study_plan", "workload", "check_turnin", "open_item", "find_turnins", "what_it_takes", "what_if", "search", "find_discussions", "class_summary", "search_calendar", "find_events", "ask_back", "teacher_comments", "recent_grades"];
   // "what about spanish" after "what homework do I have in bio": the same list, in the class it names now
   // (a run of short follow-ups keeps the question they all follow: "and english?" after "what about spanish")
@@ -847,7 +847,13 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const wq = WORK_LIST.test(q) ? q : topic && WORK_LIST.test(topic) ? `${topic} ${q}` : "";
   if (wq && !/\b(gpa|grade point|average|mean)\b/i.test(wq) && !calls.some((c) => WORK_TOOLS.includes(c.name)) && can("find_assignments")) {
     const k = kindIn(wq);
-    only("find_assignments", { ...(/\bdue\b/i.test(wq) && !win ? { due: "upcoming", sort: "soonest" } : {}), ...(k ? { kind: k } : {}) });
+    const w2 = !win ? winOf(wq) : "";
+    only("find_assignments", { ...(w2 ? { due: w2, sort: "soonest" } : /\bdue\b/i.test(wq) && !win ? { due: "upcoming", sort: "soonest" } : {}), ...(k ? { kind: k } : {}) });
+  }
+  // "do I have any unread messages", "check my inbox", "did anyone message me": the inbox, not anything else
+  if (/\b(messages?|inbox|dms?|messaged me|texted me|mensajes?)\b/i.test(q) && !/\b(posts?|posted|updates?|announce\w*|comments?)\b/i.test(q) && !has("find_messages") && !has("open_item") && can("find_messages")) {
+    const from = q.match(/\bfrom\s+((?:mr|ms|mrs|miss|mx|dr|sr|sra|coach|prof)\.?\s*[\p{L}'-]+|[\p{Lu}][\p{L}'-]+)/u)?.[1];
+    only("find_messages", { ...(/\b(unread|new|unseen|haven'?t read)\b/i.test(q) ? { unread_only: true } : {}), ...(from ? { from } : {}) });
   }
   // "when is winter break", "is there school on Monday", "next day off": the school calendar the student imported
   const offQ = /\b(breaks?|recess|vacation|holidays?|days? off|no school|school (?:closed|out)|long weekend|minimum day|early (?:release|dismissal)|in-?service|teacher work ?day|is there school|do (?:i|we) have school)\b/i;
@@ -1006,7 +1012,7 @@ const PERSONAL = /\b(my|mine|me|myself)\b|\b(grades?|scores?|gpa|marks?|assignme
  * nothing of the student's read.
  */
 /** Study tasks that need nothing of the student's, even when they say "my" or "test": quiz me, flashcards, explain, help me write. */
-const STUDY_TASK = /^(?:can you |could you |please |pls )?(?:quiz me|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/i;
+const STUDY_TASK = /^(?:can you |could you |please |pls )?(?:quiz me|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|(?:write|do|finish) (?:my|an|the|this) (?:essay|paper|report|paragraph|story|poem|homework|hw|assignment)\b(?! due| for (?:my|the) (?:class|teacher))|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/i;
 /** ...unless they ask about the student's own grades, due dates or missing work, which need a lookup. */
 const STUDY_NEEDS_DATA = /\b(grades?|scores?|gpa|due|missing|late|overdue|turn(?:ed)? in|submitted)\b/i;
 /** Grade math and the student's own tests ("what do I need on the final to get an A"): never a study question. */
@@ -1019,6 +1025,15 @@ export function generalQuestion(q: string, history: AskTurn[] = []): boolean {
   if (STUDY_TASK.test(t) && !STUDY_NEEDS_DATA.test(t)) return true;
   if (PERSONAL.test(t)) return false;
   return /^(?:what(?:'s| is| are| was| were| does| do| did)|who(?:'s| is| was| were)|why|how (?:do|does|did|can|to|is|are|many|much|would)|when (?:was|were|did)|where (?:is|was|are|were|do|does)|explain|define|describe|summari[sz]e|tell me about|give me (?:an? )?(?:example|summary|definition)|what'?s the (?:difference|meaning|formula|definition)|can you (?:explain|help me understand|define|summari[sz]e))\b/i.test(t);
+}
+/**
+ * "explain it simpler", "give me an example", "why?" right after a study answer: more of the same study help, not a
+ * lookup in the student's data.
+ */
+export function studyFollowUp(q: string, history: AskTurn[]): boolean {
+  const last = history[history.length - 1];
+  if (!last || !generalQuestion(last.q) || PERSONAL.test(q.replace(/\b(?:give|tell|show|help|teach|quiz|test) me\b/gi, "")) || OWN_WORK.test(q.replace(/\b(?:that|this) one\b/i, ""))) return false;
+  return /\b(simpler|simply|easier|more|example|examples|again|why|how come|explain|elaborate|shorter|longer|another|detail|details|mean|means|step by step|eli5|what about|and)\b/i.test(q) || q.trim().split(/\s+/).length <= 4;
 }
 /** How a general question is answered: short and plain, to help the student understand (not to do their work). */
 const GENERAL_SYSTEM = [
@@ -1101,7 +1116,7 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   const chat = smallTalk(body.question);
   if (chat) return { parts: [{ text: chat, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [chat, "small talk, so nothing was read and the model wasn't asked"] }], remaining: left };
   // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
-  if (generalQuestion(body.question, body.history ?? [])) {
+  if (generalQuestion(body.question, body.history ?? []) || studyFollowUp(body.question, body.history ?? [])) {
     const g = await generalAnswer(deps.ai, body);
     if (g) return { ...g, remaining: left };
   }

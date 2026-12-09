@@ -3,6 +3,7 @@
 // pass (`use find_assignments …`), and each read is sent with that token (`dir /schoology/…`). The API checks both and
 // answers 403 Access denied for anything outside the pass; only the API ever holds the sign-in (sealed inside them).
 
+import { REVIEW_UID } from "./reviewSandbox.ts";
 import { PERMS, type Perm } from "./ask.ts";
 import { TOOL_PERM } from "./askTools.ts";
 import { openValue, sealValue } from "./session.ts";
@@ -62,7 +63,9 @@ const SCOPE: [RegExp, Box[]][] = [
 ];
 /** The boxes that may read a Schoology path (any of them), or null when no lookup ever reads it. */
 export function boxesFor(path: string, uid: string): Box[] | null {
-  if (!/^\d+$/.test(uid)) return null;
+  // a Schoology id, or the reviewer account's (its Schoology is the pretend one in src/reviewSandbox.ts), so Ask A.I. works
+  // for the reviewer too
+  if (!/^\d+$/.test(uid) && uid !== REVIEW_UID) return null;
   for (const [re, boxes] of SCOPE) if (new RegExp(re.source.replace(/U/g, uid)).test(path)) return boxes;
   return null;
 }
