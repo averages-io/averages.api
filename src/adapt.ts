@@ -1105,8 +1105,9 @@ export function adaptRecentGrades(grades: Raw[], assignmentsBySection: Record<st
   return out.slice(0, 10).map((x) => x.grade);
 }
 
-function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?: string): { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } {
-  const out: { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment" } = {};
+type GradeExtras = { gradedAt?: number; due?: number; comment?: string; missing?: boolean; excused?: boolean; type?: "discussion" | "assessment"; noDropbox?: true; locked?: true; outside?: true };
+function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?: string): GradeExtras {
+  const out: GradeExtras = {};
   // a graded discussion is listed with the assignments; its page on Schoology is a discussion's, not /assignment/{id}
   const kind = assignment ? TYPE_MAP[String(assignment.type ?? "").toLowerCase()] : undefined;
   if (kind === "discussion" || kind === "assessment") out.type = kind;
@@ -1120,6 +1121,13 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
   if (graded && num(graded.exception) === 3) out.missing = true;
   // exception 1 = excused (Schoology's grade docs): the teacher let the student off, so it's never overdue
   if (graded && num(graded.exception) === 1) out.excused = true;
+  // How it's turned in, the same flags as the due lists (adaptSchoologyDue): work that's only in the gradebook (past
+  // the lists' first 25, or undated) showed a Turn in button even when the teacher turned submissions off.
+  if (assignment && kind !== "discussion") {
+    if (["0", 0, false, "false"].includes(assignment.allow_dropbox)) out.noDropbox = true;
+    else if (["1", 1, true, "true"].includes(assignment.dropbox_locked)) out.locked = true;
+    if (isOutsideTool(assignment)) out.outside = true;
+  }
   return out;
 }
 
@@ -1139,6 +1147,8 @@ export interface GradebookCategory {
     type?: "discussion" | "assessment";
     /** Schoology: the grading term it's in ("p<period id>", as the grades payload names it). */
     gp?: string;
+    /** Submissions turned off, locked, or done in an outside tool (as on the due lists). */
+    noDropbox?: true; locked?: true; outside?: true;
   })[];
 }
 

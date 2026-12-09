@@ -380,6 +380,17 @@ console.log("\ndiscussions, new quizzes and Updated (2026-11-06)");
   check("graded discussions and tests keep their type", gb3.categories[0].assignments.map((a: any) => [a.title, a.type ?? null]), [["Discuss", "discussion"], ["Essay", null], ["Quiz", "assessment"]]);
 }
 
+{
+  // work that's only in the gradebook carries how it's turned in, like the due lists: no Turn in when submissions are off
+  const gb4 = adaptSchoologyGradebook({ categories: null, gradeEntry: undefined, assignments: [
+    { id: "911", title: "Off", type: "assignment", max_points: "10", allow_dropbox: "0", dropbox_locked: "1" },
+    { id: "912", title: "Locked", type: "assignment", max_points: "10", allow_dropbox: "1", dropbox_locked: "1" },
+    { id: "913", title: "Open", type: "assignment", max_points: "10", allow_dropbox: "1", dropbox_locked: "0" },
+    { id: "914", title: "Discuss", type: "discussion", max_points: "10", allow_dropbox: "0" },
+  ] });
+  check("gradebook: submissions off, locked, open (a discussion left as it was)", gb4.categories[0].assignments.map((a: any) => [a.title, !!a.noDropbox, !!a.locked]), [["Off", true, false], ["Locked", false, true], ["Open", false, false], ["Discuss", false, false]]);
+}
+
 // Schoology's due times are clock times in the student's account zone; each device shows them in its own zone
 {
   const now = Date.parse("2026-12-01T00:00:00Z");
