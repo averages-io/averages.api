@@ -102,7 +102,7 @@ import {
   pruneSeen,
   seenDays,
   loadSyncRecord,
-  saveSyncRecord,
+  updateSyncRecord,
   kvFromSyncStore,
   type KVLike,
 } from "./sync.ts";
@@ -1141,31 +1141,32 @@ app.put("/sync/settings", requireSession, async (c) => {
   const now = new Date().toISOString();
   // The seen notifications live beside the settings (sync.ts): a settings save keeps them as they are.
   const kv = syncKV(c.env, session.uid, c.req.url);
-  const before = await loadSyncRecord(kv, session.uid);
-  // The school calendar dates the student added: a device that has never had them (a new one, or a
-  // page that doesn't handle them) sends settings without the field, and that keeps the account's list as it is.
-  // A device that has them sends the field, an empty list included, and that's the list.
-  let settings = body.settings as any;
-  const keptDates = (before.settings as any)?.calendarDates;
-  if (settings && typeof settings === "object" && !Array.isArray(settings) && !("calendarDates" in settings) && keptDates !== undefined) {
-    settings = { ...settings, calendarDates: keptDates };
-  }
-  // Ask A.I.'s Authorize choices (on, and the boxes ticked): the same rule. A page that doesn't handle them
-  // (Windowed Settings) leaves them as they are; the Fullscreen pages send them whenever this device has some.
-  const keptAsk = (before.settings as any)?.askAi;
-  if (settings && typeof settings === "object" && !Array.isArray(settings) && !("askAi" in settings) && keptAsk !== undefined) {
-    settings = { ...settings, askAi: keptAsk };
-  }
-  const record = {
-    settings,
-    seen: before.seen,
-    seenAt: before.seenAt,
-    updatedAt: now,
-    // See SyncRecord's own comment in sync.ts for why settings.html's pull
-    // logic compares this rather than updatedAt.
-    settingsUpdatedAt: now,
-  };
-  await saveSyncRecord(kv, session.uid, record);
+  const incoming = body.settings as any;
+  const record = await updateSyncRecord(kv, session.uid, (before) => {
+    // The school calendar dates the student added: a device that has never had them (a new one, or a
+    // page that doesn't handle them) sends settings without the field, and that keeps the account's list as it is.
+    // A device that has them sends the field, an empty list included, and that's the list.
+    let settings = incoming;
+    const keptDates = (before.settings as any)?.calendarDates;
+    if (settings && typeof settings === "object" && !Array.isArray(settings) && !("calendarDates" in settings) && keptDates !== undefined) {
+      settings = { ...settings, calendarDates: keptDates };
+    }
+    // Ask A.I.'s Authorize choices (on, and the boxes ticked): the same rule. A page that doesn't handle them
+    // (Windowed Settings) leaves them as they are; the Fullscreen pages send them whenever this device has some.
+    const keptAsk = (before.settings as any)?.askAi;
+    if (settings && typeof settings === "object" && !Array.isArray(settings) && !("askAi" in settings) && keptAsk !== undefined) {
+      settings = { ...settings, askAi: keptAsk };
+    }
+    return {
+      settings,
+      seen: before.seen,
+      seenAt: before.seenAt,
+      updatedAt: now,
+      // See SyncRecord's own comment in sync.ts for why settings.html's pull
+      // logic compares this rather than updatedAt.
+      settingsUpdatedAt: now,
+    };
+  });
   return c.json(record);
 });
 
@@ -1697,12 +1698,12 @@ app.post("/sync/seen", requireSession, async (c) => {
     return c.json({ error: "invalid_body" }, 400);
   }
   const kv = syncKV(c.env, session.uid, c.req.url);
-  const record = await loadSyncRecord(kv, session.uid);
   // both lists together, each id with the later day either side knows (sync.ts SEEN_DAYS), the last 15 days only
-  const merged = mergeSeen(record.seen, body && body.seen);
-  const { seen, seenAt } = pruneSeen(merged, seenDays(merged, record.seenAt, body && body.seenAt));
-  await saveSyncRecord(kv, session.uid, { ...record, seen, seenAt });
-  return c.json({ seen, seenAt });
+  const saved = await updateSyncRecord(kv, session.uid, (record) => {
+    const merged = mergeSeen(record.seen, body && body.seen, record.seenAt, body && body.seenAt);
+    return { ...record, ...pruneSeen(merged, seenDays(merged, record.seenAt, body && body.seenAt)) };
+  });
+  return c.json({ seen: saved.seen ?? {}, seenAt: saved.seenAt ?? {} });
 });
 
 app.delete("/sync/settings", requireSession, async (c) => {

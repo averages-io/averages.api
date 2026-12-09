@@ -8,7 +8,9 @@ import {
   loadSyncRecord,
   mergeSeen,
   SEEN_CAP,
+  STICKER_CAP,
   saveSyncRecord,
+  updateSyncRecord,
   kvFromSyncStore,
   type KVLike,
   type SyncStoreLike,
@@ -173,6 +175,52 @@ console.log("\nseen notifications (2026-11-03)");
   check("saving drops what's over 15 days", JSON.parse(store.get("sync:78")!).seen, { m: ["b"] });
   store.set("sync:79", JSON.stringify({ settings: null, updatedAt: "t", settingsUpdatedAt: "t", seen: { g: ["5"] } }));
   check("an older record without days: its ids start today", (await loadSyncRecord(kv, "79")).seenAt, { g: { "5": today } });
+}
+
+console.log("\nseen: across devices (2026-12-09)");
+{
+  const today = dayOf();
+  check("a grade's score mark ('id@got/of') is kept, so it syncs", cleanSeen({ g: ["123@18/20", "9@A/100", "5@0.5/1"] }), { g: ["123@18/20", "9@A/100", "5@0.5/1"] });
+  check("New stickers are their own kind", cleanSeen({ s: ["asg:1", "grd:9@18/20", "hub-f:abc"] }), { s: ["asg:1", "grd:9@18/20", "hub-f:abc"] });
+  check("no spaces or tags, nothing over 96 characters", cleanSeen({ g: ["a b", "<i>", "x".repeat(97)] }), {});
+  const stick = Array.from({ length: STICKER_CAP + 5 }, (_, i) => "asg:" + i);
+  check("stickers keep STICKER_CAP", cleanSeen({ s: stick }).s!.length, STICKER_CAP);
+  // a device with an old, full list sends it: what the other device marked today stays, the oldest go
+  const oldList = Array.from({ length: SEEN_CAP }, (_, i) => "o" + i), oldAt: Record<string, number> = {};
+  oldList.forEach((id) => { oldAt[id] = today - 10; });
+  const merged = mergeSeen({ u: ["fresh1", "fresh2"] }, { u: oldList }, { u: { fresh1: today, fresh2: today } }, { u: oldAt });
+  check("an old full list doesn't push out what another device just marked", [merged.u!.length, merged.u!.includes("fresh1"), merged.u!.includes("fresh2")], [SEEN_CAP, true, true]);
+
+  // two saves at once: neither writes over the other
+  const raw = new Map<string, string>();
+  let racing: (() => Promise<void>) | null = null;
+  const kv: KVLike = {
+    get: async (k) => (raw.has(k) ? JSON.parse(raw.get(k)!) : null),
+    put: async (k, v) => { raw.set(k, v); },
+    delete: async (k) => { raw.delete(k); },
+    getRaw: async (k) => raw.get(k) ?? null,
+    swap: async (k, expected, v) => {
+      if (racing) { const r = racing; racing = null; await r(); }   // another save lands between this one's read and write
+      if ((raw.get(k) ?? null) !== expected) return false;
+      raw.set(k, v); return true;
+    },
+  };
+  await saveSyncRecord(kv, "90", { settings: { theme: "dark" }, updatedAt: "t", settingsUpdatedAt: "t", seen: { g: ["1"] } });
+  racing = async () => { await updateSyncRecord(kv, "90", (r) => ({ ...r, seen: mergeSeen(r.seen, { g: ["2"] }) })); };
+  await updateSyncRecord(kv, "90", (r) => ({ ...r, settings: { theme: "light" } }));
+  const after = await loadSyncRecord(kv, "90");
+  check("a settings save racing a seen save keeps both", [after.settings, after.seen], [{ theme: "light" }, { g: ["1", "2"] }]);
+
+  // the Durable Object wrapper passes swap through
+  const held = new Map<string, string>();
+  const obj: SyncStoreLike = {
+    getRecord: async (k) => held.get(k) ?? null,
+    putRecord: async (k, v) => { held.set(k, v); },
+    deleteRecord: async () => { held.clear(); },
+    swapRecord: async (k, expected, v) => { if ((held.get(k) ?? null) !== expected) return false; held.set(k, v); return true; },
+  };
+  const dkv = kvFromSyncStore(() => obj);
+  check("swap writes when nothing changed, refuses when it did", [await dkv.swap!("k", null, "a"), await dkv.swap!("k", null, "b"), held.get("k")], [true, false, "a"]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

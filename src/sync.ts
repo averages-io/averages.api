@@ -27,11 +27,16 @@ export const SEEN_DAYS = 15;
 export function dayOf(ms: number = Date.now()): number {
   return Math.floor(ms / 86_400_000);
 }
-export const SEEN_KINDS = ["u", "g", "m", "a", "f"] as const;
+// "s": the New stickers on the pages themselves (each one "page:id", for example "asg:123" or "grd:9@18/20").
+export const SEEN_KINDS = ["u", "g", "m", "a", "f", "s"] as const;
 export const SEEN_CAP = 300;
-const SEEN_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** The New stickers cover every page, so they get more room than one kind of notification. */
+export const STICKER_CAP = 600;
+function capOf(k: string): number { return k === "s" ? STICKER_CAP : SEEN_CAP; }
+// "@" and "/" are a grade's score ("9@18/20"), so a regrade is new again on every device.
+const SEEN_ID_RE = /^[A-Za-z0-9_.:@/-]{1,96}$/;
 
-/** Only well-formed lists: the three kinds, ids that look like ids, the newest SEEN_CAP of each. */
+/** Only well-formed lists: the known kinds, ids that look like ids, the newest SEEN_CAP (STICKER_CAP for "s") of each. */
 export function cleanSeen(raw: unknown): SeenLists {
   const out: SeenLists = {};
   if (!raw || typeof raw !== "object") return out;
@@ -39,17 +44,26 @@ export function cleanSeen(raw: unknown): SeenLists {
     const list = (raw as Record<string, unknown>)[k];
     if (!Array.isArray(list)) continue;
     const ids = [...new Set(list.map(String).filter((id) => SEEN_ID_RE.test(id)))];
-    if (ids.length) out[k] = ids.slice(-SEEN_CAP);
+    if (ids.length) out[k] = ids.slice(-capOf(k));
   }
   return out;
 }
 
-/** The stored lists plus new ones: everything seen anywhere stays seen (older ones drop off past SEEN_CAP). */
-export function mergeSeen(stored: unknown, incoming: unknown): SeenLists {
+/**
+ * The stored lists plus new ones: everything seen anywhere stays seen. Past the cap, the ids marked seen
+ * longest ago drop off, going by the days given (seenDays), so a device sending a long old list can't
+ * push out what another device marked more recently. Without days, the end of the list is the newest.
+ */
+export function mergeSeen(stored: unknown, incoming: unknown, ...days: unknown[]): SeenLists {
   const a = cleanSeen(stored), b = cleanSeen(incoming), out: SeenLists = {};
   for (const k of SEEN_KINDS) {
     const ids = [...new Set([...(a[k] ?? []), ...(b[k] ?? [])])];
-    if (ids.length) out[k] = ids.slice(-SEEN_CAP);
+    if (!ids.length) continue;
+    const cap = capOf(k);
+    if (ids.length <= cap || !days.length) { out[k] = ids.slice(-cap); continue; }
+    const at = seenDays({ [k]: ids }, ...days)[k] ?? {};
+    const keep = new Set(ids.map((id, i) => ({ id, i, d: at[id] ?? 0 })).sort((x, y) => y.d - x.d || y.i - x.i).slice(0, cap).map((x) => x.id));
+    out[k] = ids.filter((id) => keep.has(id));
   }
   return out;
 }
@@ -88,12 +102,17 @@ export interface KVLike {
   get(key: string, type: "json"): Promise<unknown | null>;
   put(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
+  /** The stored string as it is (null: nothing), for swap. */
+  getRaw?(key: string): Promise<string | null>;
+  /** Writes value only if the stored string is still `expected`; false when another save got there first. */
+  swap?(key: string, expected: string | null, value: string): Promise<boolean>;
 }
 
 /** What sync.ts needs from the per-student Durable Object (see syncStore.ts). */
 export interface SyncStoreLike {
   getRecord(key: string): Promise<string | null>;
   putRecord(key: string, value: string): Promise<void>;
+  swapRecord?(key: string, expected: string | null, value: string): Promise<boolean>;
   deleteRecord(key: string): Promise<void>;
 }
 
@@ -111,6 +130,14 @@ export function kvFromSyncStore(getStore: () => SyncStoreLike): KVLike {
     async put(key, value) {
       await getStore().putRecord(key, value);
     },
+    async getRaw(key) {
+      return getStore().getRecord(key);
+    },
+    async swap(key, expected, value) {
+      const store = getStore();
+      if (!store.swapRecord) { await store.putRecord(key, value); return true; }
+      return store.swapRecord(key, expected, value);
+    },
     async delete(key) {
       await getStore().deleteRecord(key);
     },
@@ -126,7 +153,10 @@ function emptyRecord(): SyncRecord {
 }
 
 export async function loadSyncRecord(kv: KVLike, uid: string): Promise<SyncRecord> {
-  const raw = await kv.get(syncKey(uid), "json");
+  return readRecord(await kv.get(syncKey(uid), "json"));
+}
+
+function readRecord(raw: unknown): SyncRecord {
   if (!raw || typeof raw !== "object") return emptyRecord();
   const record = raw as Partial<SyncRecord>;
   // Only these three fields are read back: an old record's `gpaSnapshot` or
@@ -149,10 +179,33 @@ export async function saveSyncRecord(
   uid: string,
   record: SyncRecord
 ): Promise<void> {
-  // Exactly these fields, whatever else the object passed in carries.
+  await kv.put(syncKey(uid), JSON.stringify(cleanRecord(record)));
+}
+
+/** Exactly these fields, whatever else the object passed in carries. */
+function cleanRecord(record: SyncRecord): SyncRecord {
   const seen = cleanSeen(record.seen), kept = pruneSeen(seen, seenDays(seen, record.seenAt));
-  const clean: SyncRecord = { settings: record.settings, updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
-  await kv.put(syncKey(uid), JSON.stringify(clean));
+  return { settings: record.settings, updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
+}
+
+/**
+ * Read, change, write, as one step: when two saves land together (a seen list from one device and settings
+ * from another), the second one starts again from what the first wrote instead of writing over it.
+ */
+export async function updateSyncRecord(kv: KVLike, uid: string, change: (record: SyncRecord) => SyncRecord): Promise<SyncRecord> {
+  const key = syncKey(uid);
+  if (kv.getRaw && kv.swap) {
+    for (let i = 0; i < 5; i++) {
+      const raw = await kv.getRaw(key);
+      let parsed: unknown = null;
+      if (raw !== null) { try { parsed = JSON.parse(raw); } catch { parsed = null; } }
+      const next = cleanRecord(change(readRecord(parsed)));
+      if (await kv.swap(key, raw, JSON.stringify(next))) return next;
+    }
+  }
+  const next = cleanRecord(change(await loadSyncRecord(kv, uid)));
+  await kv.put(key, JSON.stringify(next));
+  return next;
 }
 
 export async function deleteSyncRecord(kv: KVLike, uid: string): Promise<void> {
