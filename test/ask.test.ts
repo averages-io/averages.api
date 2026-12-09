@@ -470,7 +470,8 @@ reply = { response: "Nothing to go on." };
 const cookie = await cookieFor("7001");
 const plusEnv = { ...ENV, BILLING_REQUIRED: "0" };
 const ok = await call({ question: "What is due Friday?", perms: [] }, cookie);
-check("no extra access: answers from nothing, reads nothing from Schoology", [ok.status, ok.data?.parts?.[0]?.text, fetched.length], [200, "Nothing to go on.", 0]);
+// with nothing ticked, "what is due Friday" says which box it needs (it used to answer from nothing)
+check("no access: says which box to turn on, reads nothing from Schoology", [ok.status, ok.data?.parts?.[0]?.text, fetched.length], [200, "To answer this, Ask A.I. needs \"Read your assignments\", which is off, so nothing was read. Turn it on in Ask A.I. settings, then ask again.", 0]);
 check("signed out: 401", (await call({ question: "x", perms: [] }, "")).status, 401);
 check("another site: refused", (await call({ question: "x", perms: [] }, cookie, ENV, "https://evil.example")).status >= 400, true);
 check("perms left out: answered (the API's kept choice is used)", (await call({ question: "x" }, cookie)).status, 200);
@@ -484,7 +485,7 @@ check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFo
   const res = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson, application/json", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "What is due Friday?", perms: [] }) }), ENV, CTX);
   const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
   check("streamed: ndjson", [res.status, res.headers.get("content-type")], [200, "application/x-ndjson; charset=utf-8"]);
-  check("streamed: the first step at once, the answer last", [lines[0].step?.title, lines[lines.length - 1].done?.parts?.[0]?.text], ["Got your question", "Nothing to go on."]);
+  check("streamed: the first step at once, the answer last", [lines[0].step?.title, lines[lines.length - 1].done?.parts?.[0]?.text], ["Got your question", "To answer this, Ask A.I. needs \"Read your assignments\", which is off, so nothing was read. Turn it on in Ask A.I. settings, then ask again."]);
   check("streamed: the answer has the same steps", lines[lines.length - 1].done.steps[0].title, "Got your question");
   resetRateLimits();
   const bad = await worker.fetch(new Request("https://api.averages.io/ai/ask", { method: "POST", headers: new Headers({ "Content-Type": "application/json", Accept: "application/x-ndjson", Cookie: cookie, Origin: "https://app.averages.io" }), body: JSON.stringify({ question: "x", perms: ["passwords"] }) }), ENV, CTX);
@@ -533,6 +534,21 @@ console.log("\ntalking like a person (Dec 2026)");
   const sent = JSON.stringify(calls[0]?.input?.messages ?? []);
   check("the model is asked with the class filled in", [pk?.asked, sent.includes("in AP Human Geog A tho")], ["what assignments do I have in AP Human Geog A tho", true]);
   check("...and a step says how the follow-up was read", pk?.steps?.some((st: any) => st.title === "Read the follow-up"), true);
+}
+{ // after a chat about grades, "what assignments are due in that class" lists that class's work, not its grade again
+  const classes = ["AP Human Geog A", "Algebra 2A", "English 101", "Hon Biology", "Spanish 2A"];
+  const h = [{ q: "what is my grade in each class", a: "Your classes" }, { q: "what about in my ap class only", a: "You have a B (85.26%) in AP Human Geog A for the whole course." }];
+  const q = resolveFollowUp("what assignments are due in that class", h, classes);
+  check("the follow-up is read with the class", q, "what assignments are due in AP Human Geog A");
+  const cs: any[] = [{ name: "list_classes", args: {} }];
+  fixCalls(cs, q, h, classes, ["list_classes", "find_assignments", "ask_back"]);
+  check("...and it lists that class's work due from today on", cs, [{ name: "find_assignments", args: { due: "upcoming", sort: "soonest", class: "AP Human Geog A" } }]);
+  const cs2: any[] = [{ name: "list_classes", args: {} }];
+  fixCalls(cs2, "what homework do I have in bio", [], classes, ["list_classes", "find_assignments"]);
+  check("'what homework do I have in bio': that class's homework", cs2, [{ name: "find_assignments", args: { kind: "homework", class: "Hon Biology" } }]);
+  const cs3: any[] = [{ name: "list_classes", args: {} }];
+  fixCalls(cs3, "what is my grade in Algebra 2A", [], classes, ["list_classes", "find_assignments"]);
+  check("a grade question still gets the class list", cs3.map((c: any) => c.name), ["list_classes"]);
 }
 { // from A to B: one lookup that found the list goes straight to the answer (pick, then write: two model calls)
   const seq: any[] = [];

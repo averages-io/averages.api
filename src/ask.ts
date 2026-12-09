@@ -702,7 +702,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const can = (n: string) => names.includes(n);
   const only = (name: string, args: Record<string, unknown>) => { if (can(name)) calls.splice(0, calls.length, { name, args }); };
   const has = (n: string) => calls.some((c) => c.name === n);
-  const aboutClasses = /\b(which|what) (class|classes|subject|course)\b|\bclass(es)? (is|are|has|have)\b/i.test(q);
+  const aboutClasses = /\b(which|what) (class|classes|subject|course)\b|\bclass(es)? (is|are|has|have)\b|\b(best|worst|highest|lowest|top|strongest|weakest|hardest|easiest) (class|classes|course|courses|subject|subjects)\b/i.test(q);
   const pts = q.match(/\b(\d{1,4})[- ]?(?:point|pt)s?\b/i);
   const last = history[history.length - 1];
   // "and in Hon Biology?", "what about English?": the question before it, in another class
@@ -772,9 +772,9 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "my best score in English", "the lowest grade in my AP class": assignments; "which class is my best": classes
   const best = /\b(best|highest|top)\b/i.test(q), worst = /\b(worst|lowest)\b/i.test(q);
   // "which class is my best" says it without "grade"
-  if ((best || worst) && aboutClasses && !/\b(scores?|grades?|marks?|gpa)\b/i.test(iq) && !has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" });
+  if ((best || worst) && aboutClasses && !/\b(scores?|grades?|marks?|gpa)\b/i.test(iq)) { if (!has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" }); else for (const c of calls) if (c.name === "list_classes" && !c.args.sort) c.args.sort = best ? "grade_highest" : "grade_lowest"; }
   if ((best || worst) && /\b(scores?|grades?|marks?)\b/i.test(iq) && !/\bgpa\b/i.test(iq)) {
-    if (aboutClasses) { if (!has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" }); }
+    if (aboutClasses) { if (!has("list_classes")) only("list_classes", { sort: best ? "grade_highest" : "grade_lowest" }); else for (const c of calls) if (c.name === "list_classes" && !c.args.sort) c.args.sort = best ? "grade_highest" : "grade_lowest"; }
     else if (!has("find_assignments")) only("find_assignments", { sort: best ? "highest" : "lowest", status: "graded" });
     else for (const c of calls) if (c.name === "find_assignments") { c.args.sort = best ? "highest" : "lowest"; c.args.status = "graded"; }
   }
@@ -806,7 +806,11 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const itQ = /\b(it|that one|this one|that assignment|this assignment|the (?:first|second|third|last|1st|2nd|3rd) one)\b/i;
   const aboutItem = /\b(points?|worth|due|score|grade|turn(?:ed)? (?:it |that |that one |this one )?in|submit\w*|instructions?|about|description|directions|rubric|late|attach\w*|files?)\b/i;
   if (itQ.test(q) && aboutItem.test(q) && !named.length && !(m && !pointer(m[1])) && !/\bwhat (?:about|bout)\b/i.test(q)) {
-    const lines = last ? last.a.split("\n").map((l) => l.trim()) : [];
+    // "the second one": the newest list in the chat (it may be a turn or two back, after "what's the first one about")
+    const isList = (a: string) => a.split("\n").filter((l) => /^(.{2,120}?) \((.+)\)$/.test(l.trim())).length >= 2;
+    const ordinal = /\b(first|second|third|1st|2nd|3rd|last one)\b/i.test(q);
+    const src = ordinal ? [...history].reverse().slice(0, 4).find((t) => isList(t.a)) ?? last : last;
+    const lines = src ? src.a.split("\n").map((l) => l.trim()) : [];
     const listed = lines.map((l) => l.match(/^(.{2,120}?) \((.+)\)$/)?.[1]).filter((t): t is string => !!t);
     const leadTitle = lines[0]?.match(/^(?!(?:you|your|there|it|this|that|the next|yes|no)\b)(.{3,80}?) \(/i)?.[1];
     const titles = listed.length ? listed : leadTitle ? [leadTitle] : [];
@@ -830,6 +834,20 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
       only("find_assignments", { due: win, sort: "soonest", ...(k ? { kind: k } : {}) });
       if (cal) calls.push({ name: "find_events", args: { when: win } });
     }
+  }
+  // "what assignments are due in that class", "what homework do I have in bio", "what's due": a list of work, whatever
+  // the model picked (after a chat about grades it tended to pick the class list again)
+  const WORK_LIST = /\b(?:what|which|any|list|show(?: me)?|tell me|give me)\b.{0,30}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:assignments?|homework)\s+(?:do i have|are (?:there|due|left)|due|left|in)\b|\bwhat(?:'s| is)\s+(?:due|left to do)\b/i;
+  const WORK_TOOLS = ["find_assignments", "missing_work", "upcoming_tests", "next_due", "study_plan", "workload", "check_turnin", "open_item", "find_turnins", "what_it_takes", "what_if", "search", "find_discussions", "class_summary", "search_calendar", "find_events", "ask_back", "teacher_comments", "recent_grades"];
+  // "what about spanish" after "what homework do I have in bio": the same list, in the class it names now
+  // (a run of short follow-ups keeps the question they all follow: "and english?" after "what about spanish")
+  const FOLLOW = /^\s*(and|what(?:'s| is)? (?:about|bout|abt)|how (?:about|bout|abt)|same for|now)\b/i;
+  let topic = "";
+  for (let i = history.length - 1; follow && i >= Math.max(0, history.length - 5); i--) if (!(FOLLOW.test(history[i].q) && history[i].q.trim().split(/\s+/).length <= 6)) { topic = history[i].q; break; }
+  const wq = WORK_LIST.test(q) ? q : topic && WORK_LIST.test(topic) ? `${topic} ${q}` : "";
+  if (wq && !/\b(gpa|grade point|average|mean)\b/i.test(wq) && !calls.some((c) => WORK_TOOLS.includes(c.name)) && can("find_assignments")) {
+    const k = kindIn(wq);
+    only("find_assignments", { ...(/\bdue\b/i.test(wq) && !win ? { due: "upcoming", sort: "soonest" } : {}), ...(k ? { kind: k } : {}) });
   }
   // "when is winter break", "is there school on Monday", "next day off": the school calendar the student imported
   const offQ = /\b(breaks?|recess|vacation|holidays?|days? off|no school|school (?:closed|out)|long weekend|minimum day|early (?:release|dismissal)|in-?service|teacher work ?day|is there school|do (?:i|we) have school)\b/i;
@@ -991,9 +1009,13 @@ const PERSONAL = /\b(my|mine|me|myself)\b|\b(grades?|scores?|gpa|marks?|assignme
 const STUDY_TASK = /^(?:can you |could you |please |pls )?(?:quiz me|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/i;
 /** ...unless they ask about the student's own grades, due dates or missing work, which need a lookup. */
 const STUDY_NEEDS_DATA = /\b(grades?|scores?|gpa|due|missing|late|overdue|turn(?:ed)? in|submitted)\b/i;
-export function generalQuestion(q: string): boolean {
+/** Grade math and the student's own tests ("what do I need on the final to get an A"): never a study question. */
+const OWN_WORK = /\bthe (?:first|second|third|last|other|next|1st|2nd|3rd) one\b|\b(?:that|this) (?:one|assignment|class)\b|\b(?:on|for|in) (?:the|my|this|next|our) (?:final|midterm|test|quiz|exam|essay|project|lab)s?\b|\b(?:need|get|got|getting|make|keep|raise|bring)\b.{0,25}\b(?:an?\s+[a-f][+-]?|\d{1,3}(?:\.\d+)?\s*%)(?=\W|$)/i;
+export function generalQuestion(q: string, history: AskTurn[] = []): boolean {
   const t = q.trim();
-  if (t.length < 6) return false;
+  if (t.length < 6 || OWN_WORK.test(t)) return false;
+  // "what's it about", "explain that": about what the chat just talked about, not a new study topic
+  if (history.length && /\b(it|its|it's|that|this|those|these|them|they|there)\b\s*[?.!]*$|\b(about|explain|describe|summari[sz]e) (it|that|this|those|them)\b/i.test(t)) return false;
   if (STUDY_TASK.test(t) && !STUDY_NEEDS_DATA.test(t)) return true;
   if (PERSONAL.test(t)) return false;
   return /^(?:what(?:'s| is| are| was| were| does| do| did)|who(?:'s| is| was| were)|why|how (?:do|does|did|can|to|is|are|many|much|would)|when (?:was|were|did)|where (?:is|was|are|were|do|does)|explain|define|describe|summari[sz]e|tell me about|give me (?:an? )?(?:example|summary|definition)|what'?s the (?:difference|meaning|formula|definition)|can you (?:explain|help me understand|define|summari[sz]e))\b/i.test(t);
@@ -1018,7 +1040,7 @@ export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]
   const last = history[history.length - 1];
   // Ask A.I. asked back last time: this is the answer to that, so it goes with that question
   if (/\?\s*$/.test(last.a.trim()) && out.split(/\s+/).length <= 7 && !generalQuestion(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
-  const REF = /\b(?:that|this|the same|same)\s+(?:class|course|subject)\b|\bin (?:it|there)\b|\bfor (?:it|that one)\b/i;
+  const REF = /\b(?:that|this|the same|same)\s+(?:class|course|subject)\b|\bin (?:it|there)\b|\bfor (?:it|that one)\b|\b(?:due|have|got|posted|missing|happening|going on|graded) there\b/i;
   if (!REF.test(out) || !classes.length) return out;
   const lower = (s: string) => s.toLowerCase();
   // already names one of the student's classes: nothing to fill in
@@ -1028,7 +1050,7 @@ export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]
     const hit = classes.filter((c) => c.trim().length > 1 && text.includes(lower(c)));
     // the longest names first, so "AP Biology" wins over "Biology" when both are classes and the longer one is meant
     const named = hit.filter((c) => !hit.some((d) => d !== c && lower(d).includes(lower(c)) && text.includes(lower(d))));
-    if (named.length === 1) return out.replace(REF, (m) => (/^(?:in|for)\b/i.test(m) ? `${m.split(/\s+/)[0]} ${named[0]}` : named[0]));
+    if (named.length === 1) return out.replace(REF, (m) => (/\sthere$/i.test(m) && !/^in\b/i.test(m) ? m.replace(/there$/i, `in ${named[0]}`) : /^(?:in|for)\b/i.test(m) ? `${m.split(/\s+/)[0]} ${named[0]}` : named[0]));
     if (named.length > 1) return out;
   }
   return out;
@@ -1079,7 +1101,7 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   const chat = smallTalk(body.question);
   if (chat) return { parts: [{ text: chat, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [chat, "small talk, so nothing was read and the model wasn't asked"] }], remaining: left };
   // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
-  if (generalQuestion(body.question)) {
+  if (generalQuestion(body.question, body.history ?? [])) {
     const g = await generalAnswer(deps.ai, body);
     if (g) return { ...g, remaining: left };
   }
