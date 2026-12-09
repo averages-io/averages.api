@@ -180,9 +180,16 @@ console.log("\nseen notifications (2026-11-03)");
 console.log("\nseen: across devices (2026-12-09)");
 {
   const today = dayOf();
-  check("a grade's score mark ('id@got/of') is kept, so it syncs", cleanSeen({ g: ["123@18/20", "9@A/100", "5@0.5/1"] }), { g: ["123@18/20", "9@A/100", "5@0.5/1"] });
-  check("New stickers are their own kind", cleanSeen({ s: ["asg:1", "grd:9@18/20", "hub-f:abc"] }), { s: ["asg:1", "grd:9@18/20", "hub-f:abc"] });
-  check("no spaces or tags, nothing over 96 characters", cleanSeen({ g: ["a b", "<i>", "x".repeat(97)] }), {});
+  check("a grade's score is never kept: 'id@got/of' syncs as the id alone", cleanSeen({ g: ["123@18/20", "9@A/100", "5@0.5/1", "5"] }), { g: ["123", "9", "5"] });
+  check("New stickers are their own kind, without scores too", cleanSeen({ s: ["asg:1", "home-g:9@18/20", "hub-f:abc"] }), { s: ["asg:1", "home-g:9", "hub-f:abc"] });
+  check("a day sent under a scored id goes with the id alone", seenDays({ g: ["7"] }, { g: { "7@18/20": today - 2 } }), { g: { "7": today - 2 } });
+  {
+    const st = new Map<string, string>();
+    const k2: KVLike = { get: async (k) => (st.has(k) ? JSON.parse(st.get(k)!) : null), put: async (k, v) => { st.set(k, v); }, delete: async (k) => { st.delete(k); } };
+    await saveSyncRecord(k2, "91", { settings: null, updatedAt: "t", settingsUpdatedAt: "t", seen: { g: ["4@19/20"], s: ["hub-g:4@19/20"] }, seenAt: { g: { "4@19/20": today } } });
+    checkTrue("nothing stored has a score in it", !/@|19\/20/.test(st.get("sync:91")!));
+  }
+  check("no spaces, tags or slashes, nothing over 96 characters", cleanSeen({ g: ["a b", "<i>", "x/y", "x".repeat(97)] }), {});
   const stick = Array.from({ length: STICKER_CAP + 5 }, (_, i) => "asg:" + i);
   check("stickers keep STICKER_CAP", cleanSeen({ s: stick }).s!.length, STICKER_CAP);
   // a device with an old, full list sends it: what the other device marked today stays, the oldest go

@@ -33,8 +33,16 @@ export const SEEN_CAP = 300;
 /** The New stickers cover every page, so they get more room than one kind of notification. */
 export const STICKER_CAP = 600;
 function capOf(k: string): number { return k === "s" ? STICKER_CAP : SEEN_CAP; }
-// "@" and "/" are a grade's score ("9@18/20"), so a regrade is new again on every device.
-const SEEN_ID_RE = /^[A-Za-z0-9_.:@/-]{1,96}$/;
+const SEEN_ID_RE = /^[A-Za-z0-9_.:-]{1,96}$/;
+/**
+ * Grades are never stored: the app marks a grade seen at its score ("9@18/20", so a regrade is new again on
+ * that device), and only the part before "@" is kept here. The app sends it that way already; this is in case
+ * an older page doesn't.
+ */
+export function seenBase(id: string): string {
+  const at = id.indexOf("@");
+  return at < 0 ? id : id.slice(0, at);
+}
 
 /** Only well-formed lists: the known kinds, ids that look like ids, the newest SEEN_CAP (STICKER_CAP for "s") of each. */
 export function cleanSeen(raw: unknown): SeenLists {
@@ -43,7 +51,7 @@ export function cleanSeen(raw: unknown): SeenLists {
   for (const k of SEEN_KINDS) {
     const list = (raw as Record<string, unknown>)[k];
     if (!Array.isArray(list)) continue;
-    const ids = [...new Set(list.map(String).filter((id) => SEEN_ID_RE.test(id)))];
+    const ids = [...new Set(list.map((id) => seenBase(String(id))).filter((id) => SEEN_ID_RE.test(id)))];
     if (ids.length) out[k] = ids.slice(-capOf(k));
   }
   return out;
@@ -75,11 +83,21 @@ export function seenDays(seen: SeenLists, ...given: unknown[]): SeenDays {
     const ids = seen[k];
     if (!ids || !ids.length) continue;
     const m: Record<string, number> = {};
+    // each given day under its id without any score (seenBase), the later one if two land on the same id
+    const days = given.map((g) => {
+      const raw = g && typeof g === "object" ? (g as Record<string, unknown>)[k] : undefined, out = new Map<string, number>();
+      if (raw && typeof raw === "object") for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v !== "number" || !Number.isInteger(v)) continue;
+        const b = seenBase(id);
+        if (!(out.get(b)! >= v)) out.set(b, v);
+      }
+      return out;
+    });
     for (const id of ids) {
       let best = -1;
-      for (const g of given) {
-        const v = g && typeof g === "object" ? (g as Record<string, Record<string, unknown>>)[k]?.[id] : undefined;
-        if (typeof v === "number" && Number.isInteger(v) && v <= today && v > today - 3650 && v > best) best = v;
+      for (const d of days) {
+        const v = d.get(id);
+        if (typeof v === "number" && v <= today && v > today - 3650 && v > best) best = v;
       }
       m[id] = best >= 0 ? best : today;
     }
