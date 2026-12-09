@@ -77,7 +77,7 @@ console.log("\nfind_assignments");
   const { ctx, rd } = mk();
   const r = await runTool("find_assignments", { has_attachments: true }, ctx, rd);
   check("attachments: only those with files", titles(r), ["Unit 3 Essay", "HW 4.2", "FRQ: Map Projections"]);
-  check("attachments: the count is in the heading", r.head, "Assignments with attachments, latest due first (3)");
+  check("attachments: the count is in the heading", r.head, "Assignments with attachments, coming up first, then past (3)");
   check("attachments: the count on the card", r.items[2].sub, "AP Human Geog A · Due Wed, Sep 30 · 11:59 PM · 2 attachments");
   check("no grades read for that", r.reads.some((x) => x.path.endsWith("/grades")), false);
 }

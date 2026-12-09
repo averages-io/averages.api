@@ -137,7 +137,7 @@ import { addressProblem, cleanEmail, codeHash, codeMessage, DEFAULT_EMAIL_FROM, 
 import { getLinkImage, getLinkPreview, parseTarget } from "./linkPreview.ts";
 import { rateLimit } from "./rateLimit.ts";
 import { checkTranslateBody, translateAll, type AiBinding } from "./translate.ts";
-import { ask, checkAskBody, DAILY_NEURONS, memoryCounter, type AskCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
+import { ask, checkAskBody, DAILY_NEURONS, memoryCounter, unlimitedCounter, type AskCounter, PERMS, type AskReply, piecesFrom, questionAllowed, rankTools, EMBED_MODEL, type AskStep, type AskToolbox, type Perm, type Say } from "./ask.ts";
 import type { SyncStore } from "./syncStore.ts";
 import type { CanvaStore } from "./canvaStore.ts";
 import type { CloudStore } from "./cloudStore.ts";
@@ -1126,6 +1126,40 @@ function askCounterFor(env: Bindings, requestUrl: string): AskCounter {
   const ns = isLocalRequest(requestUrl) ? store : store.jurisdiction("us" as DurableObjectJurisdiction);
   return storeCounter((uid) => ns.get(ns.idFromName(uid)) as unknown as UsageStub, askMemory);
 }
+/**
+ * Ask A.I. with no daily limit: only for students Schoology itself places in the Averages.io school, by the school or
+ * building id on their own Schoology account (GET /users/me), listed in the UNLIMITED_ASK_SCHOOLS var (comma
+ * separated ids; empty = nobody). Not the address they signed in through, which many schools share. Never the demo,
+ * Incognito or the reviewer's sandbox. When Schoology can't say, the answer is no (the normal limit). Each Worker copy
+ * keeps the answer an hour.
+ */
+const SCHOOL_OF = new Map<string, { ids: string[]; at: number }>();
+const SCHOOL_KEEP_MS = 60 * 60 * 1000;
+export function unlimitedSchools(env: { UNLIMITED_ASK_SCHOOLS?: string }): string[] {
+  return String(env.UNLIMITED_ASK_SCHOOLS ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d{1,20}$/.test(x));
+}
+export async function unlimitedAsk(env: any, session: SessionData, me: (s: SessionData) => Promise<any> = getMe, now = Date.now()): Promise<boolean> {
+  const list = unlimitedSchools(env);
+  if (!list.length || isDemo(session) || isIncognito(session) || !/^\d{1,20}$/.test(String(session.uid))) return false;
+  let hit = SCHOOL_OF.get(session.uid);
+  if (!hit || now - hit.at >= SCHOOL_KEEP_MS) {
+    try {
+      const u = await me(session);
+      // the account Schoology answered for must be this student's own
+      if (![u?.uid, u?.id].map((x) => String(x ?? "")).includes(String(session.uid))) return false;
+      hit = { ids: [u?.school_id, u?.building_id].map((x) => String(x ?? "")).filter((x) => /^\d{1,20}$/.test(x)), at: now };
+    } catch {
+      return false;
+    }
+    if (SCHOOL_OF.size >= 5000) SCHOOL_OF.delete(SCHOOL_OF.keys().next().value as string);
+    SCHOOL_OF.set(session.uid, hit);
+  }
+  return hit.ids.some((id) => list.includes(id));
+}
+/** Tests: forget what this copy has looked up. */
+export function forgetSchools(): void {
+  SCHOOL_OF.clear();
+}
 app.post("/ai/ask", requireSession, async (c) => {
   const session = c.get("session");
   const foreign = notFromOurApp(c);
@@ -1361,7 +1395,7 @@ app.post("/ai/ask", requireSession, async (c) => {
   const answerOnce = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ ai: c.env.AI as any, counter: askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
+      r = await ask({ ai: c.env.AI as any, counter: (await unlimitedAsk(c.env, session)) ? unlimitedCounter() : askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
     } catch (e) {
       // reading the student's classes from Schoology failed (not the model): its own code, so the two can be told apart
       console.error("[ask] reading data failed: " + String((e as Error)?.message ?? e).slice(0, 200));
@@ -1432,6 +1466,7 @@ app.get("/ai/usage", requireSession, async (c) => {
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   if (isIncognito(session)) return c.json({ error: "not_available_under_13" }, 403);
+  if (await unlimitedAsk(c.env, session)) return c.json({ unlimited: true, left: DAILY_NEURONS, limit: DAILY_NEURONS, pct: 0 });
   const left = Math.max(0, await askCounterFor(c.env, c.req.url).take(session.uid, Date.now()));
   return c.json({ left: Math.floor(left), limit: DAILY_NEURONS, pct: Math.min(100, Math.round(((DAILY_NEURONS - left) / DAILY_NEURONS) * 1000) / 10) });
 });

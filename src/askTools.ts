@@ -541,9 +541,12 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         due: dms, pct, graded: !!sc, ...(sc && sc.possible > 0 ? { e: sc.earned, p: sc.possible } : {}),
       });
     }
-    const by = sort || (scoreArgs.some((k) => k === "score_above" || k === "score_at_least") ? "highest" : scoreArgs.length ? "lowest" : due === "any" || due.startsWith("past") ? "latest" : "soonest");
+    // with no order asked and no date window: what's coming up first (soonest), then what's past (newest first), so
+    // "what assignments do I have" starts with tomorrow's, not with the one due furthest away
+    const by = sort || (scoreArgs.some((k) => k === "score_above" || k === "score_at_least") ? "highest" : scoreArgs.length ? "lowest" : due.startsWith("past") ? "latest" : due === "any" ? "coming" : "soonest");
     const key = (r: Row) => by === "lowest" ? r.pct ?? 1e9 : by === "highest" ? -(r.pct ?? -1e9) : by === "soonest" ? r.due ?? 9e15 : -(r.due ?? -9e15);
-    rows.sort((x, y) => key(x) - key(y));
+    const comingKey = (r: Row) => r.due === undefined ? 3e16 : r.due >= today ? r.due : 2e16 - r.due;
+    rows.sort((x, y) => by === "coming" ? comingKey(x) - comingKey(y) : key(x) - key(y));
     // the heading says exactly what was asked
     const what = kind === "any" ? "Assignments" : { test: "Tests", quiz: "Quizzes", homework: "Homework", project: "Projects", essay: "Essays", lab: "Labs" }[kind] ?? "Assignments";
     const bits = [
@@ -555,7 +558,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
       typeof a.score_below === "number" ? `scored below ${a.score_below}%` : "", typeof a.score_at_most === "number" ? `scored ${a.score_at_most}% or lower` : "",
       typeof a.score_above === "number" ? `scored above ${a.score_above}%` : "", typeof a.score_at_least === "number" ? `scored ${a.score_at_least}% or higher` : "",
     ].filter(Boolean);
-    const order = { lowest: "lowest score first", highest: "highest score first", soonest: "soonest due first", latest: "latest due first" }[by];
+    const order = { lowest: "lowest score first", highest: "highest score first", soonest: "soonest due first", latest: "latest due first", coming: "coming up first, then past" }[by];
     const facts = failed ? [`${failed} ${failed === 1 ? "class" : "classes"} couldn't be read.`] : [];
     // one class: its current grade too, so "how am I doing in Spanish" has the real number
     if (list.length === 1 && list.length < all.length && showNames && rd.may("grades")) {

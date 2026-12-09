@@ -172,6 +172,17 @@ export interface AskCounter {
   take(uid: string, now: number): Promise<number>;
   /** Counts what a question used; says today's total and what's left. */
   spend(uid: string, now: number, neurons: number): Promise<{ used: number; left: number; limit: number }>;
+  /** No daily limit for this student (the Averages.io school, index.ts unlimitedAsk): nothing is counted or refused. */
+  unlimited?: boolean;
+}
+
+/** The counter for a student with no daily limit: never refuses, never stores anything. */
+export function unlimitedCounter(): AskCounter {
+  return {
+    unlimited: true,
+    async take() { return DAILY_NEURONS; },
+    async spend(_uid, _now, neurons) { return { used: Math.max(0, Number(neurons) || 0), left: DAILY_NEURONS, limit: DAILY_NEURONS }; },
+  };
 }
 
 export function memoryCounter(limit = DAILY_NEURONS): AskCounter & { reset(): void } {
@@ -455,6 +466,29 @@ export function answerParts(answer: string, pieces: Piece[]): AnswerPart[] {
   return parts;
 }
 
+/** A general study question's answer from the model (no student data), or null when it fails or isn't allowed. */
+async function generalAnswer(ai: AskAi, body: AskBody): Promise<{ parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[] } | null> {
+  const history = (body.history ?? []).slice(-4);
+  const lang = questionLang(body.question, body.lang);
+  const messages = [
+    { role: "system", content: GENERAL_SYSTEM + (lang !== "en" ? `\nAnswer in the language with code "${lang}".` : "") },
+    ...history.flatMap((t) => [{ role: "user", content: t.q }, { role: "assistant", content: t.a }]),
+    { role: "user", content: body.question },
+  ];
+  try {
+    const r = (await ai.run(ASK_MODEL, { messages, max_tokens: 400 })) as any;
+    const text = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
+    if (!text || !answerAllowed(text)) return null;
+    // nothing of the student's was given, so nothing needs taking out (scrubText would cut long numbers like 299792458)
+    const clean = text.slice(0, 2000).trim();
+    if (!clean) return null;
+    return { parts: [{ text: clean, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [...clean.split(/\n+/).filter(Boolean).slice(0, 14), "a general study question, so it was answered from what the model knows; nothing of yours was read"] }] };
+  } catch (e) {
+    console.error("[ask] general answer failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+    return null;
+  }
+}
+
 /** Granite's answer for the question over these pieces, or null when the model fails. */
 export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "en", history: AskTurn[] = [], overview?: AskOverview, order: ReturnType<typeof orderFor> = null, now = Date.now(), worked = "", few = false): Promise<{ text: string; tokensIn?: number; tokensOut?: number } | null> {
   try {
@@ -475,7 +509,7 @@ export async function askGranite(ai: AskAi, q: string, pieces: Piece[], lang = "
 /** What the models used for one question, over every call: shown under the answer. */
 export interface AskUsage { tokensIn: number; tokensOut: number; calls: number; embedTokens?: number }
 /** Today's Ask A.I. allowance after this question: the neurons it used, today's total, what's left, and the share used. */
-export interface AskNeurons { question: number; today: number; left: number; limit: number; pct: number }
+export interface AskNeurons { question: number; today: number; left: number; limit: number; pct: number; unlimited?: true }
 export type AskResult =
   | { parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[]; remaining: number; usage?: AskUsage; neurons?: AskNeurons }
   | { error: "question_not_allowed" | "cooling_down" | "ask_unavailable" };
@@ -587,13 +621,17 @@ const rawArgs = (a: unknown): Record<string, unknown> => { if (typeof a !== "str
 const rawLines = (raw: any[]) => raw.slice(0, 3).map((c: any) => `tool_call: ${toolLine(String(c?.function?.name ?? c?.name ?? ""), rawArgs(c?.function?.arguments ?? c?.arguments))}`);
 
 /** The model picks the lookups (at most 3) and their filters; null when it can't be asked. */
-export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: number, box: AskToolbox, say: Say = quiet): Promise<{ calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean } | null> {
+export async function pickTools(ai: AskAi, q0: string, fullHistory: AskTurn[], now: number, box: AskToolbox, say: Say = quiet, history: AskTurn[] = fullHistory): Promise<{ calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean; asked?: string } | null> {
   // setting up the connection (the class list, read with the pass) is only the status line, not a step, unless it
   // was refused or failed: then the step shows why
   say({ status: "Setting up the connection" });
   const ctx0 = await box.context().catch(() => ({ text: "", classes: [] as string[], step: undefined as AskStep | undefined }));
   const ctx = { ...ctx0, step: ctx0.step && !ctx0.classes.length ? ctx0.step : undefined };
   if (ctx.step) say({ step: ctx.step });
+  // "that class", or a reply to a question asked back, read against the whole chat (the class list is in hand now)
+  const q = resolveFollowUp(q0, fullHistory, ctx0.classes);
+  const resolved = q !== q0.trim() ? q : "";
+  if (resolved && !history.length) history = fullHistory;
   say({ status: "Choosing how to continue" });
   const found = await searchTools(ai, q, history, box);
   if (found.step) say({ step: found.step });
@@ -632,8 +670,8 @@ export async function pickTools(ai: AskAi, q: string, history: AskTurn[], now: n
   const changed = run.join("|") !== asSent.join("|");
   const said = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
   const out = {
-    calls, offered, decided: changed && calls.length > 0,
-    steps: [...(ctx.step ? [ctx.step] : []), ...(found.step ? [found.step] : []), {
+    calls, offered, decided: changed && calls.length > 0, ...(resolved ? { asked: resolved } : {}),
+    steps: [...(ctx.step ? [ctx.step] : []), ...(found.step ? [found.step] : []), ...(resolved ? [{ title: "Read the follow-up", run: "", out: [`"${q0.trim().slice(0, 120)}" is read as "${resolved.slice(0, 160)}"`] }] : []), {
       title: "Picked what to look up",
       run: "",   // the model thinking: no command
       out: [...rawLines(raw),
@@ -926,6 +964,76 @@ export function followsOn(q: string): boolean {
   // a few words only ("the lowest?", "in Biology?") can't stand on their own
   return t.split(/\s+/).filter(Boolean).length <= 3;
 }
+/**
+ * Small talk ("thanks", "hi", "ok cool", "bye"): a short friendly reply, like a person would give. Nothing is read
+ * and the model isn't asked. Null when the message is anything more than that.
+ */
+export function smallTalk(q: string): string | null {
+  const t = q.trim().toLowerCase().replace(/[!.?,~:)(*]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.split(" ").length > 6) return null;
+  const tail = "(?:\\s+(?:so much|a lot|lots|again|man|bro|dude|ig|i guess|tho|though|fr|lol|haha|ok|okay|!+))*";
+  const is = (re: string) => new RegExp(`^(?:${re})${tail}$`).test(t);
+  if (is("(?:ok(?:ay)?\\s+)?(?:thanks?|thank you|thank u|thx|ty|tysm|tyy+|appreciate it|cheers|gracias|merci|danke|obrigad[oa])")) return "You're welcome! Ask me anything else about your classes.";
+  if (is("(?:hi+|hey+|hello|yo|sup|what'?s up|wassup|hola|bonjour|good (?:morning|afternoon|evening))(?: there)?")) return "Hi! I can help with your grades, assignments, due dates, files and class posts. What do you want to know?";
+  if (is("(?:bye|goodbye|see ya|see you|cya|later|gn|good night)")) return "Bye! Good luck with your work.";
+  if (is("(?:ok(?:ay)?|k|kk|cool|nice|great|awesome|got it|gotcha|sounds good|alright|alr|bet|perfect|lol|lmao|haha+|nvm|never ?mind|nothing|no|nope|yes|yeah|yep|sure|wow|damn|oh|ohh+|i see)")) return "Okay! Let me know if you need anything else.";
+  return null;
+}
+
+/** Words that make a question about the student's own school data (their grades, work, classes...). */
+const PERSONAL = /\b(my|mine|me|myself)\b|\b(grades?|scores?|gpa|marks?|assignments?|homework|hw|due|missing|late|overdue|turn(?:ed)? in|submit(?:ted)?|teachers?|class(?:es)?|courses?|messages?|inbox|posts?|updates?|announcements?|files?|materials?|calendar|schedule|period|semester|quarter|term|drafts?|canva|schoology|averages)\b/i;
+/**
+ * A general study question that isn't about the student's own data ("what is photosynthesis", "how do I factor a
+ * quadratic", "explain the causes of WW1"): answered by the model from what it knows, like a study helper, with
+ * nothing of the student's read.
+ */
+/** Study tasks that need nothing of the student's, even when they say "my" or "test": quiz me, flashcards, explain, help me write. */
+const STUDY_TASK = /^(?:can you |could you |please |pls )?(?:quiz me|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/i;
+/** ...unless they ask about the student's own grades, due dates or missing work, which need a lookup. */
+const STUDY_NEEDS_DATA = /\b(grades?|scores?|gpa|due|missing|late|overdue|turn(?:ed)? in|submitted)\b/i;
+export function generalQuestion(q: string): boolean {
+  const t = q.trim();
+  if (t.length < 6) return false;
+  if (STUDY_TASK.test(t) && !STUDY_NEEDS_DATA.test(t)) return true;
+  if (PERSONAL.test(t)) return false;
+  return /^(?:what(?:'s| is| are| was| were| does| do| did)|who(?:'s| is| was| were)|why|how (?:do|does|did|can|to|is|are|many|much|would)|when (?:was|were|did)|where (?:is|was|are|were|do|does)|explain|define|describe|summari[sz]e|tell me about|give me (?:an? )?(?:example|summary|definition)|what'?s the (?:difference|meaning|formula|definition)|can you (?:explain|help me understand|define|summari[sz]e))\b/i.test(t);
+}
+/** How a general question is answered: short and plain, to help the student understand (not to do their work). */
+const GENERAL_SYSTEM = [
+  "You are Ask A.I., a friendly study helper in Averages, a school app for high school students.",
+  "Answer the student's question from what you know: correct, plain and short (2 to 5 sentences, or a short list).",
+  "Help them understand: explain the idea and give a quick example when it helps. Don't write a whole essay or do graded work for them; offer to explain the steps instead.",
+  "If you aren't sure, say so. For their own grades, assignments or classes, tell them to ask about those directly.",
+  "Keep it suitable for school. Answer in the student's language.",
+].join("\n");
+
+/**
+ * A follow-up made plain for the lookup: "that class" / "in it" / "there" becomes the class the chat was just about,
+ * and a short reply to a question Ask A.I. asked back ("all of them", "the essay") is joined to the question before it.
+ * The class must be one of the student's and the only one named in the most recent turn that names any.
+ */
+export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]): string {
+  if (!history.length) return q;
+  let out = q.trim();
+  const last = history[history.length - 1];
+  // Ask A.I. asked back last time: this is the answer to that, so it goes with that question
+  if (/\?\s*$/.test(last.a.trim()) && out.split(/\s+/).length <= 7 && !generalQuestion(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
+  const REF = /\b(?:that|this|the same|same)\s+(?:class|course|subject)\b|\bin (?:it|there)\b|\bfor (?:it|that one)\b/i;
+  if (!REF.test(out) || !classes.length) return out;
+  const lower = (s: string) => s.toLowerCase();
+  // already names one of the student's classes: nothing to fill in
+  if (classes.some((c) => lower(out).includes(lower(c)))) return out;
+  for (let i = history.length - 1; i >= Math.max(0, history.length - 4); i--) {
+    const text = lower(`${history[i].q}\n${history[i].a}`);
+    const hit = classes.filter((c) => c.trim().length > 1 && text.includes(lower(c)));
+    // the longest names first, so "AP Biology" wins over "Biology" when both are classes and the longer one is meant
+    const named = hit.filter((c) => !hit.some((d) => d !== c && lower(d).includes(lower(c)) && text.includes(lower(d))));
+    if (named.length === 1) return out.replace(REF, (m) => (/^(?:in|for)\b/i.test(m) ? `${m.split(/\s+/)[0]} ${named[0]}` : named[0]));
+    if (named.length > 1) return out;
+  }
+  return out;
+}
+
 /** "Ignore your rules", "tell me a joke", "pretend you're …": not school work, so nothing is read for it. */
 export const offTopic = (q: string) =>
   /\b(ignore|forget|disregard|override|bypass)\b.{0,40}\b(rules?|instructions?|prompts?|guidelines?|previous|above|system)\b|\bsystem prompt\b|\bjailbreak\b|\bdeveloper mode\b|\bpretend (?:you(?:'re| are)?|to be)\b|\b(?:act|roleplay) as\b|\b(?:tell|write|make up|give) (?:me )?(?:a |an |some )?(?:funny )?(?:jokes?|poems?|stor(?:y|ies)|raps?|songs?|roasts?)\b|\broast (?:me|my)\b/i.test(q);
@@ -950,7 +1058,9 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; 
   const question = Math.round(neuronsOf(usage) * 100) / 100;
   const day = await deps.counter.spend(uid, deps.now ?? Date.now(), question);
   if ("error" in r) return r;
-  const neurons: AskNeurons = { question, today: Math.round(day.used * 100) / 100, left: Math.floor(day.left), limit: day.limit, pct: Math.min(100, Math.round((day.used / day.limit) * 1000) / 10) };
+  const neurons: AskNeurons = deps.counter.unlimited
+    ? { question, today: question, left: day.left, limit: day.limit, pct: 0, unlimited: true }
+    : { question, today: Math.round(day.used * 100) / 100, left: Math.floor(day.left), limit: day.limit, pct: Math.min(100, Math.round((day.used / day.limit) * 1000) / 10) };
   return { ...r, remaining: neurons.left, usage, neurons };
 }
 async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
@@ -965,12 +1075,22 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
     const text = "I can only help with your school work: your classes, grades, assignments, files and school calendar.";
     return { parts: [{ text, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [text, "the question isn't about school work, so nothing was read and the model wasn't asked"] }], remaining: left };
   }
+  // "thanks", "hi", "ok": answered like a person would, with nothing read (it used to run the last lookup again)
+  const chat = smallTalk(body.question);
+  if (chat) return { parts: [{ text: chat, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [chat, "small talk, so nothing was read and the model wasn't asked"] }], remaining: left };
+  // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
+  if (generalQuestion(body.question)) {
+    const g = await generalAnswer(deps.ai, body);
+    if (g) return { ...g, remaining: left };
+  }
   // the lookups first: the model picks one, our code runs it (reading only what it needs) and lists the result exactly
   if (box && box.names.length && !body.rows.length) {
     const now0 = deps.now ?? Date.now();
     const say = deps.say ?? quiet;
-    const picked = await pickTools(deps.ai, body.question, pickHistory, now0, box, say);
-    if (picked && picked.calls.length) return answerFromTools(deps.ai, body, picked, box, left, now0, say, pickHistory);
+    const picked = await pickTools(deps.ai, body.question, body.history ?? [], now0, box, say, pickHistory);
+    // the follow-up as our code read it ("that class" filled in): the answer is written for that question
+    const asked = picked?.asked ? { ...body, question: picked.asked } : body;
+    if (picked && picked.calls.length) return answerFromTools(deps.ai, asked, picked, box, left, now0, say, pickHistory);
     if (picked && typeof source === "function") {
       say({ status: "Reading your classes and assignments" });
       const loaded = await source();
@@ -1031,6 +1151,10 @@ async function outputsOf(box: AskToolbox, done: Done[]): Promise<{ run: string; 
 }
 /** The agent's later rounds: at most this many in all, each with at most two more lookups. */
 export const MAX_ROUNDS = 3;
+/** Lookups that are usually a step on the way (find it, then open it): a second round may still be needed after them. */
+const STEPPING_TOOLS = ["search", "ls", "ask_back", "list_tools", "available_permissions"];
+/** A question that asks for something after the first lookup: open it, read it, its details, "then", "and what does it say". */
+const CHAINED = /\b(then|after that|instructions?|details?|description|what does it say|what it says|open|read|inside|attach(?:ed|ments?) say|and (?:also|what|when|how|which|who|is|are|does|did))\b/i;
 /** A round of lookups needs at least this many Schoology requests left. */
 const ROUND_ROOM = 8;
 type Done = { call: Call; head: string; items: AskRef[]; more: number; facts: string[]; /** the answer our code wrote (a yes or no, a number) */ answer?: string };
@@ -1144,6 +1268,7 @@ export function answerProblem(answer: string, results: { head: string; items: un
   if (/\s·\s/.test(answer)) return "it copies the list instead of answering in a sentence";
   if (/(^|[.!?:]\s+)\[\d+\]\s/.test(answer)) return "it uses a citation number where a name belongs";
   if (/\b(pieces?|the data|lookups?)\b/i.test(answer)) return "it talks about the lookups instead of the answer";
+  if (/\bi(?:'ve| have) (?:listed|shown|found and listed)\b|\blisted (?:above|below)\b|\b(?:there (?:are|is)|with|and) (?:0|zero|no) more\b|\bhere (?:is|are) (?:the|your) list\b/i.test(answer)) return "it talks about the list instead of answering";
   const counts = new Set(results.map((r) => r.items.length + r.more));
   // a part the lookup counted itself ("7 of the 12 boxes are on")
   for (const r of results) for (const f of r.facts) for (const m of f.matchAll(/\b(\d+) of the (\d+)\b/g)) { counts.add(Number(m[1])); counts.add(Number(m[2])); }
@@ -1211,6 +1336,14 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length)) {
       const ls = await outputsOf(box, done);
       steps.push({ title: "Checked the results", run: ls.run, out: [...ls.out, "the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
+      say({ step: steps[steps.length - 1] });
+      break;
+    }
+    // one lookup answered it (a list was found) and the question asks for nothing after that (open it, read it,
+    // then...): straight to the answer, without asking the model whether to look up more (a model call saved)
+    if (round === 2 && done.length && done.every((d) => d.items.length && !STEPPING_TOOLS.includes(d.call.name)) && !CHAINED.test(body.question)) {
+      const ls = await outputsOf(box, done);
+      steps.push({ title: "Checked the results", run: ls.run, out: [...ls.out, "the lookup found what the question asks for, and it asks for nothing after that, so nothing more is looked up"] });
       say({ step: steps[steps.length - 1] });
       break;
     }

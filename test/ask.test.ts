@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -327,6 +327,14 @@ const rU: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question
   check("remaining is the neurons left", rU.remaining, rU.neurons.left); }
 { const c2 = memoryCounter(5); await c2.spend("u9", Date.now(), 5);
   check("allowance used up: cooling_down, before anything is read", ((await ask({ ai: AI, counter: c2 }, "u9", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs)) as any).error, "cooling_down"); }
+{ // the Averages.io school (no daily limit): never refused, nothing counted, and the answer says so
+  const un = unlimitedCounter();
+  reply = { choices: [{ index: 0, message: { role: "assistant", content: "Quiz is Friday [1]." } }], usage: { prompt_tokens: 1200, completion_tokens: 34 } };
+  const rN: any = await ask({ ai: AI, counter: un }, "u9", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"] }, pcs);
+  check("no limit: answered, marked unlimited, nothing used up", [rN.parts?.[0]?.text, rN.neurons?.unlimited, rN.neurons?.pct], ["Quiz is Friday.", true, 0]);
+  for (let i = 0; i < 30; i++) await un.spend("u9", Date.now(), 50);
+  check("no limit: a hundred times the allowance later, still never cooling_down", typeof (await un.take("u9", Date.now())), "number");
+  check("no limit: take is never -1", (await un.take("u9", Date.now())) >= 0, true); }
 check("an answer with no usage reported counts 0 tokens", rC.usage.tokensIn, 0);
 reply = { choices: [] };
 check("an answer in no known shape: ask_unavailable", ((await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "chem quiz", rows: [], useMessages: false, lang: "en", perms: [] }, pcs)) as any).error, "ask_unavailable");
@@ -483,6 +491,64 @@ check("Incognito: 403", (await call({ question: "x", perms: [] }, await cookieFo
   check("streamed: a bad request is still plain JSON", [bad.status, (await bad.json()).error], [400, "invalid_body"]);
 }
 check("no Workers AI: 503", (await call({ question: "x", perms: [] }, cookie, { SESSION_SECRET: SECRET, FEATURES_ON: "ai-ask" })).data?.error, "ask_not_configured");
+
+console.log("\ntalking like a person (Dec 2026)");
+{
+  check("thanks, in the ways students say it", ["thanks", "thanks ig", "thank you so much!", "ty", "tysm", "ok thanks", "thx lol", "Thanks!!"].map((x) => !!smallTalk(x)), [true, true, true, true, true, true, true, true]);
+  check("hi, bye, ok", ["hi", "hey there", "bye", "ok", "cool", "got it", "nvm"].map((x) => !!smallTalk(x)), [true, true, true, true, true, true, true]);
+  check("real questions are never small talk", ["thanks, what's due tomorrow?", "ok what is my grade in bio", "hi can you list my missing work", "what assignments do I have"].map((x) => smallTalk(x)), [null, null, null, null]);
+  check("general study questions", ["what is photosynthesis", "how do I factor a quadratic", "explain the causes of world war 1", "who was Napoleon", "what's the difference between mitosis and meiosis", "define osmosis"].map(generalQuestion), [true, true, true, true, true, true]);
+  check("questions about the student's own things are not general", ["what is my grade", "what is due tomorrow", "how do I turn in the lab", "what are my missing assignments", "who is my chem teacher", "what is the next test in Spanish class", "explain my gpa"].map(generalQuestion), [false, false, false, false, false, false, false]);
+  check("study tasks are general even with 'my' or 'test'", ["quiz me on the french revolution", "make flashcards for my bio test", "help me study for my chem test", "write an email to my teacher asking for an extension", "how should I study for finals"].map(generalQuestion), [true, true, true, true, true]);
+  check("...unless they need the student's grades or due dates", ["help me study for what's due tomorrow", "quiz me on my missing work"].map(generalQuestion), [false, false]);
+  check("an answer about the list itself is written again", answerProblem("I've listed 60 assignments from AP Human Geog A. There are 0 more assignments.", [{ head: "Assignments", items: [{ title: "a" }], more: 0, facts: [] }], ""), "it talks about the list instead of answering");
+  const classes = ["AP Human Geog A", "Algebra 2A", "English 101", "Hon Biology", "Spanish 2A"];
+  const h1 = [{ q: "what is my ap grade", a: "You have a B (85.26%) in AP Human Geog A." }];
+  check("'that class' becomes the class the chat was just about", resolveFollowUp("what assignments do I have in that class tho", h1, classes), "what assignments do I have in AP Human Geog A tho");
+  check("'in it' too", resolveFollowUp("what's due in it", h1, classes), "what's due in AP Human Geog A");
+  check("a question that names a class is left alone", resolveFollowUp("what's due in that class, Algebra 2A", h1, classes), "what's due in that class, Algebra 2A");
+  check("two classes named last time: left alone (not a guess)", resolveFollowUp("what's due in that class", [{ q: "compare bio and spanish", a: "Hon Biology is a B and Spanish 2A is an A." }], classes), "what's due in that class");
+  check("no chat before: left alone", resolveFollowUp("what's due in that class", [], classes), "what's due in that class");
+  const h2 = [...h1, { q: "what assignments do I have in that class tho", a: "Which assignments in AP Human Geog A do you want to know about?" }];
+  check("a reply to a question asked back joins that question (and its class is filled in)", resolveFollowUp("like all of them", h2, classes), "what assignments do I have in AP Human Geog A tho (all of them)");
+  check("a new full question after a question asked back stands on its own", resolveFollowUp("what is photosynthesis", h2, classes), "what is photosynthesis");
+
+  // through ask(): small talk reads nothing and asks no model; a study question asks the model with no tools
+  calls.length = 0;
+  const t1: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "thanks ig", rows: [], useMessages: false, lang: "en", perms: ["assignments"], history: h1 } as any, pcs);
+  check("'thanks ig': a friendly reply, no model, nothing read", [t1.parts?.[0]?.text?.startsWith("You're welcome"), calls.length, t1.refs.length], [true, 0, 0]);
+  calls.length = 0; reply = { choices: [{ index: 0, message: { role: "assistant", content: "Photosynthesis is how plants turn light, water and CO2 into sugar and oxygen." } }] };
+  const g1: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "what is photosynthesis", rows: [], useMessages: false, lang: "en", perms: ["assignments"] } as any, pcs);
+  check("a study question: answered from the model, no tools, nothing of the student's sent", [g1.parts?.[0]?.text?.startsWith("Photosynthesis"), calls.length, !!calls[0]?.input?.tools, JSON.stringify(calls[0]?.input).includes("Chem quiz")], [true, 1, false, false]);
+  calls.length = 0; reply = { choices: [{ index: 0, message: { role: "assistant", content: "The speed of light is 299792458 m/s." } }] };
+  const g2: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "what is the speed of light", rows: [], useMessages: false, lang: "en", perms: [] } as any, pcs);
+  check("a study answer keeps its long numbers", g2.parts?.[0]?.text, "The speed of light is 299792458 m/s.");
+
+  // the lookup gets the follow-up as read ("that class" filled in), and says so in a step
+  calls.length = 0;
+  reply = { choices: [{ index: 0, message: { role: "assistant", content: "", tool_calls: [{ function: { name: "find_assignments", arguments: "{}" } }] } }] };
+  const box: any = { names: ["find_assignments"], specs: [{ type: "function", function: { name: "find_assignments", description: "list assignments", parameters: { type: "object", properties: { class: { type: "string" } } } } }],
+    async context() { return { text: "", classes }; }, async run() { return { head: "x", items: [], more: 0, facts: [], step: { title: "x", run: "", out: [] } }; } };
+  const pk: any = await pickTools(AI as any, "what assignments do I have in that class tho", h1, Date.now(), box);
+  const sent = JSON.stringify(calls[0]?.input?.messages ?? []);
+  check("the model is asked with the class filled in", [pk?.asked, sent.includes("in AP Human Geog A tho")], ["what assignments do I have in AP Human Geog A tho", true]);
+  check("...and a step says how the follow-up was read", pk?.steps?.some((st: any) => st.title === "Read the follow-up"), true);
+}
+{ // from A to B: one lookup that found the list goes straight to the answer (pick, then write: two model calls)
+  const seq: any[] = [];
+  const AI2 = { async run(model: string, input: any) { seq.push(input.tools ? "pick" : "write"); return input.tools
+    ? { choices: [{ message: { content: "", tool_calls: [{ function: { name: "find_assignments", arguments: "{}" } }] } }] }
+    : { choices: [{ message: { content: "You have 2 assignments due this week." } }] }; } };
+  const box2: any = { names: ["find_assignments", "open_item"], specs: ["find_assignments", "open_item"].map((n) => ({ type: "function", function: { name: n, description: n, parameters: { type: "object", properties: {} } } })),
+    async context() { return { text: "", classes: [] }; },
+    async run() { return { head: "Assignments due in the next 7 days (2)", items: [{ title: "Lab", sub: "Due Fri", kind: "assignment" }, { title: "Essay", sub: "Due Sat", kind: "assignment" }], more: 0, facts: [], step: { title: "Ran", run: "", out: [] } }; } };
+  const r2: any = await ask({ ai: AI2 as any, counter: memoryCounter() }, "u1", { question: "what's due this week", rows: [], useMessages: false, lang: "en", perms: ["assignments"] } as any, [], [], box2);
+  check("one lookup that answered it: picked, then written (no extra round)", seq, ["pick", "write"]);
+  check("...and the list is there", r2.parts.filter((p: any) => p.item).map((p: any) => p.sources[0].title), ["Lab", "Essay"]);
+  seq.length = 0;
+  await ask({ ai: AI2 as any, counter: memoryCounter() }, "u1", { question: "find the lab and what does it say", rows: [], useMessages: false, lang: "en", perms: ["assignments"] } as any, [], [], box2);
+  check("a question that asks for more after the first lookup still gets another round", seq.filter((x) => x === "pick").length >= 2, true);
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
