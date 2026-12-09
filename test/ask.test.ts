@@ -342,7 +342,7 @@ console.log("\na new question, or one that follows on (Dec 2026)");
   for (const q of ["and in Hon Biology?", "what about English?", "what if I get 45/60 on it?", "the lowest?", "why?", "when is that due?", "which one is due first?", "and the highest one", "same for algebra"]) check(`follows on: ${q}`, followsOn(q), true);
   calls.length = 0; reply = { response: "Quiz is Friday [1]." };
   await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: [], useMessages: false, lang: "en", perms: ["assignments"], history: [{ q: "did i turn in the reading check in my ap class?", a: "Reading Check: Ch. 6: not turned in yet." }] }, pcs);
-  check("a new question: the chat before it isn't sent", calls.filter((c) => c.model === ASK_MODEL).every((c) => !JSON.stringify(c.input).includes("reading check")), true);
+  check("a new question: the answer still knows the chat before it", calls.filter((c) => c.model === ASK_MODEL).some((c) => JSON.stringify(c.input).includes("reading check")), true);
   calls.length = 0;
   await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "and the history essay?", rows: [], useMessages: false, lang: "en", perms: ["assignments"], history: [{ q: "when is the chem quiz", a: "Quiz is Friday." }] }, pcs);
   check("a follow-up: it is", calls.filter((c) => c.model === ASK_MODEL).some((c) => JSON.stringify(c.input).includes("when is the chem quiz")), true);

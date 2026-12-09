@@ -3,7 +3,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/aiPass.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { boxesFor, keepSchoolDates, keptTotal, makePass, makeToolToken, mayUse, noteRead, noteUse, OUTPUTS_ALL_MAX, OUTPUTS_MAX, openPass, openToolToken, outputData } from "../src/aiPass.ts";
+import { boxesFor, endPass, keepSchoolDates, makePass, makeToolToken, mayUse, noteRead, noteUse, openPass, openToolToken, outputData } from "../src/aiPass.ts";
 import { forgetAllReads, gatedCreds, READS, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
 import { traceLines } from "../src/askTools.ts";
 import { cmd, parseLine, readCmd, toolCmd } from "../src/shellCmd.ts";
@@ -143,7 +143,8 @@ console.log("\nPOST /ai/sh");
   check("school calendar: a token without the calendar box is refused", (await sh("dir /calendar/school", { bearer: tok })).status, 403);
   check("school calendar: cat isn't a list", (await sh("cat /calendar/school", { bearer: ctok })).status, 403);
   check("school calendar: nothing else under /calendar", (await sh("dir /calendar/link", { bearer: ctok })).status, 403);
-  check("school calendar: in ls /ai/outputs", (await sh("ls /ai/outputs", { bearer: cg.data.pass })).data?.outputs?.[0]?.got?.[0]?.data?.dates?.length, 1);
+  { const o = (await sh("ls /ai/outputs", { bearer: cg.data.pass })).data?.outputs?.[0];
+    check("school calendar: in ls /ai/outputs, the command only (not the dates)", [o?.got?.[0]?.cmd, "data" in (o?.got?.[0] ?? {})], ["dir /calendar/school", false]); }
   check("an expired pass: 401", (await sh("ls /ai/outputs", { bearer: await makePass({ uid: U, boxes: [], session: SESSION, id: "x" }, SECRET, -1) })).status, 401);
 }
 
@@ -161,23 +162,23 @@ console.log("\nthe runner's reads through the API");
   check("writes are refused: Ask A.I. only reads", await schoologyRequest("PUT", "/messages/inbox/1", gate, {}).then(() => 0, (e) => e.status), 403);
 }
 
-console.log("\nAsk A.I.'s reads, reused by the pages");
+console.log("\nAsk A.I.'s reads are never kept");
 {
   const was = READS.on, realNow = Date.now;
   READS.on = true; forgetAllReads();
   let t = realNow();
   Date.now = () => t;
   try {
-    const page = { ...SESSION }, ask = { ...SESSION, trace: [] as TraceEntry[], noWait: true };
+    const page = { ...SESSION }, ask = { ...SESSION, trace: [] as TraceEntry[], noWait: true, noShare: true };
     fetched.length = 0;
     await schoologyGet("/sections/9001/assignments", ask as any, { start: 0, limit: 200, with_attachments: "true" });
-    t += 60_000;
+    t += 5_000;
     await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
-    check("a page a minute after a question reuses Ask A.I.'s read", fetched.length, 1);
-    t += 61_000;
-    await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
-    check("after 2 minutes it's read again", fetched.length, 2);
-    t += 31_000;
+    check("a page right after a question reads Schoology itself (nothing the question read was kept)", fetched.length, 2);
+    t += 5_000;
+    await schoologyGet("/sections/9001/assignments", ask as any, { start: 0, limit: 200, with_attachments: "true" });
+    check("and a question never reuses a page's read either", fetched.length, 3);
+    t += 5_000;
     await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
     check("a page's own read is still kept 30 seconds", fetched.length, 3);
   } finally { Date.now = realNow; READS.on = was; forgetAllReads(); }
@@ -228,7 +229,7 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
   const cmds = (st: any) => String(st.run).split("\n").filter((l: string) => l.startsWith("$ ") && !l.startsWith("$ sleep "));
   { const o = JSON.parse(byTitle("Checked the results")?.res?.[0]?.body ?? "{}").outputs ?? [];
     const fa = o.find((x: any) => /^find_assignments/.test(x.lookup));
-    check("ls /ai/outputs returns what each lookup got: Schoology's replies as they came", [o.length, fa?.status, fa?.got?.length, Array.isArray(fa?.got?.[0]?.data?.assignment)], [2, "granted", 2, true]); }
+    check("ls /ai/outputs lists each lookup's commands, never what Schoology sent back", [o.length, fa?.status, fa?.got?.length, fa?.got?.every((g: any) => typeof g.cmd === "string" && !("data" in g)), JSON.stringify(o).includes('"assignment"')], [2, "granted", 2, true, false]); }
   check("each command in a step has the API's reply, in order", steps.filter((st) => st.run).every((st) => JSON.stringify((st.res ?? []).map((x: any) => x.cmd)) === JSON.stringify(cmds(st))), true);
   check("a read the question already made (the class list) isn't sent to Schoology again", fetched.filter((f) => /\/users\/\d+\/sections/.test(readCmd(f))).length, 1);
   check("a read's reply is Schoology's answer as the API sent it", Array.isArray(JSON.parse(look?.res?.[0]?.body ?? "{}").assignment), true);
@@ -247,16 +248,15 @@ console.log("\n/ai/ask: every command a step shows is what was sent");
 
 console.log("\nwhat a pass keeps in memory");
 {
-  // replies are kept for `ls /ai/outputs` up to OUTPUTS_MAX per question and OUTPUTS_ALL_MAX for every question together
-  const big = { assignment: [{ title: "x".repeat(60_000) }] };
+  // nothing a command got is kept: only its line, and only while the question runs
   const row = noteUse("mem-a", "use find_assignments", true);
-  for (let i = 0; i < 6; i++) noteRead("mem-a", row, `dir /schoology/sections/1/assignments page=${i}`, big);
+  for (let i = 0; i < 6; i++) noteRead("mem-a", row, `dir /schoology/sections/1/assignments page=${i}`);
   const kept = outputData("mem-a")[0];
-  check("one question keeps at most OUTPUTS_MAX of replies (the rest are counted, not kept)", [OUTPUTS_MAX <= 200_000, kept.got.length, JSON.stringify(kept.got).length <= OUTPUTS_MAX + 2000], [true, 3, true]);
-  const before = keptTotal();
-  for (let p = 0; p < 60; p++) { const r = noteUse("mem-" + p, "use find_assignments", true); for (let i = 0; i < 3; i++) noteRead("mem-" + p, r, "dir /schoology/sections/1/assignments", big); }
-  check("every question together stays under OUTPUTS_ALL_MAX", [keptTotal() <= OUTPUTS_ALL_MAX, keptTotal() > before], [true, true]);
-  check("past the total, a lookup's line is still kept", outputData("mem-59")[0]?.lookup, "find_assignments");
+  check("a pass keeps the commands, never replies", [kept.got.length, kept.got.every((g) => Object.keys(g).join() === "cmd")], [6, true]);
+  for (let i = 0; i < 100; i++) noteRead("mem-a", row, "dir /schoology/x");
+  check("at most 60 commands are noted per lookup (the rest are counted)", [outputData("mem-a")[0].got.length, outputData("mem-a")[0].lookup], [60, "find_assignments"]);
+  endPass("mem-a");
+  check("an answered question's pass is gone at once", outputData("mem-a"), []);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

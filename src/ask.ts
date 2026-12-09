@@ -957,9 +957,10 @@ export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; 
   return { ...r, remaining: neurons.left, usage, neurons };
 }
 async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
-  // a question that stands on its own ("what course materials do I have?") is answered from its own words: the chat
-  // before it would pull the model back to an older question's class or lookup
-  if (body.history?.length && !followsOn(body.question)) body = { ...body, history: [] };
+  // The chat so far always goes to the model that writes the answer, so it knows what was said. A question that stands
+  // on its own ("what course materials do I have?") picks its lookups from its own words, though: the chat before it
+  // would pull the choice back to an older question's class or lookup.
+  const pickHistory = body.history?.length && !followsOn(body.question) ? [] : body.history ?? [];
   if (!questionAllowed(body.question)) return { error: "question_not_allowed" };
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
@@ -971,8 +972,8 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   if (box && box.names.length && !body.rows.length) {
     const now0 = deps.now ?? Date.now();
     const say = deps.say ?? quiet;
-    const picked = await pickTools(deps.ai, body.question, body.history ?? [], now0, box, say);
-    if (picked && picked.calls.length) return answerFromTools(deps.ai, body, picked, box, left, now0, say);
+    const picked = await pickTools(deps.ai, body.question, pickHistory, now0, box, say);
+    if (picked && picked.calls.length) return answerFromTools(deps.ai, body, picked, box, left, now0, say, pickHistory);
     if (picked && typeof source === "function") {
       say({ status: "Reading your classes and assignments" });
       const loaded = await source();
@@ -1201,7 +1202,7 @@ export function codeLead(shown: { head: string; items: AskRef[]; more: number; a
 /** Hi-there openers and the like come off: the answer starts with the answer. */
 const unGreet = (t: string) => { const s = t.replace(/^\s*(?:hey|hi|hello)(?:\s+there)?\s*[!,.]\s*/i, ""); return s.charAt(0).toUpperCase() + s.slice(1); };
 
-async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean }, box: AskToolbox, left: number, now: number, say: Say = quiet): Promise<AskResult> {
+async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean }, box: AskToolbox, left: number, now: number, say: Say = quiet, pickHistory: AskTurn[] = body.history ?? []): Promise<AskResult> {
   const history = body.history ?? [];
   const done: Done[] = [];
   const steps: AskStep[] = [...picked.steps];
@@ -1218,7 +1219,7 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
       break;
     }
     if (box.left && box.left() < ROUND_ROOM) { steps.push({ title: "Stopped looking", run: "", out: [`only ${box.left()} Schoology requests left for this question, so the answer uses what was found`] }); break; }
-    const next = await nextRound(ai, body.question, history, now, box, picked.offered, done, round, say);
+    const next = await nextRound(ai, body.question, pickHistory, now, box, picked.offered, done, round, say);
     steps.push(next.step);
     say({ step: next.step });
     if (!next.calls.length) break;

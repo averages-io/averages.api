@@ -93,12 +93,6 @@ async function failure(response: Response, path: string): Promise<SchoologyError
 export const READS = {
   on: typeof navigator !== "undefined" && (navigator as any).userAgent === "Cloudflare-Workers",
   shareMs: 30_000,
-  /**
-   * A read Ask A.I. made (through POST /ai/sh) is kept longer: a page opened right after a question reads the same
-   * things (classes, grades, each class's assignments and discussions), and Schoology's allowance (about 50 requests
-   * every 5 seconds) is shared by both, so the page gets them here instead of waiting out a "slow down".
-   */
-  askShareMs: 120_000,
   max: 400,
 };
 const shared = new Map<string, { at: number; text: string; keep: number }>();
@@ -130,7 +124,7 @@ export interface TraceEntry {
  * the API's own side of such a read: a 429 goes straight back, and the runner does the waiting.
  */
 export type Gateway = (line: string) => Promise<Response>;
-type Traced = Credentials & { trace?: TraceEntry[]; gateway?: Gateway; onWait?: (ms: number) => void; noWait?: boolean };
+type Traced = Credentials & { trace?: TraceEntry[]; gateway?: Gateway; onWait?: (ms: number) => void; noWait?: boolean; noShare?: boolean };
 /** Credentials for one Ask A.I. lookup: no keys or tokens, only the way to ask the API. */
 export type GatedCreds = Credentials & { trace: TraceEntry[]; gateway: Gateway; onWait?: (ms: number) => void; seen?: Map<string, Promise<unknown>> };
 /**
@@ -218,7 +212,8 @@ async function schoologyGetShared<T = unknown>(
   query: Record<string, string | number | undefined> = {},
   entry?: TraceEntry
 ): Promise<T> {
-  if (!READS.on) return schoologyGetFresh<T>(path, creds, query);
+  // Ask A.I.'s reads (POST /ai/sh) always go to Schoology and are never kept: what a question read isn't held for later
+  if (!READS.on || (creds as Traced).noShare) return schoologyGetFresh<T>(path, creds, query);
   const url = schoologyUrl(path, query);
   const k = `${whoOf(creds)}\u0001${url.href}`;
   const hit = shared.get(k);
@@ -226,8 +221,7 @@ async function schoologyGetShared<T = unknown>(
   if (hit && Date.now() - hit.at < hit.keep) { noteReused(); if (entry) entry.reused = true; return JSON.parse(hit.text) as T; }
   const value = await schoologyGetFresh<T>(path, creds, query);
   const now = Date.now();
-  const keep = (creds as Traced).noWait ? READS.askShareMs : READS.shareMs;
-  try { shared.delete(k); shared.set(k, { at: now, text: JSON.stringify(value), keep }); } catch { /* not worth keeping */ }
+  try { shared.delete(k); shared.set(k, { at: now, text: JSON.stringify(value), keep: READS.shareMs }); } catch { /* not worth keeping */ }
   if (shared.size > READS.max) for (const [key, v] of shared) { if (now - v.at >= v.keep || shared.size > READS.max * 0.8) shared.delete(key); else break; }
   return value;
 }

@@ -175,7 +175,7 @@ import {
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, cleanSchoolDates, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
 import { ACCESS_DENIED, cmd, parseLine, toolCmd } from "./shellCmd.ts";
-import { countCommand, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputData, outputRows, OVERVIEW_TOOL, PASS_TTL, keepSchoolDates, schoolDatesOf, type Box } from "./aiPass.ts";
+import { countCommand, endPass, allowedBoxes, deleteAskChoice, loadAskChoice, saveAskChoice, BOX_NAMES, makePass, makeToolToken, mayRead, mayUse, noteRead, noteUse, openPass, openToolToken, outputData, outputRows, OVERVIEW_TOOL, PASS_TTL, keepSchoolDates, schoolDatesOf, type Box } from "./aiPass.ts";
 import { findMessageFile, getRecipients, getThread, namesFrom } from "./messages.ts";
 import { getFolder, getSectionGrades, parseFolder, schoologyCourses } from "./extras.ts";
 import { dataExtrasRoutes, messagesRoutes } from "./extrasRoutes.ts";
@@ -1440,7 +1440,11 @@ app.post("/ai/ask", requireSession, async (c) => {
     out: ["Signed in · Averages Plus · ai-ask on", req.perms.length || req.useMessages ? `Allowed to read: ${[...req.perms, ...(req.useMessages ? ["messages"] : [])].join(", ")}` : "Allowed to read nothing (only this page's rows)",
       allowed.length ? `Lookups allowed: ${allowed.join(", ")}` : "No lookups allowed"],
   };
+  // the question is answered: its pass is ended at once, so nothing it noted is kept until the pass would expire
   const answer = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
+    try { return await answerOnce(say); } finally { const id = (await openPass(pass, c.env.SESSION_SECRET).catch(() => null))?.id; if (id) endPass(id); }
+  };
+  const answerOnce = async (say?: Say): Promise<{ status: 200 | 403 | 429 | 503; body: Record<string, unknown> }> => {
     let r: Awaited<ReturnType<typeof ask>>;
     try {
       r = await ask({ ai: c.env.AI as any, counter: askCounterFor(c.env, c.req.url), now, say: say && ((e) => say("step" in e ? { step: withReplies(e.step) } : e)) }, session.uid, req, readAll, [], box);
@@ -1614,13 +1618,13 @@ app.post("/ai/sh", async (c) => {
     if (target === "/drive/drafts") {
       if (p.name !== "dir" || !tok.boxes.includes("drafts")) return denied();
       const drafts = await draftRows(c, tok.uid);
-      noteRead(tok.passId, tok.row, line, { drafts });
+      noteRead(tok.passId, tok.row, line);
       return c.json({ drafts });
     }
     if (target === "/calendar/school") {
       if (p.name !== "dir" || !tok.boxes.includes("calendar")) return denied();
       const dates = schoolDatesOf(tok.passId) ?? [];
-      noteRead(tok.passId, tok.row, line, { dates });
+      noteRead(tok.passId, tok.row, line);
       return c.json({ dates });
     }
     if (!target.startsWith("/schoology/")) return denied();
@@ -1629,10 +1633,10 @@ app.post("/ai/sh", async (c) => {
     const query = Object.fromEntries(Object.entries(p.kv).map(([k, v]) => [k, String(v)]));
     // the student's own sign-in, opened here only; a 429 goes straight back for the runner to wait out
     const trace: TraceEntry[] = [];
-    const creds = { ...(tok.session as SessionData), trace, noWait: true };
+    const creds = { ...(tok.session as SessionData), trace, noWait: true, noShare: true };
     try {
       const v = await schoologyGet(path, creds as any, query);
-      noteRead(tok.passId, tok.row, line, v);
+      noteRead(tok.passId, tok.row, line);
       if (trace[0]?.reused) c.header("X-Reused", "1");
       return c.json(v as any);
     } catch (e) {
@@ -1654,7 +1658,7 @@ app.post("/ai/sh", async (c) => {
     const ctx: ToolContext = { creds: gatedCreds([], none), uid: pass.uid, perms, messages, now: wallClock(Date.now(), safeTimeZone(c.req.header("x-student-tz"), (c.req.raw as any)?.cf?.timezone)), patient: (f) => f() };
     const r = await runTool(tool, args, ctx);
     const result = { head: r.head, items: r.items, more: r.more, facts: r.facts, ...(r.answer ? { answer: r.answer } : {}) };
-    noteUse(pass.id, line, true, true, { result });
+    noteUse(pass.id, line, true, true);
     return c.json({ result });
   };
   if (p.name === "date" && !p.pos.length) return answerHere("today", p.kv);
