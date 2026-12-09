@@ -2724,22 +2724,28 @@ app.get("/canva/return", async (c) => {
   }
 });
 
-/** One assignment's drafts, refreshed from Canva (titles, edit times). Designs deleted in Canva drop off. */
+/**
+ * One assignment's drafts, refreshed from Canva (titles, edit times). Designs
+ * deleted in Canva drop off. With no section and assignment: the newest 20 of
+ * every assignment, each with its section and assignment (Home's Drafts card,
+ * one call instead of one per assignment).
+ */
 app.get("/canva/drafts", requireSession, async (c) => {
   const blocked = canvaGuard(c);
   if (blocked) return blocked;
   const session = c.get("session");
   const section = c.req.query("section") ?? "";
   const assignment = c.req.query("assignment") ?? "";
-  if (!ID_RE.test(section) || !ID_RE.test(assignment)) return c.json({ error: "bad_request" }, 400);
+  const every = !section && !assignment;
+  if (!every && (!ID_RE.test(section) || !ID_RE.test(assignment))) return c.json({ error: "bad_request" }, 400);
   c.header("Cache-Control", "private, no-store"); // thumbnails expire after 15 minutes
   const store = canvaStore(c.env, session.uid, c.req.url);
   try {
     const { connected } = await store.status(session.uid);
     if (!connected) return c.json({ connected: false, drafts: [] });
     const token = await store.accessToken(session.uid);
-    const drafts = (await store.listDrafts(section, assignment)).slice(0, 20);
-    const out: ReturnType<typeof publicDraft>[] = [];
+    const drafts = (every ? (await store.allDrafts()).sort((x, y) => y.updatedAt - x.updatedAt) : await store.listDrafts(section, assignment)).slice(0, 20);
+    const out: (ReturnType<typeof publicDraft> & { section?: string; assignment?: string })[] = [];
     await Promise.all(
       drafts.map(async (d) => {
         let design;
@@ -2752,7 +2758,7 @@ app.get("/canva/drafts", requireSession, async (c) => {
           await store.removeDraft(d.designId);
           return;
         }
-        out.push(publicDraft(d, design));
+        out.push(every ? { ...publicDraft(d, design), section: d.section, assignment: d.assignment } : publicDraft(d, design));
       })
     );
     out.sort((a, b) => b.updatedAt - a.updatedAt);

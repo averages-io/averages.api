@@ -190,7 +190,18 @@ section("Schoology: assignments and due dates");
   check("its old hashes are kept", snap3.sets.assignments!.includes("a|222|20"), true);
   const back = raw({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR)], "222": [sAssignment(20, null)] });
   check("and it isn't re-announced when it's back", diffSnapshots(snap3, back, enabled, NOW), []);
-  check("a full read forgets what's gone", mergeSnapshot(snap3, raw({ "111": [sAssignment(10, in3h)], "222": [] }), enabled).sets.assignments, ["a|111|10"]);
+  const shrunk = mergeSnapshot(snap3, raw({ "111": [sAssignment(10, in3h)], "222": [] }), enabled);
+  check("a full read keeps what's gone too, after what was read", shrunk.sets.assignments!.slice(0, 2), ["a|111|10", "a|111|12"]);
+  check("so a class that came back empty once isn't re-announced", diffSnapshots(shrunk, back, enabled, NOW), []);
+
+  // The app's rule for "New assignment": not for work already past due when it turns up, or already graded.
+  const withGrades = (lists: Record<string, any[] | null>, grades: any[]) => schoologyObservation({ uid: "1001", assignments: lists, grades }, enabled, identity, NOW);
+  const lateOne = raw({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(14, NOW - 2 * HOUR)], "222": [sAssignment(20, null)] });
+  check("posted already past due: remembered, not announced", [diffSnapshots(snap2, lateOne, enabled, NOW), lateOne.sets.assignments!.includes("a|111|14")], [[], true]);
+  const gradedGrades = [{ section_id: "111", period: [{ assignment: [sGrade(15, 18), sGrade(16, null, 20, { exception: 1 }), sGrade(17, "")] }] }];
+  const gradedOnes = withGrades({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(15, in3h), sAssignment(16, in3h), sAssignment(17, in3h)], "222": [sAssignment(20, null)] }, gradedGrades);
+  check("graded or excused: no new assignment, no due reminder; ungraded still both", sorted(diffSnapshots(snap2, gradedOnes, enabled, NOW)), ["assignments:1", "due:1"]);
+  check("grades read for this don't make a grades set", gradedOnes.sets.grades, undefined);
   check("sections missing entirely: type left out", schoologyObservation({ uid: "1", assignments: null }, enabled, identity, NOW).sets.assignments, undefined);
 }
 
@@ -216,6 +227,10 @@ section("Schoology: announcements (section updates)");
   check("a teacher's new post", sorted(diffSnapshots(snap, read({ "111": [sUpdate(1), sUpdate(2)], "222": [] }), enabled, NOW)), ["announcements:1"]);
   check("the student's own post: nothing", diffSnapshots(snap, read({ "111": [sUpdate(1), sUpdate(3, "1001")], "222": [] }), enabled, NOW), []);
   check("a failed class: partial, nothing", [read({ "111": null, "222": [] }).partial.announcements, diffSnapshots(snap, read({ "111": null, "222": [] }), enabled, NOW)], [true, []]);
+  // Only the newest 20 per class are read: one deleted lets an older post back in, and that isn't news.
+  const snap2 = mergeSnapshot(snap, read({ "111": [sUpdate(2), sUpdate(1)], "222": [] }), enabled);
+  const snap3 = mergeSnapshot(snap2, read({ "111": [sUpdate(2)], "222": [] }), enabled);
+  check("an older post coming back into the window: nothing", diffSnapshots(snap3, read({ "111": [sUpdate(2), sUpdate(1)], "222": [] }), enabled, NOW), []);
 }
 
 section("Baselines, switched-off types, staleness, caps");

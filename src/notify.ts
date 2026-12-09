@@ -177,7 +177,7 @@ export interface Snapshot {
  * be read at all (the stored hashes for it are then kept as they are).
  */
 export interface Observation extends Snapshot {
-  /** Remembered but never notified about (a read message thread). */
+  /** Remembered but never notified about (a read message thread; a new assignment already past due or graded). */
   quiet: Partial<Record<NotifyType, string[]>>;
   /**
    * Part of this type couldn't be read (a class that failed, a page cut by the
@@ -235,10 +235,13 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot | Observatio
 }
 
 /**
- * The snapshot to store after a check: each enabled type as just read (plus
- * the old hashes when that read was partial), the old one where it couldn't be
- * read, and nothing for types that are off, so turning one back on starts with
- * a fresh baseline.
+ * The snapshot to store after a check: each enabled type as just read, then
+ * the old hashes that weren't read again (newest first, up to MAX_SET), the
+ * old one where it couldn't be read, and nothing for types that are off, so
+ * turning one back on starts with a fresh baseline. Old hashes are always
+ * kept, not only after a partial read: a class whose list comes back empty
+ * for one check, or an update that slides back into the newest 20 when a
+ * newer one is deleted, would otherwise be announced again as new.
  */
 export function mergeSnapshot(prev: Snapshot | null, next: Observation, enabled: NotifyTypes): Snapshot {
   const out: Snapshot = { v: 1, at: {}, sets: {} };
@@ -254,7 +257,7 @@ export function mergeSnapshot(prev: Snapshot | null, next: Observation, enabled:
       continue;
     }
     let list = current.slice(0, MAX_SET);
-    if (next.partial[type] && before) {
+    if (before) {
       const have = new Set(list);
       for (const h of before) {
         if (list.length >= MAX_SET) break;
@@ -328,6 +331,7 @@ export function schoologyMs(value: unknown): number | null {
 export interface SchoologyRaw {
   /** The student's own Schoology uid, so their own posts don't notify them. */
   uid: string;
+  /** Also read when only assignments or due reminders are on, to leave out graded work. */
   grades?: Raw[] | null;
   assignments?: Record<string, Raw[] | null> | null;
   inbox?: Raw[] | null;
@@ -336,6 +340,20 @@ export interface SchoologyRaw {
 
 export function schoologyObservation(raw: SchoologyRaw, enabled: NotifyTypes, hash: Hasher, now: number, tz = "UTC"): Observation {
   const obs = emptyObservation();
+  // Graded or excused work ("section|assignment"), when the grades were read: it isn't
+  // news as a new assignment, and needs no due reminder.
+  const done = new Set<string>();
+  for (const section of raw.grades ?? []) {
+    const sectionId = sid(section?.section_id ?? section?.id);
+    if (!sectionId) continue;
+    for (const period of asList(section?.period)) {
+      for (const a of asList(period?.assignment)) {
+        const assignmentId = sid(a?.assignment_id ?? a?.id);
+        const grade = a?.grade;
+        if (assignmentId && ((grade !== null && grade !== undefined && grade !== "") || Number(a?.exception))) done.add(`${sectionId}|${assignmentId}`);
+      }
+    }
+  }
 
   if (enabled.grades && raw.grades) {
     // /users/{uid}/grades: sections > periods > assignments, each with its score.
@@ -375,13 +393,18 @@ export function schoologyObservation(raw: SchoologyRaw, enabled: NotifyTypes, ha
       for (const a of list) {
         const id = sid(a?.id);
         if (!id) continue;
-        posted.push({ key: `a|${sectionId}|${id}`, rank: idRank(id) });
         const at = schoologyLocalMs(a?.due, tz);
-        if (at !== null && at > now && at <= now + DUE_WINDOW_MS) due.push({ key: `d|${sectionId}|${id}|${at}`, rank: at });
+        const graded = done.has(`${sectionId}|${id}`);
+        // Same rule as the app's bell: "New assignment" only for work still to do. Something
+        // already past due when it first turns up, or already graded, is remembered quietly.
+        posted.push({ key: `a|${sectionId}|${id}`, rank: idRank(id), quiet: graded || (at !== null && at <= now) });
+        if (!graded && at !== null && at > now && at <= now + DUE_WINDOW_MS) due.push({ key: `d|${sectionId}|${id}|${at}`, rank: at });
       }
     }
     if (enabled.assignments) {
-      obs.sets.assignments = newestHashed(posted, hash);
+      const quiet: string[] = [];
+      obs.sets.assignments = newestHashed(posted, hash, quiet);
+      obs.quiet.assignments = quiet;
       obs.at.assignments = now;
       if (partial) obs.partial.assignments = true;
     }

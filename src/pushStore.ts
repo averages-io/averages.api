@@ -187,15 +187,17 @@ const SECTION_ID = /^\d{1,20}$/;
 export async function readSchoology(session: SessionData, enabled: NotifyTypes): Promise<SchoologyRaw> {
   const raw: SchoologyRaw = { uid: session.uid };
   const needSections = enabled.assignments || enabled.due || enabled.announcements;
+  // Grades also tell which assignments are graded or excused (no "new assignment", no due reminder for those).
+  const needGrades = enabled.grades || enabled.assignments || enabled.due;
   const [sections, grades, inbox] = await Promise.allSettled([
     needSections ? getSections(session.uid, session) : Promise.resolve(null),
-    enabled.grades ? getGrades(session.uid, session) : Promise.resolve(null),
+    needGrades ? getGrades(session.uid, session) : Promise.resolve(null),
     enabled.messages ? getMessages("inbox", session) : Promise.resolve(null),
   ]);
   for (const r of [sections, grades, inbox]) {
     if (r.status === "rejected" && r.reason instanceof SchoologyError && r.reason.status === 401) throw new StopForGood("schoology_unauthorized");
   }
-  if (enabled.grades) raw.grades = grades.status === "fulfilled" ? grades.value : null;
+  if (needGrades) raw.grades = grades.status === "fulfilled" ? grades.value : null;
   // Messaging can be off district-wide; that's just no messages, never an error.
   if (enabled.messages) raw.inbox = inbox.status === "fulfilled" ? inbox.value : null;
   if (!needSections) return raw;
@@ -365,7 +367,7 @@ export class PushStore extends DurableObject<PushEnv> {
 
   /**
    * Never throws: Cloudflare retries a throwing alarm within seconds, which
-   * would hammer Schoology or Google. Every path either schedules the next
+   * would hammer Schoology. Every path either schedules the next
    * check or deletes everything.
    */
   async alarm(): Promise<void> {
@@ -427,7 +429,9 @@ export class PushStore extends DurableObject<PushEnv> {
       const hash = await snapshotHasher(secret, session.uid);
       let observed: Observation | null;
       try {
-        observed = schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, enabled.due ? await schoologyZone(session, meta.tz ?? "UTC") : meta.tz ?? "UTC");   // due reminders: due times are in the student's Schoology zone
+        // Due times are in the student's Schoology zone (due reminders, and "already past due" for new assignments).
+        const zone = enabled.due || enabled.assignments ? await schoologyZone(session, meta.tz ?? "UTC") : meta.tz ?? "UTC";
+        observed = schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, zone);
       } catch (err) {
         if (err instanceof StopForGood) {
           console.log("push_stopped", err.message);
@@ -440,7 +444,7 @@ export class PushStore extends DurableObject<PushEnv> {
       }
 
       // The student may have turned notifications off (or off and on again)
-      // while Schoology or Google was answering: then this check's result
+      // while Schoology was answering: then this check's result
       // belongs to nobody, and nothing more is written. Types and snapshot are
       // read again too, in case they changed meanwhile: a type switched off
       // mid-check doesn't notify, and one switched on starts with a baseline.
