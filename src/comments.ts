@@ -1,9 +1,9 @@
 // /comments: the class comments under an assignment (everyone in the class sees them), with one level of replies.
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { isDemoSession, isGoogleSession, type SessionData } from "./session.ts";
+import { isDemoSession, type SessionData } from "./session.ts";
 import { listOf, schoologyGet, SchoologyError } from "./schoology.ts";
-import { safeTimeZone } from "./classroom.ts";
+import { safeTimeZone } from "./timeZone.ts";
 import { cleanDescription, commentText, epochMs, formatWhen, ID_RE, schoologyPostJson } from "./submit.ts";
 import { commenters } from "./submitRoutes.ts";
 
@@ -118,7 +118,6 @@ export function commentsRoutes(deps: CommentsDeps) {
     c.header("Cache-Control", "private, no-store");
     const session = c.get("session");
     if (isDemoSession(session)) return c.json({ error: "not_available_in_demo" }, 403);
-    if (isGoogleSession(session)) return c.json({ error: "not_on_classroom" }, 404);
     return null;
   };
   const tz = (c: C) => safeTimeZone(c.req.query("tz"), (c.req.raw as any)?.cf?.timezone);

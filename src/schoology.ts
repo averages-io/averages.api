@@ -328,16 +328,6 @@ export function schoologyPost<T = unknown>(
   return schoologyRequest<T>("POST", path, creds, body, query);
 }
 
-/** schoologyRequest("PUT", ...). */
-export function schoologyPut<T = unknown>(
-  path: string,
-  creds: Credentials,
-  body: unknown,
-  query: Record<string, string | number | undefined> = {}
-): Promise<T | null> {
-  return schoologyRequest<T>("PUT", path, creds, body, query);
-}
-
 /**
  * Schoology wraps list responses in a singular-noun key
  * (`{"section": [...]}`, `{"assignment": [...]}`), and returns a bare object

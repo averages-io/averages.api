@@ -7,47 +7,16 @@ export const CANVA_SCOPES = ["design:content:write", "design:meta:read", "profil
 
 export const EXPORT_SCOPE = "design:content:read";
 
-export function canvaExportEnabled(env: { CANVA_EXPORT_ENABLED?: string }): boolean {
-  return env.CANVA_EXPORT_ENABLED === "1";
-}
-
 export const FOLDER_READ_SCOPE = "folder:read";
 export const FOLDER_WRITE_SCOPE = "folder:write";
-
-export function canvaFoldersEnabled(env: { CANVA_FOLDERS_ENABLED?: string }): boolean {
-  return env.CANVA_FOLDERS_ENABLED === "1";
-}
 
 /** Uploading pictures to the student's Canva uploads (Save to > Canva). Read: to see how the upload went. */
 export const ASSET_SCOPES = ["asset:read", "asset:write"];
 export const ASSET_WRITE_SCOPE = "asset:write";
 
-export function canvaAssetsEnabled(env: { CANVA_ASSETS_ENABLED?: string }): boolean {
-  return env.CANVA_ASSETS_ENABLED === "1";
-}
-
-export const PROBE_SCOPES = ["design:permission:read", "design:permission:write", "folder:permission:write"];
-
-export function canvaProbeEnabled(env: { CANVA_PERMISSION_PROBE?: string }): boolean {
-  return env.CANVA_PERMISSION_PROBE === "1";
-}
-
-/**
- * The scopes a new connection asks for. `opts.probe` adds the undocumented
- * permission scopes (see PROBE_SCOPES), but only while CANVA_PERMISSION_PROBE
- * is "1" — otherwise probe is silently ignored, so a normal Connect is never
- * affected.
- */
-export function canvaScopes(
-  env: { CANVA_EXPORT_ENABLED?: string; CANVA_FOLDERS_ENABLED?: string; CANVA_ASSETS_ENABLED?: string; CANVA_PERMISSION_PROBE?: string },
-  opts: { probe?: boolean } = {},
-): string {
-  const scopes = [CANVA_SCOPES];
-  if (canvaExportEnabled(env)) scopes.push(EXPORT_SCOPE);
-  if (canvaFoldersEnabled(env)) scopes.push(FOLDER_READ_SCOPE, FOLDER_WRITE_SCOPE);
-  if (canvaAssetsEnabled(env)) scopes.push(...ASSET_SCOPES);
-  if (opts.probe && canvaProbeEnabled(env)) scopes.push(...PROBE_SCOPES);
-  return scopes.join(" ");
+/** The scopes a connection asks for: designs, exports, folders and pictures. */
+export function canvaScopes(): string {
+  return [CANVA_SCOPES, EXPORT_SCOPE, FOLDER_READ_SCOPE, FOLDER_WRITE_SCOPE, ...ASSET_SCOPES].join(" ");
 }
 
 /** Every Canva call gives up after 20 seconds, the same rule as the Schoology calls. */
@@ -67,12 +36,6 @@ export interface CanvaConfig {
   /** Also seals the stored Canva tokens (see sealTokens). */
   SESSION_SECRET?: string;
   SESSION_SECRET_PREVIOUS?: string;
-  /** "1" once design:content:read is enabled in Canva's Developer Portal (see canvaScopes). */
-  CANVA_EXPORT_ENABLED?: string;
-  /** "1" once folder:read and folder:write are enabled there (see canvaScopes). */
-  CANVA_FOLDERS_ENABLED?: string;
-  /** "1" only while testing the undocumented permission scopes (see canvaProbeEnabled / probePermissions). */
-  CANVA_PERMISSION_PROBE?: string;
 }
 
 export function canvaConfigured(env: CanvaConfig): boolean {
@@ -347,7 +310,7 @@ export class CanvaAccount {
 
   /* ── connect ── */
 
-  async beginConnect(returnTo: string, opts: { probe?: boolean } = {}): Promise<string> {
+  async beginConnect(returnTo: string): Promise<string> {
     if (!canvaConfigured(this.env)) throw new CanvaError("canva_not_configured", 503);
     // 43-128 chars; 48 random bytes = 64 chars. Never leaves the server:
     // only `state` goes to the browser.
@@ -364,7 +327,7 @@ export class CanvaAccount {
       ["response_type", "code"],
       ["code_challenge", await codeChallenge(verifier)],
       ["code_challenge_method", "S256"],
-      ["scope", canvaScopes(this.env, opts)],
+      ["scope", canvaScopes()],
       ["state", state],
       ["redirect_uri", this.env.CANVA_REDIRECT_URI!],
     ] as [string, string][])
@@ -926,250 +889,4 @@ export async function verifyReturnJwt(
     throw new CanvaError("canva_jwt_malformed", 400);
   }
   return { designId: claims.design_id, correlationState: claims.correlation_state };
-}
-
-/** A little tighter than the 20 s on the rest of Canva: these are guesses, not real work. */
-const PROBE_TIMEOUT_MS = 9_000;
-
-/** Well under the Worker's (and Canva's) 50-subrequest ceiling, counting the two creates. */
-const PROBE_BUDGET = 45;
-
-/** Same title for the test design and folder; says plainly it can be deleted. */
-export const PROBE_TITLE = "Averages permission test (safe to delete)";
-
-export interface ProbeResult {
-  method: string;
-  /** Relative to /v1, e.g. "/designs/{id}/permissions". */
-  path: string;
-  body: any;
-  status: number;
-  /** Canva's response text, cut to 600 chars. Never carries a token. */
-  answer: string;
-}
-
-export async function probePermissions(
-  token: string,
-  opts: { write?: boolean } = {},
-  deps: { fetchImpl?: typeof fetch } = {},
-): Promise<{ designId: string; folderId: string; results: ProbeResult[] }> {
-  const doFetch = deps.fetchImpl ?? fetch;
-  const results: ProbeResult[] = [];
-  let calls = 0;
-  let skipped = 0;
-
-  async function call(method: string, path: string, body?: any): Promise<ProbeResult & { full: string }> {
-    calls++;
-    const headers: Record<string, string> = { ...(bearer(token) as Record<string, string>) };
-    const init: RequestInit = { method, headers };
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    let status = 0;
-    let text = "";
-    try {
-      const r = await doFetch(`${CANVA_API}${path}`, { ...init, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-      status = r.status;
-      text = await r.text();
-    } catch (error) {
-      // A timeout or network error is just another answer for a guess: record it.
-      text = error instanceof Error ? error.message : String(error);
-    }
-    // Design answers carry signed edit/view links: never pass those on.
-    const shown = /"urls"\s*:/.test(text) ? text.replace(/"urls"\s*:\s*\{[^}]*\}/g, '"urls":"(hidden)"') : text;
-    const row: ProbeResult = { method, path, body: body ?? null, status, answer: shown.slice(0, 600) };
-    results.push(row);
-    return { ...row, full: text };
-  }
-  const idFrom = (text: string, key: "design" | "folder"): string => {
-    try {
-      const id = String(JSON.parse(text)?.[key]?.id ?? "");
-      return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : "";
-    } catch {
-      return "";
-    }
-  };
-
-  /** Room for `need` more calls without passing the budget. */
-  const budgetLeft = (need = 1) => calls + need <= PROBE_BUDGET;
-
-  // A throwaway design and folder to try things on. Only these ids are touched.
-  const mk = await call("POST", "/designs", { type: "type_and_asset", design_type: { type: "preset", name: "doc" }, title: PROBE_TITLE });
-  const designId = idFrom(mk.full, "design");
-  // The new design's answer carries signed edit/view links: show only its id and title.
-  if (designId) results[results.length - 1].answer = JSON.stringify({ design: { id: designId, title: PROBE_TITLE } });
-  const mf = await call("POST", "/folders", { name: PROBE_TITLE, parent_folder_id: "root" });
-  const folderId = idFrom(mf.full, "folder");
-  // No test design, nothing to probe against: stop here (the two rows above say why).
-  if (!designId) return { designId, folderId, results };
-
-  const D = `/designs/${designId}`;
-  // Reading: where would the list of people / link access live? Canva nests
-  // things under the design (…/comments, /pages, /export-formats), so the
-  // likeliest home is …/designs/{id}/permissions. Then the two flat styles.
-  const reads: string[] = [
-    `${D}/permissions`,
-    `${D}/permissions/link`,
-    `${D}/access`,
-    `${D}/access-list`,
-    `${D}/sharing`,
-    `${D}/share`,
-    `${D}/share-settings`,
-    `${D}/collaborators`,
-    `${D}/members`,
-    `${D}/links`,
-    `${D}/share-links`,
-    `${D}/public-link`,
-    `/designs/permissions?design_id=${designId}`,
-    `/permissions?resource_id=${designId}`,
-  ];
-  if (folderId) {
-    reads.push(`/folders/${folderId}/permissions`, `/folders/${folderId}/access`, `/folders/${folderId}/collaborators`, `/folders/${folderId}/sharing`);
-  }
-  for (const p of reads) {
-    if (!budgetLeft()) {
-      skipped++;
-      continue;
-    }
-    await call("GET", p, undefined);
-  }
-  // A full design read: does Canva now include sharing info in the design itself?
-  if (budgetLeft()) await call("GET", D, undefined);
-  else skipped++;
-
-  if (opts.write) {
-    // Write guesses on the TEST design only, stopping at the first Canva accepts.
-    const writes: [string, string, any][] = [
-      ["POST", `${D}/permissions`, { type: "anyone", role: "viewer" }],
-      ["POST", `${D}/permissions`, { audience: "anyone_with_link", role: "view" }],
-      ["POST", `${D}/permissions`, { grantee: { type: "anyone" }, role: "can_view" }],
-      ["PATCH", `${D}/permissions`, { link_access: { audience: "anyone", role: "view" } }],
-      ["PUT", `${D}/permissions/link`, { audience: "anyone", role: "view" }],
-      ["PATCH", `${D}/permissions/link`, { audience: "anyone", role: "view" }],
-      ["PATCH", `${D}/access`, { link: { audience: "anyone", role: "view" } }],
-      ["PATCH", D, { sharing: { link_access: "view" } }],
-    ];
-    for (const [method, path, body] of writes) {
-      if (!budgetLeft()) {
-        skipped++;
-        break;
-      }
-      const r = await call(method, path, body);
-      if (r.status >= 200 && r.status < 300) break; // Canva accepted one: stop.
-    }
-    if (folderId) {
-      const folderWrites: [string, string, any][] = [
-        ["POST", `/folders/${folderId}/permissions`, { type: "anyone", role: "viewer" }],
-        ["PATCH", `/folders/${folderId}/permissions`, { link_access: { audience: "anyone", role: "view" } }],
-      ];
-      for (const [method, path, body] of folderWrites) {
-        if (!budgetLeft()) {
-          skipped++;
-          break;
-        }
-        await call(method, path, body);
-      }
-    }
-  }
-
-  if (skipped) {
-    results.push({
-      method: "NOTE",
-      path: "",
-      body: null,
-      status: 0,
-      answer: `Subrequest budget (${PROBE_BUDGET}) reached after ${calls} calls; skipped ${skipped} remaining guess(es).`,
-    });
-  }
-  return { designId, folderId, results };
-}
-
-export const SWEEP_SUFFIXES = [
-  "permissions", "permissions/read", "permissions/write", "permissions/link", "permissions/public", "permissions/anyone",
-  "permission", "access", "access/link", "access-list", "access_list", "access-requests", "access_requests",
-  "sharing", "sharing-settings", "sharing_settings", "share", "shares", "share-settings", "share_settings",
-  "share-link", "share_link", "share-links", "share_links", "sharelink", "link", "links", "links/view",
-  "view-link", "view_link", "public-link", "public_link", "public", "visibility", "publish", "published",
-  "collaborators", "collaboration", "members", "users", "people", "invites", "invitations", "acl", "roles", "audience", "settings",
-];
-export const SWEEP_FLAT = [
-  "/designs/permissions", "/designs/permissions/read", "/designs/permissions/write", "/designs/sharing", "/designs/share",
-  "/designs/share-links", "/designs/access", "/folders/permissions", "/folders/permissions/write", "/folders/sharing",
-  "/permissions", "/permissions/designs/{D}", "/permissions/folders/{F}", "/design-permissions", "/design_permissions",
-  "/sharing", "/shares", "/share-links", "/links", "/access",
-];
-const SWEEP_PER_BATCH = 40;   // + 2 checks + our own Durable Object calls stays under 50
-
-export interface SweepStep { method: string; path: string; body: any }
-
-/** Every guess, in a fixed order, with {D} / {F} standing for the test design / folder. */
-export function sweepPlan(): SweepStep[] {
-  const out: SweepStep[] = [];
-  const add = (path: string, under: boolean) => {
-    out.push({ method: "GET", path, body: null });
-    for (const method of ["POST", "PATCH", "PUT"]) out.push({ method, path, body: {} });
-    if (under) out.push({ method: "DELETE", path, body: null });
-  };
-  for (const suf of SWEEP_SUFFIXES) add(`/designs/{D}/${suf}`, true);
-  for (const suf of SWEEP_SUFFIXES) add(`/folders/{F}/${suf}`, true);
-  for (const flat of SWEEP_FLAT) add(flat, flat.includes("{D}") || flat.includes("{F}"));
-  return out;
-}
-export const SWEEP_BATCHES = Math.ceil(sweepPlan().length / SWEEP_PER_BATCH);
-
-export async function probeSweep(
-  token: string,
-  opts: { batch: number; designId?: string; folderId?: string },
-  deps: { fetchImpl?: typeof fetch } = {},
-): Promise<{ batch: number; batches: number; designId: string; folderId: string; results: ProbeResult[]; error?: string }> {
-  const doFetch = deps.fetchImpl ?? fetch;
-  const results: ProbeResult[] = [];
-  const ID = /^[A-Za-z0-9_-]{1,64}$/;
-  async function call(method: string, path: string, body: any): Promise<{ status: number; full: string }> {
-    const headers: Record<string, string> = { ...(bearer(token) as Record<string, string>) };
-    const init: RequestInit = { method, headers };
-    if (body !== null && body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    let status = 0;
-    let text = "";
-    try {
-      const r = await doFetch(`${CANVA_API}${path}`, { ...init, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-      status = r.status;
-      text = await r.text();
-    } catch (error) {
-      text = error instanceof Error ? error.message : String(error);
-    }
-    // Canva's design answers carry signed edit/view links: never pass those on.
-    const shown = /"urls"\s*:/.test(text) ? text.replace(/"urls"\s*:\s*\{[^}]*\}/g, '"urls":"(hidden)"') : text;
-    results.push({ method, path, body: body ?? null, status, answer: shown.slice(0, 600) });
-    return { status, full: text };
-  }
-  const batch = Math.max(0, Math.floor(Number(opts.batch) || 0));
-  let designId = "";
-  let folderId = "";
-  if (batch === 0) {
-    const mk = await call("POST", "/designs", { type: "type_and_asset", design_type: { type: "preset", name: "doc" }, title: PROBE_TITLE });
-    try { designId = String(JSON.parse(mk.full)?.design?.id ?? ""); } catch { /* none */ }
-    const mf = await call("POST", "/folders", { name: PROBE_TITLE, parent_folder_id: "root" });
-    try { folderId = String(JSON.parse(mf.full)?.folder?.id ?? ""); } catch { /* none */ }
-    if (!ID.test(designId) || !ID.test(folderId)) return { batch, batches: SWEEP_BATCHES, designId: "", folderId: "", results, error: "couldnt_make_test_items" };
-  } else {
-    // Only ever the probe's own test items: their titles must match.
-    designId = String(opts.designId ?? "");
-    folderId = String(opts.folderId ?? "");
-    if (!ID.test(designId) || !ID.test(folderId)) return { batch, batches: SWEEP_BATCHES, designId: "", folderId: "", results, error: "not_test_items" };
-    const d = await call("GET", `/designs/${designId}`, null);
-    const f = await call("GET", `/folders/${folderId}`, null);
-    let ok = false;
-    try { ok = JSON.parse(d.full)?.design?.title === PROBE_TITLE && JSON.parse(f.full)?.folder?.name === PROBE_TITLE; } catch { ok = false; }
-    if (!ok) return { batch, batches: SWEEP_BATCHES, designId: "", folderId: "", results, error: "not_test_items" };
-  }
-  const plan = sweepPlan().slice(batch * SWEEP_PER_BATCH, (batch + 1) * SWEEP_PER_BATCH);
-  for (const step of plan) {
-    const path = step.path.replace("{D}", designId).replace("{F}", folderId);
-    await call(step.method, path, step.body);
-  }
-  return { batch, batches: SWEEP_BATCHES, designId, folderId, results };
 }

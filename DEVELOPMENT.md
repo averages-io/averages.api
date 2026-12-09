@@ -53,7 +53,6 @@ Worker → Settings → Variables and Secrets (type *Secret*), or `npx wrangler 
 | `VAPID_PRIVATE_JWK` | Browser notifications: the private VAPID key as JWK JSON |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Averages Plus. Unset: checkout and the webhook answer 503 |
 | `REVIEW_KEY`, `REVIEW_SECRET` | The reviewer account (16+ characters each), typed into `app.averages.io/?keys`. Unset: off |
-| `SCHOOLS_ADMIN_KEY` | Optional developer key for the Canva permission probe |
 
 ## Variables (`wrangler.jsonc`)
 
@@ -65,13 +64,11 @@ sign-in answers 500, open `/` on the Worker: it says whether `SESSION_SECRET` is
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_ID`, `MS_CLIENT_ID`, `CANVA_CLIENT_ID` | Public client IDs. `/config/cloud` only serves values shaped like an ID, so a pasted secret is never published |
 | `CANVA_REDIRECT_URI` | `https://api.averages.io/canva/callback` |
-| `CANVA_EXPORT_ENABLED`, `CANVA_FOLDERS_ENABLED` | `"1"` only once Canva has approved those scopes. Asking for an unapproved scope breaks Connect |
 | `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT` | Notifications: the public VAPID key, and a contact (default `mailto:help@averages.io`) |
 | `STRIPE_PRICE_LOOKUP_KEY` | The Plus price's lookup key (default `plus_monthly`) |
 | `FULLSCREEN_PUBLIC`, `FULLSCREEN_SCHOOLS` | `"1"`: everyone sees Fullscreen. `"0"`: only testers and the listed school addresses |
 | `FEATURES_ON`, `FEATURES_OFF`, `FEATURES_EARLY` | Switch keys to turn on, off, or on for Plus members only, without Flagship |
 | `MAINTENANCE_MESSAGE` | The banner text while `maintenance-banner` is on (300 characters max) |
-| `CANVA_PERMISSION_PROBE` | `"1"` only while running the developer Canva probe (`POST /canva/probe`). Otherwise `"0"` |
 
 ## Feature switches
 

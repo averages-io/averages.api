@@ -616,7 +616,7 @@ export function newestSubmittedFiles(files: SubmittedFile[]): { files: Submitted
   return { files: sorted.slice(0, MAX_SUBMITTED_FILES), cut: sorted.length > MAX_SUBMITTED_FILES };
 }
 
-/** One formatter per zone (building one is slow; see classroom.ts). */
+/** One formatter per zone (building one is slow). */
 const WHEN_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
 
 /**

@@ -2,16 +2,13 @@
 
 import { notificationsPlus } from "./plus.ts";
 import { DurableObject } from "cloudflare:workers";
-import { isGoogleSession, openValue, type SessionData } from "./session.ts";
+import { openValue, type SessionData } from "./session.ts";
 import { getAssignments, getGrades, getMessages, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
-import { CALL_BUDGET, CallBudget, ClassroomError, fetchClassroomBundle } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { googleConfig, GoogleError, hasRequiredScopes, refreshAccessToken, type GoogleEnv } from "./google.ts";
 import { readFeatures } from "./flags.ts";
 import { isValidSubscription, sendWebPush, type PushSubscriptionLike, type VapidConfig } from "./webpush.ts";
 import { endpointKey, enqueueRetry, PUSH_RETRY_MAX_AGE_MS, type RetryEnv, type RetryNote, type RetryOutcome } from "./retryQueue.ts";
 import {
-  classroomObservation,
   diffSnapshots,
   mergeSnapshot,
   normalizeTypes,
@@ -52,7 +49,7 @@ export const TEST_EVERY_MS = 10 * 1000;
 const PUSH_TTL_SECONDS = 12 * 60 * 60;
 const MAX_ENDPOINT_LENGTH = 2048;
 
-export type PushEnv = GoogleEnv & RetryEnv & {
+export type PushEnv = RetryEnv & {
   SESSION_SECRET?: string;
   /** Separate from SESSION_SECRET: seals the stored sign-in and keys the snapshot hashes. */
   PUSH_SECRET?: string;
@@ -162,8 +159,6 @@ class StopForGood extends Error {
  */
 function describe(err: unknown): string {
   if (err instanceof SchoologyError) return `schoology_${err.status}`;
-  if (err instanceof ClassroomError) return `classroom_${err.status}`;
-  if (err instanceof GoogleError) return err.code;
   if (err instanceof Error) return `${err.name}: ${err.message.slice(0, 120)}`;
   return "unknown";
 }
@@ -237,40 +232,6 @@ export async function readSchoology(session: SessionData, enabled: NotifyTypes):
   }
   await inPool(tasks, SCHOOLOGY_CONCURRENCY);
   return raw;
-}
-
-/**
- * Reads Google Classroom with a fresh access token from the stored refresh
- * token. Google saying the refresh token is no good (invalid_grant: the
- * student removed Averages.io's access) or the required Classroom permissions
- * being gone stops for good.
- */
-/**
- * Null when there's nothing this student's Classroom can tell us (only
- * Messages on, or only Announcements without that permission): not a failure.
- */
-export async function readClassroom(session: SessionData, enabled: NotifyTypes, env: PushEnv, hash: (s: string) => string, now: number): Promise<Observation | null> {
-  const needWork = enabled.grades || enabled.assignments || enabled.due;
-  if (!needWork && !enabled.announcements) return null;
-  const config = googleConfig(env);
-  if (!config) throw new Error("google_not_configured");
-  const g = session.g!;
-  let accessToken: string;
-  let letters = g.sc;
-  try {
-    const fresh = await refreshAccessToken(config, g.rt);
-    accessToken = fresh.accessToken;
-    if (fresh.letters !== null) letters = fresh.letters;
-  } catch (err) {
-    if (err instanceof GoogleError && err.code === "google_invalid_grant") throw new StopForGood("google_invalid_grant");
-    throw err;
-  }
-  if (!hasRequiredScopes(letters)) throw new StopForGood("google_scopes_removed");
-  const readAnnouncements = enabled.announcements && letters.includes("a");
-  if (!needWork && !readAnnouncements) return null;
-  const budget = new CallBudget(CALL_BUDGET);
-  const raw = await fetchClassroomBundle(accessToken, readAnnouncements ? letters : letters.replace(/a/g, ""), budget);
-  return classroomObservation(raw, enabled, hash, now, { announcementsRead: readAnnouncements, cut: budget.cut });
 }
 
 export class PushStore extends DurableObject<PushEnv> {
@@ -466,9 +427,7 @@ export class PushStore extends DurableObject<PushEnv> {
       const hash = await snapshotHasher(secret, session.uid);
       let observed: Observation | null;
       try {
-        observed = isGoogleSession(session)
-          ? await readClassroom(session, enabled, this.env, hash, now)
-          : schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, enabled.due ? await schoologyZone(session, meta.tz ?? "UTC") : meta.tz ?? "UTC");   // due reminders: due times are in the student's Schoology zone
+        observed = schoologyObservation(await readSchoology(session, enabled), enabled, hash, now, enabled.due ? await schoologyZone(session, meta.tz ?? "UTC") : meta.tz ?? "UTC");   // due reminders: due times are in the student's Schoology zone
       } catch (err) {
         if (err instanceof StopForGood) {
           console.log("push_stopped", err.message);
@@ -621,7 +580,6 @@ export class PushStore extends DurableObject<PushEnv> {
     try {
       const v = JSON.parse(text) as SessionData;
       if (!v || typeof v !== "object" || typeof v.uid !== "string" || !v.uid) return null;
-      if (isGoogleSession(v)) return typeof v.g?.rt === "string" && v.g.rt ? v : null;
       return typeof v.key === "string" && v.key && typeof v.secret === "string" && v.secret ? v : null;
     } catch {
       return null;

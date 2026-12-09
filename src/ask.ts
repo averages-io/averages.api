@@ -41,9 +41,6 @@ const LANGS = ["en", "es", "fr", "pt", "de", "zh"];
  */
 export const PERMS = ["courses", "grades", "assignments", "calendar", "files", "materials", "gpa", "turnins", "contacts", "updates", "drafts"] as const;
 export type Perm = (typeof PERMS)[number];
-/** What phase 1 can read: the rest are accepted and kept off until their readers exist. */
-export const READABLE: readonly Perm[] = ["courses", "grades", "assignments"];
-
 export interface AskAi {
   run(model: string, input: Record<string, unknown>): Promise<unknown>;
 }
@@ -1102,7 +1099,6 @@ const classWords = (t: string) => t.toLowerCase().split(/[^a-z]+/).filter((w) =>
 /** Same grade, or the answer rounds it to the letter ("B grades" for a B+). Never a different letter. */
 const sameLetter = (said: string, real: string) => said[0] === real[0] && (said.length === 1 || real.length === 1 || said === real);
 const LETTER = "([A-F][+-]?)(?![A-Za-z0-9+-])";
-const letterToken = (l: string) => new RegExp(`(?<![A-Za-z0-9])${l.replace(/[+]/g, "\\+")}(?![A-Za-z0-9+-])`);
 /**
  * A letter grade the answer gives a class that isn't the one in the results ("solid B grades in ... Spanish 2A" when
  * Spanish is a C+), or one that isn't anywhere in them (made up). "On track for ..." is checked against the predicted

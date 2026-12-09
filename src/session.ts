@@ -19,7 +19,6 @@ export interface SessionData extends Credentials {
   inc?: true;
   /** The school's Schoology address signed in through (Sign in with Schoology only). */
   sd?: string;
-  g?: GoogleSession;
   p?: SessionProfile;
 }
 
@@ -73,41 +72,6 @@ export function validProfile(p: unknown): p is SessionProfile {
     (v.em === undefined || str(v.em, PROFILE_TEXT_MAX)) &&
     (v.pic === undefined || str(v.pic, PROFILE_PIC_MAX)) &&
     (v.sid === undefined || str(v.sid, STUDENT_ID_MAX))
-  );
-}
-
-export interface GoogleSession {
-  /** Access token (about an hour). */
-  at: string;
-  /** Refresh token, for a new access token when that one runs out. */
-  rt: string;
-  /** When `at` expires, unix seconds. */
-  ax: number;
-  /** Which optional Classroom permissions the student granted (letters, see google.ts SCOPES). */
-  sc: string;
-  name: string;
-  email: string;
-  pic: string;
-}
-
-/** The prefix that keeps Google account ids apart from Schoology's numeric ones. */
-export const GOOGLE_UID_PREFIX = "g:";
-
-export function isGoogleSession(session: { g?: unknown; uid?: unknown }): boolean {
-  return !!session.g && typeof session.uid === "string" && session.uid.startsWith(GOOGLE_UID_PREFIX);
-}
-
-function validGoogle(g: any): g is GoogleSession {
-  return (
-    !!g &&
-    typeof g === "object" &&
-    typeof g.at === "string" && g.at.length > 0 &&
-    typeof g.rt === "string" && g.rt.length > 0 &&
-    typeof g.ax === "number" &&
-    typeof g.sc === "string" &&
-    typeof g.name === "string" &&
-    typeof g.email === "string" &&
-    typeof g.pic === "string"
   );
 }
 
@@ -255,19 +219,12 @@ export async function openSession(
      * it's a demo.
      */
     if (isDemoSession(data)) {
-      const { g: _ignored, ...rest } = data;
+      const { g: _ignored, ...rest } = data as SessionData & { g?: unknown };
       return { ...rest, key: "", secret: "" };
     }
 
-    /**
-     * Google Classroom sessions: also no Schoology credentials, blanked here
-     * for the same structural reason as demo. A "g:" uid without valid Google
-     * tokens (or Google tokens on a non-"g:" uid) isn't a session we made.
-     */
-    if (data.g !== undefined || String(data.uid).startsWith(GOOGLE_UID_PREFIX)) {
-      if (!validGoogle(data.g) || !String(data.uid).startsWith(GOOGLE_UID_PREFIX) || String(data.uid).length <= GOOGLE_UID_PREFIX.length) return null;
-      return { ...data, key: "", secret: "" };
-    }
+    // Google Classroom sign-ins ("g:" uids carrying Google tokens) are no longer made, and never open.
+    if ((data as { g?: unknown }).g !== undefined || String(data.uid).startsWith("g:")) return null;
 
     // A profile that isn't the right shape is dropped, not fatal: /auth/me just asks Schoology.
     if (data.p !== undefined && !validProfile(data.p)) delete data.p;
@@ -368,4 +325,12 @@ export function profileCookie(value: string, maxAge: number, secure: boolean): s
 
 export function clearProfileCookie(secure: boolean): string {
   return [`${PROFILE_COOKIE}=`, "Path=/", "HttpOnly", ...(secure ? ["Secure"] : []), "SameSite=Lax", "Max-Age=0"].join("; ");
+}
+
+/** Constant-time string comparison, for keys and secrets. */
+export function sameString(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }

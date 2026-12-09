@@ -64,9 +64,9 @@ console.log("\n1. every POST / PUT / DELETE refuses another site, with a real se
 {
   const cookie = await cookieFor("777");
   // On purpose: sign-out works from anywhere (it only ends your own session); Stripe's webhook is server to server
-  // (its signature is the check); the Canva probe exists only while testing locally (404 everywhere else); CSP reports
+  // (its signature is the check); CSP reports
   // come from browsers with no session and change nothing (they're only logged).
-  const ALLOWED = new Set(["DELETE /auth/session", "POST /stripe/webhook", "POST /canva/probe", "POST /csp-report"]);
+  const ALLOWED = new Set(["DELETE /auth/session", "POST /stripe/webhook", "POST /csp-report"]);
   const open: string[] = [];
   for (const [m, p] of routes) {
     if (m === "GET" || ALLOWED.has(`${m} ${p}`)) continue;

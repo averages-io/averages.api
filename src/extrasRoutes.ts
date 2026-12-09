@@ -2,13 +2,8 @@
 
 import { answerUnlessSame } from "./fingerprint.ts";
 import { Hono } from "hono";
-import { CALL_BUDGET, CallBudget, CLASSROOM_ID_RE } from "./classroom.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import {
-  fetchClassroomClassmates,
-  fetchClassroomEvents,
-  fetchClassroomFolders,
-  fetchClassroomPeople,
   fetchSchoologyClassmates,
   fetchSchoologyEvents,
   fetchSchoologyFolders,
@@ -34,17 +29,13 @@ import { canMessage, searchPeople, setThreadStatus,
 } from "./messages.ts";
 import { SchoologyError } from "./schoology.ts";
 import { schoologyPostJson } from "./submit.ts";
-import { isDemoSession, isGoogleSession, type SessionData } from "./session.ts";
+import { isDemoSession, type SessionData } from "./session.ts";
 
 export interface ExtrasDeps {
   /** index.ts's requireSession: 401s without a valid session, else sets c.get("session"). */
   requireSession: (c: any, next: () => Promise<void>) => Promise<Response | void>;
   /** index.ts's notFromOurApp: a Response for a foreign Origin or a non-JSON POST, else null. */
   fromOurApp: (c: any) => Response | null;
-  /** A working Google access token for a Google session (refreshing it when needed). */
-  googleAccess: (c: any, session: SessionData) => Promise<string>;
-  /** How a failed Classroom/Google call is answered. */
-  classroomFailure: (c: any, error: unknown) => Response;
   /** The student's time zone (the app's ?tz=, else Cloudflare's guess, else UTC). */
   studentTimeZone: (c: any) => string;
   /** Classmates' own photos (the ones they show to classmates), added to a classmates answer. */
@@ -79,24 +70,8 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
     await next();
   };
 
-  /** A Classroom extra: the token, a fresh call budget and the granted permission letters. */
-  const classroom = async (c: any, session: SessionData) => ({
-    token: await deps.googleAccess(c, session),
-    budget: new CallBudget(CALL_BUDGET),
-    letters: session.g!.sc,
-  });
-
   app.get("/people", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
-    if (isGoogleSession(session)) {
-      try {
-        const { token, budget, letters } = await classroom(c, session);
-        const answer = await fetchClassroomPeople(token, letters, budget);
-        return c.json({ ...answer, partial: answer.partial || budget.cut });
-      } catch (error) {
-        return deps.classroomFailure(c, error);
-      }
-    }
     try {
       return c.json(await fetchSchoologyPeople(session.uid, session));
     } catch (error) {
@@ -106,15 +81,6 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
 
   app.get("/classmates", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
-    if (isGoogleSession(session)) {
-      try {
-        const { token, budget, letters } = await classroom(c, session);
-        const answer = await fetchClassroomClassmates(token, letters, budget, String(session.uid ?? ""));
-        return c.json({ ...answer, partial: answer.partial || budget.cut });
-      } catch (error) {
-        return deps.classroomFailure(c, error);
-      }
-    }
     try {
       const answer = await fetchSchoologyClassmates(session.uid, session);
       if (deps.classmatePhotos) await deps.classmatePhotos(c, answer);
@@ -128,7 +94,6 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
     const foreign = deps.fromOurApp(c);
     if (foreign) return foreign;
     const session = c.get("session");
-    if (isGoogleSession(session)) return c.json({ error: "not_supported" }, 400);
     const body = (await jsonBody(c)) as { code?: unknown } | null;
     const code = typeof body?.code === "string" ? body.code.trim().toUpperCase() : "";
     if (!/^[A-Z0-9][A-Z0-9-]{3,19}$/.test(code)) return c.json({ error: "bad_code" }, 400);
@@ -148,8 +113,6 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
 
   app.get("/updates", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
-    // Classroom's announcements are already in the bundle.
-    if (isGoogleSession(session)) return c.json({ COURSE_UPDATES: null, partial: false });
     try {
       return answerUnlessSame(c, await fetchSchoologyUpdates(session.uid, session));
     } catch (error) {
@@ -162,16 +125,7 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
     const range = parseRange(c.req.query("start"), c.req.query("end"));
     if (!range) return c.json({ error: "bad_range" }, 400);
     const course = c.req.query("course");
-    const google = isGoogleSession(session);
-    if (course !== undefined && !(google ? CLASSROOM_ID_RE : SCHOOLOGY_ID_RE).test(course)) return c.json({ error: "bad_request" }, 400);
-    if (google) {
-      try {
-        const { token, budget } = await classroom(c, session);
-        return c.json(await fetchClassroomEvents(token, budget, range, deps.studentTimeZone(c), course ?? null));
-      } catch (error) {
-        return deps.classroomFailure(c, error);
-      }
-    }
+    if (course !== undefined && !SCHOOLOGY_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
     try {
       return c.json(await fetchSchoologyEvents(session.uid, session, range, course ?? null));
     } catch (error) {
@@ -182,15 +136,6 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
   app.get("/folders", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
     const course = c.req.query("course") ?? "";
-    if (isGoogleSession(session)) {
-      if (!CLASSROOM_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
-      try {
-        const { token, budget, letters } = await classroom(c, session);
-        return c.json({ course, ...(await fetchClassroomFolders(token, letters, budget, course)) });
-      } catch (error) {
-        return deps.classroomFailure(c, error);
-      }
-    }
     if (!SCHOOLOGY_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
     try {
       return c.json({ course, ...(await fetchSchoologyFolders(course, session)) });
@@ -202,11 +147,6 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
   app.get("/gradebook", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
     const course = c.req.query("course") ?? "";
-    if (isGoogleSession(session)) {
-      if (!CLASSROOM_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
-      // The bundle's Classroom gradebook is already exact (it has the class's own settings).
-      return c.json({ GRADEBOOK: null, partial: false });
-    }
     if (!SCHOOLOGY_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
     try {
       return c.json(await fetchSchoologyGradebook(session.uid, course, session, await schoologyZone(session, deps.studentTimeZone(c))));
@@ -220,7 +160,7 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
 }
 
 /**
- * Schoology private messages. Classroom has none: 404 `not_available`.
+ * Schoology private messages.
  * Sending (POST) must come from our own app (deps.fromOurApp).
  */
 export function messagesRoutes(deps: ExtrasDeps) {
@@ -234,7 +174,6 @@ export function messagesRoutes(deps: ExtrasDeps) {
     }
     const session = c.get("session");
     if (isDemoSession(session)) return c.json({ error: "not_available_in_demo" }, 403);
-    if (isGoogleSession(session)) return c.json({ error: "not_available" }, 404);
     await next();
   };
 

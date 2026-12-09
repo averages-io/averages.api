@@ -54,11 +54,10 @@ export interface CloudClient {
   clientId: string;
   clientSecret: string;
   /**
-   * Google only: true when this is the Sign in with Google client
-   * (GOOGLE_CLIENT_ID). A Google token belongs to its client's whole grant,
-   * so with that client Drive must not merge in earlier grants (which would
-   * hand the browser a token that can read Classroom) and Disconnect must not
-   * revoke (which would also end the student's Classroom sign-in).
+   * Google only: true when this is the shared Google client (GOOGLE_CLIENT_ID),
+   * which once also ran Google Classroom sign-in. A Google token belongs to its
+   * client's whole grant, so with that client Drive never merges in earlier
+   * grants (an old Classroom one would end up in the token the browser gets).
    */
   shared: boolean;
 }
@@ -556,7 +555,7 @@ export class CloudAccount {
         ["prompt", "consent"],
       ];
       // Merging earlier grants is fine for a Drive-only client; with the
-      // sign-in client it would fold Classroom into the token the browser gets.
+      // shared client it could fold an old Classroom grant into the browser's token.
       if (!client.shared) params.push(["include_granted_scopes", "true"]);
     } else {
       // Never drop a scope they already gave: reconnecting without "read"

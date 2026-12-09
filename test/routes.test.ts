@@ -246,7 +246,10 @@ const demoSession = `${SESSION_COOKIE}=${await sealSession({ key: "", secret: ""
 const googleSessionWith = async (sc: string) =>
   `${SESSION_COOKIE}=${await sealSession({ key: "", secret: "", uid: "g:109876543210", g: { at: "ya29.test", rt: "1//r", ax: Math.floor(NOW / 1000) + 3600, sc, name: "Sam", email: "s@x.example", pic: "" } } as any, SECRET)}`;
 const googleBasic = await googleSessionWith("cwma");
-const googleAll = await googleSessionWith("cwmart");
+// Another student, signed in twice (two cookies): the rate limit test's own, so nothing else is counted against it.
+const otherSession = async () => `${SESSION_COOKIE}=${await sealSession({ token: "acc-token-2", tokenSecret: "acc-secret-2", key: "consumer-key-xyz", secret: "consumer-secret-xyz", uid: "4242", exp: Math.floor(Date.now() / 1000) + 3600 + Math.floor(Math.random() * 100) } as any, SECRET)}`;
+const otherA = await otherSession();
+const otherB = await otherSession();
 
 /* ── The bundle ────────────────────────────────────────────────────────── */
 
@@ -301,17 +304,8 @@ freshCalls();
   check("a new grade shows on the next check", [moved.COURSES[0].pct, moved.COURSES[0].grade], [93, "A"]);
   const demo = await json(await call("/data/grades", { cookie: demoSession }));
   check("demo: COURSES null (the app stops checking)", [demo.COURSES, demo.next], [null, 0]);
-  const google = await json(await call("/data/grades", { cookie: googleBasic }));
-  check("Classroom: COURSES null (not offered yet)", [google.COURSES, google.next], [null, 0]);
+  check("an old Google Classroom sign-in: signed out", (await call("/data/grades", { cookie: googleBasic })).status, 401);
   check("signed out: 401", (await call("/data/grades")).status, 401);
-}
-
-console.log("\n/data/bundle (Classroom)");
-{
-  const b = await json(await call("/data/bundle?tz=UTC", { cookie: googleBasic }));
-  check("Classroom class: period from section, room as the section line", b.COURSES.map((c: any) => [c.code, c.period, c.section, c.teacher]), [["", 2, "Room 214", ""]]);
-  check("section and room are asked for", calls.some((x) => x.path === "/courses" && (x.query.get("fields") ?? "").includes("section,room")), true);
-  check("no GPA snapshot", "gpaVsLastWeek" in b, false);
 }
 
 /* ── Extras: demo, auth, caching ───────────────────────────────────────── */
@@ -358,13 +352,7 @@ freshCalls();
   const enrollmentCalls = schoologyCalls().filter((x) => x.path.endsWith("/enrollments"));
   check("at most 12 classes, at most 3 calls in flight", [enrollmentCalls.length, maxInFlight <= 3], [12, true]);
 }
-{
-  freshCalls();
-  const basic = await json(await call("/data/people", { cookie: googleBasic }));
-  check("Classroom without the rosters permission: empty, needsPermission, no Classroom calls", [basic.platform, basic.CONTACTS, basic.needsPermission, calls.length], ["classroom", [], true, 0]);
-  const all = await json(await call("/data/people", { cookie: googleAll }));
-  check("Classroom with it: the class's teachers", [all.needsPermission, all.courseTeachers, all.CONTACTS.map((c: any) => [c.name, c.dept, c.email])], [false, { "111": "Ms. Rivera" }, [["Ms. Rivera", "Biology", ""]]]);
-}
+check("an old Google Classroom sign-in: signed out", (await call("/data/people", { cookie: googleBasic })).status, 401);
 
 /* ── Updates ───────────────────────────────────────────────────────────── */
 
@@ -377,8 +365,6 @@ freshCalls();
   check("newest first; teacher named from the class's admins; a classmate isn't named", u.COURSE_UPDATES.map((x: any) => [x.id, x.from, x.courseId, x.unread]), [["2", "Classmate", "101", true], ["1", "Mr. Cho", "101", true], ["3", "Ms. Park", "102", true]]);
   check("limit=5 per class; enrollments only for the class whose posts had no name", [schoologyCalls().filter((x) => x.path.endsWith("/updates")).every((x) => x.query.get("limit") === "5"), schoologyCalls().filter((x) => x.path.endsWith("/enrollments")).map((x) => x.path)], [true, ["/sections/101/enrollments"]]);
   check("no student name", JSON.stringify(u).includes("Sam"), false);
-  const g = await json(await call("/data/updates", { cookie: googleBasic }));
-  check("Classroom: null (the bundle has them)", g, { COURSE_UPDATES: null, partial: false });
 }
 
 /* ── Events ────────────────────────────────────────────────────────────── */
@@ -405,8 +391,6 @@ freshCalls();
     })
   );
   check("bad ranges and ids: 400 before any call", bad, [[400, "bad_range"], [400, "bad_range"], [400, "bad_range"], [400, "bad_range"], [400, "bad_range"], [400, "bad_request"], [400, "bad_request"]]);
-  const g = await json(await call("/data/events?start=2026-10-01&end=2026-10-31&tz=America/Los_Angeles", { cookie: googleBasic }));
-  check("Classroom: dated coursework in the student's zone", g.EVENTS.map((x: any) => [x.id, x.date, x.time, x.type, x.source, x.points ?? null]), [["c-1", "2026-10-09", "11:59 PM", "assessment", "111", 50], ["c-2", "2026-10-20", "11:00 AM", "assignment", "111", null]]);
 }
 
 /* ── Folders ───────────────────────────────────────────────────────────── */
@@ -433,11 +417,6 @@ freshCalls();
   const deep = await json(await call("/data/folders?course=101", { cookie: schoologySession }));
   check("at most 40 folder reads, 3 in flight, partial", [schoologyCalls().length, maxInFlight <= 3, deep.partial], [40, true, true]);
 
-  const basic = await json(await call("/data/folders?course=111", { cookie: googleBasic }));
-  check("Classroom without the topics permission", basic, { course: "111", folders: [], placement: {}, partial: false, needsPermission: true });
-  const topics = await json(await call("/data/folders?course=111", { cookie: googleAll }));
-  check("Classroom topics as folders", [topics.folders, topics.placement], [[{ id: "t5", title: "Unit 1", parent: "", color: "" }], { "assignment:1": "t5", "material:950": "t5" }]);
-  check("Classroom ids checked", (await call("/data/folders?course=abc", { cookie: googleAll })).status, 400);
 }
 
 /* ── Gradebook ─────────────────────────────────────────────────────────── */
@@ -455,7 +434,6 @@ freshCalls();
   const fallback = await json(await call("/data/gradebook?course=101", { cookie: schoologySession }));
   check("categories refused: the grades payload's list, not partial", [fallback.GRADEBOOK["101"].categories[0].name, fallback.partial], ["All work", false]);
   check("bad id", (await call("/data/gradebook?course=10a", { cookie: schoologySession })).status, 400);
-  check("Classroom: null (the bundle's is exact)", await json(await call("/data/gradebook?course=111", { cookie: googleBasic })), { GRADEBOOK: null, partial: false });
 }
 
 /* ── Messages ──────────────────────────────────────────────────────────── */
@@ -484,8 +462,6 @@ freshCalls();
   check("recipients refused: an empty list, not an error", await json(await call("/messages/recipients", { cookie: schoologySession })), { recipients: [] });
   world.recipients = [{ id: "5001", name: "Mr. Cho" }, { id: "5002", name: "Ms. Whitfield" }];
 
-  const g = await call("/messages", { cookie: googleBasic });
-  check("Classroom: 404 not_available", [g.status, (await json(g)).error, (await call("/messages", { method: "POST", cookie: googleBasic, json: {} })).status], [404, "not_available", 404]);
 }
 
 console.log("\nsending");
@@ -623,13 +599,13 @@ console.log("\nrate limits");
 resetRateLimits();
 {
   const statuses: number[] = [];
-  for (let i = 0; i < 91; i++) statuses.push((await call("/data/updates", { cookie: googleBasic })).status);
-  const limited = await call("/data/updates", { cookie: googleBasic });
-  check("/data/*: 90 a minute per student, then 429", [statuses.slice(0, 90).every((s) => s === 200), statuses[90], limited.status, (await json(limited)).error], [true, 429, 429, "rate_limited"]);
-  check("Retry-After, readable by the app (CORS)", [Number(limited.headers.get("Retry-After")) > 0, (await call("/data/updates", { cookie: googleBasic, headers: { Origin: "https://app.averages.io" } })).headers.get("Access-Control-Expose-Headers")], [true, "Retry-After,Content-Disposition,X-Media-Version,X-Averages-Fp"]);
-  check("the same student signed in again (another cookie) is still limited", (await call("/data/updates", { cookie: googleAll })).status, 429);
+  for (let i = 0; i < 91; i++) statuses.push((await call("/data/updates", { cookie: otherA })).status);
+  const limited = await call("/data/updates", { cookie: otherA });
+  check("/data/*: 90 a minute per student, then 429", [statuses.slice(0, 90).every((s) => s !== 429), statuses[90], limited.status, (await json(limited)).error], [true, 429, 429, "rate_limited"]);
+  check("Retry-After, readable by the app (CORS)", [Number(limited.headers.get("Retry-After")) > 0, (await call("/data/updates", { cookie: otherA, headers: { Origin: "https://app.averages.io" } })).headers.get("Access-Control-Expose-Headers")], [true, "Retry-After,Content-Disposition,X-Media-Version,X-Averages-Fp"]);
+  check("the same student signed in again (another cookie) is still limited", (await call("/data/updates", { cookie: otherB })).status, 429);
   check("a different student isn't", (await call("/data/bundle", { cookie: schoologySession })).status, 200);
-  const preflight = await app.fetch(new Request(API + "/data/updates", { method: "OPTIONS", headers: { Origin: "https://app.averages.io", "Access-Control-Request-Method": "GET", Cookie: googleBasic } }), ENV as any, CTX as any);
+  const preflight = await app.fetch(new Request(API + "/data/updates", { method: "OPTIONS", headers: { Origin: "https://app.averages.io", "Access-Control-Request-Method": "GET", Cookie: otherA } }), ENV as any, CTX as any);
   check("preflights never limited", preflight.status, 204);
   check("GET / never limited", (await call("/")).status, 200);
 

@@ -5,7 +5,6 @@
 
 export const LIST_ADDRESS = "students@averages.io";
 export const DEFAULT_SENDERS = ["help@averages.io", "martin.volkov@averages.io"];
-export const SIGNING_DOMAIN = "averages.io";
 export const MAX_RAW_BYTES = 1_000_000;
 export const FOOTER_TEXT = "This address doesn't receive replies. Questions? Email help@averages.io.";
 

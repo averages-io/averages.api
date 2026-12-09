@@ -4,7 +4,6 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import {
   CANVA_API,
   CanvaError,
-  canvaExportEnabled,
   canvaFetch,
   EXPORT_SCOPE,
   getDesign,
@@ -43,7 +42,7 @@ export const FORMAT_MIME: Record<TurnInFormat, string> = {
 export const MAX_PNG_PAGES = 20;
 
 type ExportEnv = {
-  Bindings: { SESSION_SECRET: string; CANVA_EXPORT_ENABLED?: string };
+  Bindings: { SESSION_SECRET: string };
   Variables: { session: SessionData };
 };
 type C = Context<ExportEnv>;
@@ -112,11 +111,6 @@ function exportFailure(res: Response, json: any): CanvaError {
   if (res.status === 401 || res.status === 403) return new CanvaError("canva_reconnect_needed", 409);
   if (res.status === 404) return new CanvaError("canva_design_gone", 404);
   return new CanvaError("canva_export_unavailable", 502);
-}
-
-/** Starts a PDF export of the design. Returns Canva's job id. */
-export async function createPdfExport(token: string, designId: string): Promise<string> {
-  return createExport(token, designId, "pdf");
 }
 
 /**
@@ -255,11 +249,6 @@ export function designKind(types: string[] | undefined): string | null {
   return (types || []).find((t) => known.includes(t)) ?? null;
 }
 
-/** "Lab Report.pdf" from a design title: no path characters, no control characters. */
-export function pdfName(title: string): string {
-  return exportName(title, "pdf");
-}
-
 /**
  * The turned-in file's name: "Lab Report.pptx", or "Lab Report (page 2 of 5).png"
  * for one page of a PNG export.
@@ -304,11 +293,7 @@ export function canvaExportRoutes(deps: CanvaExportDeps) {
   /** Shared checks. Returns a response to send, or null. */
   const begin = (c: C, write: boolean) => {
     c.header("Cache-Control", "private, no-store");
-    const blocked = deps.canvaGuard(c) ?? (write ? deps.fromOurApp(c) : null);
-    if (blocked) return blocked;
-    // Off until the scope is enabled in Canva (see the top of this file).
-    if (!canvaExportEnabled(c.env)) return c.json({ error: "canva_reconnect_needed" }, 409);
-    return null;
+    return deps.canvaGuard(c) ?? (write ? deps.fromOurApp(c) : null);
   };
 
   /** The job token from the path, if it's this student's. */

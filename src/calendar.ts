@@ -2,12 +2,11 @@
 
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
-import { isDemoSession, isGoogleSession, isIncognitoSession, openValue, sealValue, type SessionData } from "./session.ts";
+import { isDemoSession, isIncognitoSession, openValue, sealValue, type SessionData } from "./session.ts";
 import { getAssignments, getSections, SchoologyError } from "./schoology.ts";
 import { schoologyLocalMs, timeLabel } from "./adapt.ts";
-import { CALL_BUDGET, CallBudget, dueMs as classroomDueMs, fetchClassroomBundle, safeTimeZone } from "./classroom.ts";
+import { safeTimeZone } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { googleConfig, refreshAccessToken, type GoogleEnv } from "./google.ts";
 import { hasPlusNow, plusRequired, type PlusEnv, type PlusStoreFor } from "./plus.ts";
 import { featureOn } from "./flags.ts";
 
@@ -29,7 +28,7 @@ const TEN_YEARS_S = 10 * 365 * 24 * 3600;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const APP = "https://app.averages.io";
 
-export type CalendarEnv = PlusEnv & GoogleEnv & {
+export type CalendarEnv = PlusEnv & {
   SESSION_SECRET?: string;
   PUSH_SECRET?: string;
   CALENDAR?: DurableObjectNamespace;
@@ -244,37 +243,6 @@ export async function schoologyDueItems(session: SessionData, tz: string, now: n
   return items.sort((a, b) => a.dueMs - b.dueMs);
 }
 
-/** Google Classroom: coursework with a due date, from a fresh access token. */
-export async function classroomDueItems(session: SessionData, env: CalendarEnv, tz: string, now: number): Promise<DueItem[]> {
-  const config = googleConfig(env);
-  if (!config) throw new Error("google_not_configured");
-  const fresh = await refreshAccessToken(config, session.g!.rt);
-  const letters = (fresh.letters ?? session.g!.sc ?? "").replace(/a/g, "");
-  const courses = await fetchClassroomBundle(fresh.accessToken, letters, new CallBudget(CALL_BUDGET));
-  const from = now - PAST_DAYS * 86400000;
-  const to = now + AHEAD_DAYS * 86400000;
-  const items: DueItem[] = [];
-  for (const c of courses) {
-    const course = String(c.course?.name ?? "Class");
-    for (const w of c.work ?? []) {
-      const due = classroomDueMs(w);
-      if (due === null || due < from || due > to) continue;
-      const id = String(w?.id ?? "");
-      if (!id) continue;
-      items.push({
-        uid: `gc-${id}@averages.io`,
-        title: String(w?.title ?? "Untitled").slice(0, 200),
-        course,
-        dueMs: due,
-        time: w?.dueTime ? timeLabel(due, tz) : "",
-        day: localDay(due, tz),
-        link: `${APP}/assignment?id=${encodeURIComponent(id)}`,
-      });
-    }
-  }
-  return items.sort((a, b) => a.dueMs - b.dueMs);
-}
-
 /* ── Routes ───────────────────────────────────────────────────────────── */
 
 export interface CalendarDeps {
@@ -327,7 +295,6 @@ function parseSession(text: unknown): SessionData | null {
   try {
     const v = JSON.parse(text) as SessionData;
     if (!v || typeof v !== "object" || typeof v.uid !== "string" || !v.uid) return null;
-    if (isGoogleSession(v)) return typeof v.g?.rt === "string" && v.g.rt ? v : null;
     return typeof v.key === "string" && v.key && typeof v.secret === "string" && v.secret ? v : null;
   } catch {
     return null;
@@ -513,9 +480,7 @@ export function calendarRoutes(deps: CalendarDeps) {
     try {
       const items = deps.dueItems
         ? await deps.dueItems(session, c.env, tz, t)
-        : isGoogleSession(session)
-          ? await classroomDueItems(session, c.env, tz, t)
-          : await schoologyDueItems(session, tz, t);
+        : await schoologyDueItems(session, tz, t);
       let added: AddedDate[] = [];
       if (deps.addedDates) {
         try { added = addedDatesFrom(await deps.addedDates(c.env, feed.uid, c.req.url), t); } catch { added = []; }

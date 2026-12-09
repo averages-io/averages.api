@@ -293,8 +293,6 @@ function endOf(sub: any): number | null {
 }
 
 const SUBSCRIPTION_EVENTS = new Set(["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed"]);
-export const HANDLED_EVENTS = ["checkout.session.completed", ...SUBSCRIPTION_EVENTS];
-
 /**
  * The student and the change in a webhook event, or null for an event we
  * don't use or one that isn't ours (no uid in its metadata).

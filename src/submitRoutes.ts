@@ -1,11 +1,11 @@
 // /submit: turning in work on Schoology.
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { isDemoSession, isGoogleSession, type SessionData } from "./session.ts";
+import { isDemoSession, type SessionData } from "./session.ts";
 import { schoologyGet, SchoologyError } from "./schoology.ts";
 import { safePhoto } from "./extras.ts";
 import { toPlainText } from "./adapt.ts";
-import { safeTimeZone } from "./classroom.ts";
+import { safeTimeZone } from "./timeZone.ts";
 import {
   adaptHistory,
   attachFiles,
@@ -63,11 +63,10 @@ async function readBody(c: C, max: number): Promise<Record<string, unknown> | nu
   }
 }
 
-/** Demo and Google Classroom sessions can't turn in here. Returns a response to send, or null. */
+/** Demo sessions can't turn in. Returns a response to send, or null. */
 function notSchoology(c: C) {
   const session = c.get("session");
   if (isDemoSession(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  if (isGoogleSession(session)) return c.json({ error: "turn_in_on_classroom" }, 404);
   return null;
 }
 

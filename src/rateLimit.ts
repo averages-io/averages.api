@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "apply" | "applyCode" | "applyVerify" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "csp";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "csp";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -28,9 +28,6 @@ export const RATE_RULES: Record<RateRule["name"], RateRule> = {
   // classmates' photos (GET /media/peer/...): a class page can show a couple hundred at once; browsers keep them after
   photos: { name: "photos", limit: 400, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_PHOTOS" },
   billing: { name: "billing", limit: 20, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_BILLING" },
-  apply: { name: "apply", limit: 5, windowMs: 10 * MINUTE, by: "ip", binding: "RATE_LIMIT_APPLY" },
-  applyCode: { name: "applyCode", limit: 5, windowMs: 10 * MINUTE, by: "ip", binding: "RATE_LIMIT_APPLY_CODE" },
-  applyVerify: { name: "applyVerify", limit: 20, windowMs: 10 * MINUTE, by: "ip", binding: "RATE_LIMIT_APPLY_VERIFY" },
   emailCode: { name: "emailCode", limit: 5, windowMs: 10 * MINUTE, by: "student", binding: "RATE_LIMIT_APPLY_CODE" },
   emailVerify: { name: "emailVerify", limit: 20, windowMs: 10 * MINUTE, by: "student", binding: "RATE_LIMIT_APPLY_VERIFY" },
   // Advanced translation's server fallback (src/translate.ts): up to 40 texts a request
@@ -52,21 +49,17 @@ function under(path: string, prefix: string): boolean {
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
   if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/google/start" || path === "/auth/google/callback" || path === "/auth/schoology/start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
-  if (method === "POST" && path === "/schools/apply") return RATE_RULES.apply;
-  if (method === "POST" && path === "/schools/apply/code") return RATE_RULES.applyCode;
-  if (method === "POST" && path === "/schools/apply/verify") return RATE_RULES.applyVerify;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;
   // The email check looks the domain up (DNS)
   if (method === "POST" && path === "/email/check") return RATE_RULES.data;
   // removing the verified email (src/emailList.ts)
   if (method === "DELETE" && path === "/email") return RATE_RULES.data;
-  // the owner's list of verified emails: a key, no session, so per address like the schools' applications
+  // the owner's list of verified emails: a key, no session, so per address like sign-in
   if (path === "/owner/emails") return RATE_RULES.signin;
   if (method === "POST" && path === "/auth/signout-everywhere") return RATE_RULES.send;
   if (method === "POST" && path === "/csp-report") return RATE_RULES.csp;
   if (under(path, "/links")) return RATE_RULES.links;
-  if (path === "/schools/applications") return RATE_RULES.signin;
   if (path === "/auth/me" || under(path, "/sync")) return RATE_RULES.data;
   if (under(path, "/messages")) return method === "POST" ? RATE_RULES.send : RATE_RULES.data;
   if (method === "POST" && path === "/data/join") return RATE_RULES.send;
@@ -76,7 +69,6 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (under(path, "/comments")) return method === "POST" ? RATE_RULES.send : RATE_RULES.data;
   if (under(path, "/push")) return method === "GET" && path === "/push/config" ? null : RATE_RULES.push;
   if (method === "GET" && /^\/canva\/exports\/[^/]+$/.test(path)) return RATE_RULES.canvaPoll;
-  if (method === "GET" && /^\/canva\/save-folder\/[^/]+$/.test(path)) return RATE_RULES.canvaPoll;
   if (method === "GET" && /^\/canva\/folders\/[^/]+\/items$/.test(path)) return RATE_RULES.canvaBrowse;
   if (under(path, "/canva")) return RATE_RULES.canva;
   if (under(path, "/cloud")) return RATE_RULES.cloud;

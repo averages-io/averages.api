@@ -15,7 +15,6 @@
  * the whole page.
  */
 
-import type { GradebookCategory } from "./classroom.ts";
 import { periodNumber, termScope, type Term } from "./terms.ts";
 
 /**
@@ -999,7 +998,7 @@ export function adaptCourseFiles(
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Most graded items listed per category, same as Classroom's. */
+/** Most graded items listed per category. */
 const GRADEBOOK_PER_CATEGORY = 60;
 /** Exceptions that mean "no score": 1 excused, 2 incomplete. (3 is missing.) */
 const NO_SCORE_EXCEPTIONS = new Set([1, 2]);
@@ -1066,8 +1065,7 @@ export interface RecentGrade {
 }
 
 /**
- * Home's Recent Grades for Schoology (the same shape Classroom's bundle
- * sends): the newest scores across every class, at most 10. Built from the
+ * Home's Recent Grades for Schoology: the newest scores across every class, at most 10. Built from the
  * grades and assignments the bundle already fetched, so it costs no extra
  * Schoology calls. Grades read from Schoology carry no title, so a score is
  * only listed when its assignment's title is known (the first 12 classes,
@@ -1125,9 +1123,28 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
   return out;
 }
 
+/** One grading category of a class, with its graded work (the Gradebook pages and the grade calculator). */
+export interface GradebookCategory {
+  name: string;
+  /** Percent of the overall grade. */
+  weight: number;
+  assignments: ({
+    title: string; score?: number; points: number; graded: boolean; id: string;
+    gradedAt?: number; due?: number;
+    /** the teacher's comment on the grade (plain text, at most 400 characters), */
+    comment?: string;
+    /** and Schoology's "missing" mark (exception 3). */
+    missing?: boolean;
+    /** a graded discussion or a test, so its link goes to the right Schoology page (plain assignments leave it out) */
+    type?: "discussion" | "assessment";
+    /** Schoology: the grading term it's in ("p<period id>", as the grades payload names it). */
+    gp?: string;
+  })[];
+}
+
 /**
  * One course's Grades tab for Schoology (the gradebook page's GRADEBOOK
- * shape, same as Classroom's): the class's grading categories with their
+ * shape): the class's grading categories with their
  * weights, each holding the work worth points in it, oldest first.
  *
  * `categories` is GET /sections/{id}/grading_categories when the gradebook
@@ -1135,7 +1152,7 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
  * `grading_category` list (the bundle, which reads nothing extra; weights are
  * sometimes missing there). A class with no weighted categories counts total
  * points: one "All work" group worth 100. Work in no known category goes
- * in "No category" (weight 0), as in Classroom.
+ * in "No category" (weight 0).
  *
  * Unpublished work and work that doesn't count toward the grade are left
  * out; a score is shown only when it's a real one (not excused/incomplete).

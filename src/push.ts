@@ -14,7 +14,7 @@ import {
   type TestResult,
 } from "./pushStore.ts";
 import type { PushSubscriptionLike } from "./webpush.ts";
-import { safeTimeZone } from "./classroom.ts";
+import { safeTimeZone } from "./timeZone.ts";
 import { notificationsPlus, type PlusStoreFor } from "./plus.ts";
 
 /** The PushStore methods the routes use (a Durable Object stub in the Worker, the object itself in tests). */

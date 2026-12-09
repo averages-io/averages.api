@@ -30,5 +30,3 @@ export function subjectClasses(text: string, classes: string[]): string[] {
   }
   return classes.filter((c) => hits.has(c));
 }
-/** Whether the text names a subject at all (so "not in a Math class" is said only when none fits). */
-export const namesSubject = (text: string) => { let t = String(text ?? "").toLowerCase(); for (const [re, w] of PHRASES) t = t.replace(re, w); return t.split(/[^\p{L}\p{N}]+/u).some((w) => SUBJECTS.some(([s]) => s.test(w))); };

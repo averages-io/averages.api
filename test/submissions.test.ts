@@ -259,7 +259,7 @@ resetWorld();
   check("demo: 403", (await call("/data/submissions", demo)).data, { error: "not_available_in_demo" });
   fresh();
   const g = await call("/data/submissions", google);
-  check("Google Classroom: nothing to list, nothing called", [g.res.status, g.data, calls.length], [200, { platform: "classroom", courses: [], files: [], partial: false }, 0]);
+  check("an old Google Classroom sign-in: signed out, nothing called", [g.res.status, calls.length], [401, 0]);
   world.sections = 401 as any;
   const down = await call("/data/submissions", student);
   check("sections refused: 502 schoology_error", [down.res.status, down.data.error], [502, "schoology_error"]);
@@ -331,7 +331,7 @@ const q = q2;
   }
   check("no cookie: 401", (await call(q("101", "601", "81", "901"))).res.status, 401);
   check("demo: 403", (await call(q("101", "601", "81", "901"), demo)).res.status, 403);
-  check("Google Classroom: 404 like /data/attachment", (await call(q("101", "601", "81", "901"), google)).data, { error: "classroom_files_open_in_drive" });
+  check("an old Google Classroom sign-in: signed out", (await call(q("101", "601", "81", "901"), google)).data, { error: "not_authenticated" });
 }
 
 console.log("\nwritten answers' file name (2026-11-03)");

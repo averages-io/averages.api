@@ -71,7 +71,7 @@ async function call(path: string, opts: { method?: string; body?: unknown; env?:
   if (opts.origin) headers.Origin = opts.origin;
   const res = await app.fetch(
     new Request("https://api.averages.io" + path, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }),
-    { SESSION_SECRET: SECRET, CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback", CANVA: fakeCanva(state), CANVA_FOLDERS_ENABLED: "1", ...opts.env } as any,
+    { SESSION_SECRET: SECRET, CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback", CANVA: fakeCanva(state), ...opts.env } as any,
     { waitUntil() {}, passThroughOnException() {} } as any
   );
   let json: any = null;
@@ -92,9 +92,7 @@ const adapted = adaptFolderItems({ items: [
 ], continuation: "a b" });
 check("images skipped, empty folder name filled, seconds to ms, ms kept", adapted.items.map((i) => [i.type, i.id, i.name, i.updatedAt]), [["folder", "F1", "Untitled folder", 1700000000000], ["design", "D1", "T", 1700000000123]]);
 check("odd continuation dropped", adapted.continuation, undefined);
-check("scopes: off", canvaScopes({}), "design:content:write design:meta:read profile:read");
-check("scopes: folders on", canvaScopes({ CANVA_FOLDERS_ENABLED: "1" }), "design:content:write design:meta:read profile:read folder:read folder:write");
-check("scopes: both on", canvaScopes({ CANVA_FOLDERS_ENABLED: "1", CANVA_EXPORT_ENABLED: "1" }), "design:content:write design:meta:read profile:read design:content:read folder:read folder:write");
+check("scopes: designs, exports, folders and pictures", canvaScopes(), "design:content:write design:meta:read profile:read design:content:read folder:read folder:write asset:read asset:write");
 check("failure: in several folders", folderFailure(new Response(null, { status: 400 }), { code: "item_in_multiple_folders" }).message, "canva_item_in_multiple_folders");
 check("failure: 403 not allowed", folderFailure(new Response(null, { status: 403 }), {}).message, "canva_folder_not_allowed");
 check("failure: 401 reconnect", folderFailure(new Response(null, { status: 401 }), {}).message, "canva_reconnect_needed");
@@ -114,9 +112,6 @@ r = await call("/canva/folders/..%2Fusers/items");
 check("odd folder id refused", r.status === 400 || r.status === 404, true);
 r = await call("/canva/folders/F1/items?continuation=%3Cx%3E");
 check("odd continuation refused", r.status, 400);
-const before = calls.length;
-r = await call("/canva/folders/root/items", { env: { CANVA_FOLDERS_ENABLED: "0" } });
-check("switch off: reconnect, Canva not called", [r.status, r.json.error, calls.length - before], [409, "canva_reconnect_needed", 0]);
 r = await call("/canva/folders/root/items", { state: { connected: true, scopes: OLD, asked: [] } });
 check("old connection: reconnect", [r.status, r.json.error], [409, "canva_reconnect_needed"]);
 r = await call("/canva/folders/root/items", { state: { connected: false, scopes: null, asked: [] } });
@@ -164,12 +159,12 @@ check("in several folders: Canva only", [r.status, r.json.error], [409, "canva_i
 console.log("status");
 const st = async (env: Record<string, unknown>, scopes: string[] | null, connected = true) =>
   (await call("/canva/status", { env, state: { connected, scopes, asked: [] } })).json;
-check("off by default", (await st({ CANVA_FOLDERS_ENABLED: "0" }, NEW)).folders, "off");
-check("on, old connection: reconnect", (await st({}, OLD)).folders, "reconnect");
-check("on, new connection: ready", (await st({}, NEW)).folders, "ready");
-check("on, scopes unknown: ready", (await st({}, null)).folders, "ready");
-check("on, only read granted: reconnect", (await st({}, [...OLD, "folder:read"])).folders, "reconnect");
-check("turnIn still worked out on its own", [(await st({ CANVA_EXPORT_ENABLED: "1" }, NEW)).turnIn, (await st({ CANVA_EXPORT_ENABLED: "1" }, NEW)).folders], ["reconnect", "ready"]);
+check("not connected: off", (await st({}, NEW, false)).folders, "off");
+check("old connection: reconnect", (await st({}, OLD)).folders, "reconnect");
+check("new connection: ready", (await st({}, NEW)).folders, "ready");
+check("scopes unknown: ready", (await st({}, null)).folders, "ready");
+check("only read granted: reconnect", (await st({}, [...OLD, "folder:read"])).folders, "reconnect");
+check("turnIn worked out on its own", [(await st({}, NEW)).turnIn, (await st({}, NEW)).folders], ["reconnect", "ready"]);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

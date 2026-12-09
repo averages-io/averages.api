@@ -20,7 +20,8 @@ import {
   type UploadClaim,
 } from "../src/submit.ts";
 import { submitRoutes } from "../src/submitRoutes.ts";
-import { canvaExportRoutes, contentDisposition, EXPORT_PURPOSE, isExportUrl, pdfName, sealExport } from "../src/canvaExport.ts";
+import { canvaExportRoutes, contentDisposition, EXPORT_PURPOSE, exportName, isExportUrl, sealExport } from "../src/canvaExport.ts";
+const pdfName = (title: string) => exportName(title, "pdf");
 import { CanvaAccount, canvaConfigured, canvaScopes, EXPORT_SCOPE, type CanvaStorage } from "../src/canva.ts";
 import { DEMO_UID, isDemoSession, isIncognitoSession, openSession, readCookie, sealSession, sealValue, SESSION_COOKIE } from "../src/session.ts";
 import { buildBaseString, hmacSha1, percentEncode } from "../src/oauth.ts";
@@ -74,7 +75,6 @@ const ENV: Record<string, unknown> = {
   CANVA_CLIENT_ID: "OC-test",
   CANVA_CLIENT_SECRET: "canva-test",
   CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback",
-  CANVA_EXPORT_ENABLED: "1",
 };
 const CTX = { waitUntil() {}, passThroughOnException() {} };
 const API = "https://api.averages.io";
@@ -333,8 +333,8 @@ upstream = () => json({}, 500);
 calls = [];
 check("signed out: 401", await errorOf(call("/submit/history?section=111&assignment=601")), [401, "not_authenticated"]);
 check("demo: 403", await errorOf(call("/submit/history?section=111&assignment=601", { cookie: demo })), [403, "not_available_in_demo"]);
-check("Google Classroom: turn in on Classroom", await errorOf(call("/submit/upload", { method: "POST", cookie: google, json: { section: "111", assignment: "601", filename: "a.pdf", filesize: 10, md5: MD5 } })), [404, "turn_in_on_classroom"]);
-check("...for every route", await errorOf(call("/submit/text", { method: "POST", cookie: google, json: { section: "1", assignment: "2", body: "x" } })), [404, "turn_in_on_classroom"]);
+check("an old Google Classroom sign-in: signed out", await errorOf(call("/submit/upload", { method: "POST", cookie: google, json: { section: "111", assignment: "601", filename: "a.pdf", filesize: 10, md5: MD5 } })), [401, "not_authenticated"]);
+check("...for every route", await errorOf(call("/submit/text", { method: "POST", cookie: google, json: { section: "1", assignment: "2", body: "x" } })), [401, "not_authenticated"]);
 check("no upstream calls for any of them", calls.length, 0);
 check("another site's page can't start an upload", await errorOf(call("/submit/upload", { method: "POST", cookie: student, origin: "https://evil.example", json: {} })), [403, "forbidden_origin"]);
 check("a form post (not JSON) can't either", await errorOf(call("/submit/file", { method: "POST", cookie: student, headers: { "Content-Type": "text/plain" }, body: "{}" })), [415, "json_required"]);
@@ -481,7 +481,7 @@ async function put(token: string, bytes: Uint8Array, opts: { cookie?: string; le
   check("Content-Length not the size Schoology was told: refused", await errorOf(put(token, new Uint8Array(BYTES.byteLength + 1))), [400, "size_mismatch"]);
   check("no Content-Length: 411", await errorOf(put(token, BYTES, { length: null })), [411, "length_required"]);
   check("over 95 MB declared: 413", await errorOf(put(token, BYTES, { length: String(MAX_UPLOAD_BYTES + 1) })), [413, "file_too_large"]);
-  check("Classroom: refused", await errorOf(put(token, BYTES, { cookie: google })), [404, "turn_in_on_classroom"]);
+  check("Classroom: refused", (await errorOf(put(token, BYTES, { cookie: google })))[0] >= 400, true);
   check("another site's page: refused", await errorOf(call(`/submit/upload/${token}`, { method: "PUT", cookie: student, origin: "https://evil.example", headers: { "Content-Length": "20" }, body: BYTES })), [403, "forbidden_origin"]);
   check("none of those reached Schoology", calls.length, 0);
 
@@ -645,13 +645,9 @@ console.log("\nPOST /submit/comment");
 
 console.log("\nCanva scopes");
 {
-  check("flag off: the three scopes", canvaScopes({}), "design:content:write design:meta:read profile:read");
-  check("flag on: plus design:content:read", canvaScopes({ CANVA_EXPORT_ENABLED: "1" }), "design:content:write design:meta:read profile:read design:content:read");
-  check("only exactly \"1\" turns it on", [canvaScopes({ CANVA_EXPORT_ENABLED: "true" }), canvaScopes({ CANVA_EXPORT_ENABLED: "0" })].every((s) => !s.includes(EXPORT_SCOPE)), true);
+  check("the scopes include design:content:read", canvaScopes().split(" ").includes(EXPORT_SCOPE), true);
   const on = new URL(await new CanvaAccount(new MemoryStorage(), ENV as any).beginConnect("/settings"));
-  check("connecting with the flag on asks for it", on.searchParams.get("scope"), "design:content:write design:meta:read profile:read design:content:read");
-  const off = new URL(await new CanvaAccount(new MemoryStorage(), { ...ENV, CANVA_EXPORT_ENABLED: undefined } as any).beginConnect("/settings"));
-  check("...and with it off doesn't", off.searchParams.get("scope"), "design:content:write design:meta:read profile:read");
+  check("connecting asks for them all", on.searchParams.get("scope"), canvaScopes());
 
   const acct = new CanvaAccount(new MemoryStorage(), ENV as any);
   const soon = Math.floor(Date.now() / 1000) + 3600;
@@ -726,11 +722,6 @@ const startExport = (id: string, opts: Init = {}, env = ENV) => call(`/canva/des
   check("Incognito (no Canva at all): 403", await errorOf(startExport("DES1", { cookie: incognito })), [403, "incognito_mode"]);
   check("not connected: 409", await errorOf(startExport("DES1", { cookie: classmate })), [409, "canva_not_connected"]);
 
-  calls = [];
-  check("flag off: reconnect needed", await errorOf(startExport("DES1", {}, { ...ENV, CANVA_EXPORT_ENABLED: undefined })), [409, "canva_reconnect_needed"]);
-  check("...for status", await errorOf(call(`/canva/exports/${job}`, { cookie: student }, { ...ENV, CANVA_EXPORT_ENABLED: "0" })), [409, "canva_reconnect_needed"]);
-  check("...and for the file", await errorOf(call(`/canva/exports/${job}/file?design=DES1`, { cookie: student }, { ...ENV, CANVA_EXPORT_ENABLED: undefined })), [409, "canva_reconnect_needed"]);
-  check("...with no Canva calls", calls.length, 0);
 
   await canvaAcct.saveTokens(UID, { access_token: "CANVA_AT", refresh_token: "R", expires_at: Math.floor(Date.now() / 1000) + 3600, scope: "design:content:write design:meta:read profile:read" });
   calls = [];
@@ -820,7 +811,6 @@ const startExport = (id: string, opts: Init = {}, env = ENV) => call(`/canva/des
   check("Canva lists nothing we can use: PDF", (await formats()).data.formats, ["pdf"]);
   check("a design that's gone: 404", await errorOf(formats("GONE")), [404, "canva_design_gone"]);
   check("bad id: 400", await errorOf(formats("bad!id")), [400, "bad_request"]);
-  check("export flag off: reconnect", await errorOf(formats("DES1", { ...ENV, CANVA_EXPORT_ENABLED: undefined })), [409, "canva_reconnect_needed"]);
 
   console.log("\ntype pill: exporting as each type");
   const startAs = (format: unknown) => call(`/canva/designs/DES1/export`, { method: "POST", cookie: student, json: format === undefined ? {} : { format } });

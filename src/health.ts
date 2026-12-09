@@ -57,10 +57,6 @@ export interface HealthRecord {
   since: Partial<Record<HealthService, number>>;
 }
 
-export function isHealthService(x: unknown): x is HealthService {
-  return typeof x === "string" && (HEALTH_SERVICES as readonly string[]).includes(x);
-}
-
 /** An answer that means the service itself is in trouble (not just "please sign in"). */
 export function upstreamTrouble(status: number): boolean {
   return status >= 500 && status !== 501;

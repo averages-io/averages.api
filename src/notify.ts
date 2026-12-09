@@ -1,6 +1,5 @@
 // Browser notifications: what changed, worked out without keeping any of it.
 
-import { dueMs, timeMs, type CourseRaw } from "./classroom.ts";
 import { schoologyLocalMs } from "./adapt.ts";
 
 export type NotifyType = "grades" | "assignments" | "due" | "messages" | "announcements";
@@ -433,90 +432,6 @@ export function schoologyObservation(raw: SchoologyRaw, enabled: NotifyTypes, ha
     if (partial) obs.partial.announcements = true;
   }
 
-  return obs;
-}
-
-const CLASSROOM_ID = /^[0-9]{1,24}$/;
-const cid = (v: unknown) => {
-  const s = String(v ?? "");
-  return CLASSROOM_ID.test(s) ? s : "";
-};
-const DONE = new Set(["TURNED_IN", "RETURNED"]);
-
-/**
- * What a check read from Google Classroom (fetchClassroomBundle's result).
- * `announcementsRead` is false when the announcements permission isn't
- * granted (or the type is off), so that type isn't read at all; `cut` is the
- * call budget running out, which makes every type partial.
- */
-export function classroomObservation(raw: CourseRaw[], enabled: NotifyTypes, hash: Hasher, now: number, opts: { announcementsRead: boolean; cut: boolean }): Observation {
-  const obs = emptyObservation();
-  const grades: Item[] = [];
-  const posted: Item[] = [];
-  const due: Item[] = [];
-  const announcements: Item[] = [];
-  let workPartial = opts.cut;
-  let gradesPartial = opts.cut;
-  let annPartial = opts.cut;
-
-  for (const entry of raw) {
-    const courseId = cid(entry?.course?.id);
-    if (!courseId) continue;
-    if (entry.work === null || !entry.complete) workPartial = true;
-    if (entry.work === null || entry.submissions === null || entry.submissionsComplete === false) gradesPartial = true;
-    if (entry.announcements === null) annPartial = true;
-    const subs = new Map<string, Raw>();
-    for (const s of entry.submissions ?? []) {
-      const w = cid(s?.courseWorkId);
-      if (w) subs.set(w, s);
-    }
-    for (const work of entry.work ?? []) {
-      const id = cid(work?.id);
-      if (!id) continue;
-      posted.push({ key: `a|${courseId}|${id}`, rank: timeMs(work?.creationTime) ?? timeMs(work?.updateTime) ?? 0 });
-      const sub = subs.get(id);
-      const graded = !!sub && sub.assignedGrade !== undefined && sub.assignedGrade !== null && Number.isFinite(Number(sub.assignedGrade));
-      if (graded) {
-        grades.push({
-          key: `g|${courseId}|${id}|${Number(sub!.assignedGrade)}|${String(work?.maxPoints ?? "")}`,
-          rank: timeMs(sub!.updateTime) ?? 0,
-        });
-      }
-      const at = dueMs(work);
-      if (at === null || at <= now || at > now + DUE_WINDOW_MS) continue;
-      // Turned in (or graded) is known only from a submission. Without one it
-      // isn't turned in, or (submissions list cut short) we can't tell; it
-      // counts either way, the same way the app still lists it as upcoming.
-      if (graded || (!!sub && DONE.has(String(sub.state ?? "")))) continue;
-      due.push({ key: `d|${courseId}|${id}|${at}`, rank: at });
-    }
-    for (const a of entry.announcements ?? []) {
-      const id = cid(a?.id);
-      if (id) announcements.push({ key: `u|${courseId}|${id}`, rank: timeMs(a?.updateTime) ?? 0 });
-    }
-  }
-
-  if (enabled.grades) {
-    obs.sets.grades = newestHashed(grades, hash);
-    obs.at.grades = now;
-    if (gradesPartial) obs.partial.grades = true;
-  }
-  if (enabled.assignments) {
-    obs.sets.assignments = newestHashed(posted, hash);
-    obs.at.assignments = now;
-    if (workPartial) obs.partial.assignments = true;
-  }
-  if (enabled.due) {
-    obs.sets.due = newestHashed(due, hash);
-    obs.at.due = now;
-    if (workPartial || gradesPartial) obs.partial.due = true;
-  }
-  if (enabled.announcements && opts.announcementsRead) {
-    obs.sets.announcements = newestHashed(announcements, hash);
-    obs.at.announcements = now;
-    if (annPartial) obs.partial.announcements = true;
-  }
-  // Classroom has no messages.
   return obs;
 }
 

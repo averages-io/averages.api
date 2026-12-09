@@ -131,17 +131,3 @@ export function clearPendingCookie(secure: boolean): string {
   return [`${OAUTH_COOKIE}=`, "Path=/auth/schoology", "HttpOnly", ...(secure ? ["Secure"] : []), "SameSite=Lax", "Max-Age=0"].join("; ");
 }
 
-/** The words the sign-in page shows for each way it can go wrong (?signin_error=<code>). */
-export const SIGNIN_ERRORS = [
-  "not_configured",
-  "feature_off",
-  "unknown_school",
-  "denied",
-  "expired",
-  "schoology_refused",
-  "schoology_error",
-  "schoology_unreachable",
-  "schoology_bad_answer",
-  "no_user_id",
-  "server_misconfigured",
-] as const;

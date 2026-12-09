@@ -1,4 +1,4 @@
-// Tests for the per-page extras' adapters (src/extras.ts) and the bundle additions in src/adapt.ts and src/classroom.ts.
+// Tests for the per-page extras' adapters (src/extras.ts) and the bundle additions in src/adapt.ts.
 // Run: node --experimental-strip-types test/extras.test.ts
 
 import {
@@ -9,17 +9,11 @@ import {
   parsePeriod,
   sectionLabel,
 } from "../src/adapt.ts";
-import { adaptClassroomBundle, classroomSection, type CourseRaw } from "../src/classroom.ts";
 import {
-  adaptClassroomEvents,
-  adaptClassroomFolders,
   adaptPeople,
   adaptSchoologyEvents,
   adaptUpdates,
   classmateRows,
-  classroomClassmateRows,
-  classroomTeacherRows,
-  localDateTime,
   MAX_RANGE_DAYS,
   parseFolder,
   parseRange,
@@ -69,7 +63,6 @@ check("just the period: empty", [sectionLabel("Period 3", "Biology"), sectionLab
 check("more than the period: kept whole", sectionLabel("Period 3 - Honors", "Biology"), "Period 3 - Honors");
 check("only the course's own name again: empty", sectionLabel("biology", "Biology"), "");
 check("plain text (tags and entities)", sectionLabel("<b>Honors</b> &amp; AP", "Biology"), "Honors & AP");
-check("Classroom: section text, else the room", [classroomSection("Period 2", "214", "Bio"), classroomSection("Honors", "214", "Bio"), classroomSection("", "Gym", "PE"), classroomSection("", "", "PE")], ["Room 214", "Honors", "Gym", ""]);
 
 console.log("\nCOURSES code / period / section / teacher (Schoology)");
 {
@@ -196,15 +189,6 @@ console.log("\nHome's message senders");
   check("no list at all: Teacher", adaptMessages(inbox).map((m) => m.from), ["Teacher", "Teacher"]);
 }
 
-console.log("\nClassroom courses carry the new fields too");
-{
-  const raw: CourseRaw[] = [
-    { course: { id: "111", name: "Biology", section: "Period 2", room: "214" }, work: [], submissions: [], announcements: [], complete: true },
-  ];
-  const b = adaptClassroomBundle(raw, NOW, "UTC");
-  check("code, period, section, teacher", [b.COURSES[0].code, b.COURSES[0].period, b.COURSES[0].section, b.COURSES[0].teacher], ["", 2, "Room 214", ""]);
-}
-
 /* ── People ────────────────────────────────────────────────────────────── */
 
 console.log("\npeople");
@@ -247,12 +231,6 @@ console.log("\npeople");
   });
   check("courseTeachers: up to two names", people.courseTeachers, { "101": "Mr. Cho, Dana Lee", "102": "Mr. Cho" });
   check("a class that failed: partial; refused (empty): not", [people.partial, people.needsPermission, people.platform], [true, false, "schoology"]);
-
-  check("Classroom teacher rows", classroomTeacherRows([
-    { userId: "100000000000000000001", profile: { id: "100000000000000000001", name: { fullName: "Ms. Rivera" } } },
-    { userId: "bad" },
-    { profile: { id: "100000000000000000002", name: {} } },
-  ]), [{ id: "100000000000000000001", name: "Ms. Rivera" }, { id: "100000000000000000002", name: "Teacher" }]);
 }
 
 /* ── Updates ───────────────────────────────────────────────────────────── */
@@ -340,28 +318,6 @@ console.log("\nSchoology events");
   check("a class that failed: partial", answer.partial, true);
 }
 
-console.log("\nClassroom events");
-{
-  check("local date and time in the student's zone", [localDateTime(Date.UTC(2026, 9, 10, 6, 59), "America/Los_Angeles"), localDateTime(Date.UTC(2026, 9, 10, 6, 59), "UTC")], [{ date: "2026-10-09", time: "11:59 PM" }, { date: "2026-10-10", time: "6:59 AM" }]);
-  const answer = adaptClassroomEvents(
-    {
-      "111": [
-        { id: "1", title: "Unit Test", maxPoints: 50, dueDate: { year: 2026, month: 10, day: 10 }, dueTime: { hours: 6, minutes: 59 }, description: "Chapters 1-3" },
-        { id: "2", title: "Undated" },
-        { id: "3", title: "Later", dueDate: { year: 2027, month: 1, day: 1 }, dueTime: { hours: 12 } },
-        { id: "x", title: "Bad id", dueDate: { year: 2026, month: 10, day: 10 }, dueTime: {} },
-      ],
-      "222": null,
-    },
-    { start: "2026-10-01", end: "2026-10-31" },
-    "America/Los_Angeles"
-  );
-  check("dated work in range, in LA time, type from the title", answer.EVENTS, [
-    { id: "c-1", title: "Unit Test", date: "2026-10-09", time: "11:59 PM", allDay: false, source: "111", type: "assessment", desc: "Chapters 1-3", createdBy: "", assignmentId: "1", assignmentTitle: "Unit Test", points: 50 },
-  ]);
-  check("a class that failed: partial", answer.partial, true);
-}
-
 /* ── Folders ───────────────────────────────────────────────────────────── */
 
 console.log("\nfolders");
@@ -383,14 +339,6 @@ console.log("\nfolders");
   check("items by kind:id (assessments are assignments; unpublished and bad ids skipped)", root.items, ["assignment:601", "document:501", "assignment:502", "discussion:503"]);
   check("one item as a bare object; nested once", [parseFolder({ "folder-item": { id: 1, type: "document" } }).items, parseFolder({ "folder-item": { "folder-item": [{ id: 2, type: "folder", title: "A" }] } }).folders], [["document:1"], [{ id: "2", title: "A", color: "" }]]);
   check("nothing there", parseFolder({ self: {} }), { folders: [], items: [] });
-
-  const topics = adaptClassroomFolders(
-    [{ topicId: "5", name: "Unit 1" }, { topicId: "6", name: "Unit 2" }, { topicId: "bad" }],
-    [{ id: "900", topicId: "5" }, { id: "901" }, { id: "902", topicId: "99" }],
-    [{ id: "950", topicId: "6" }]
-  );
-  check("Classroom topics as top-level folders", topics.folders, [{ id: "t5", title: "Unit 1", parent: "", color: "" }, { id: "t6", title: "Unit 2", parent: "", color: "" }]);
-  check("placement for coursework and materials in known topics", topics.placement, { "assignment:900": "t5", "material:950": "t6" });
 }
 
 console.log("\nclassmates");
@@ -415,11 +363,6 @@ console.log("\nclassmates");
     safePhoto("javascript:alert(1)"),
     safePhoto(42),
   ], ["", "", "", "", "", ""]);
-  check("Classroom students: names only, never me, no photos", classroomClassmateRows([
-    { userId: "100000000000000000003", profile: { name: { fullName: "Kai Park" }, photoUrl: "https://lh3.googleusercontent.com/x" } },
-    { userId: "100000000000000000009", profile: { name: { fullName: "Me" } } },
-    { userId: "bad", profile: { name: { fullName: "Nope" } } },
-  ], "100000000000000000009"), [{ id: "100000000000000000003", name: "Kai Park", photo: "" }]);
 }
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */

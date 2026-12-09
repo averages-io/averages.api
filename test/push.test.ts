@@ -3,7 +3,6 @@
 
 import { Hono } from "hono";
 import {
-  classroomObservation,
   DEFAULT_TYPES,
   diffSnapshots,
   DUE_WINDOW_MS,
@@ -265,57 +264,6 @@ section("Privacy: a stored snapshot holds hashes only");
   const all = Object.values(mergeSnapshot(null, obs, ALL).sets).flat();
   check("every entry is an 8-character hash", all.every((h) => /^[A-Za-z0-9_-]{8}$/.test(h)), true);
   check("no grades, titles, names, subjects or ids", ["18.5", "B+", "Molarity", "Chemistry", "Rivera", "Field trip", "Sam", "111", "1001"].filter((w) => stored.includes(w)), []);
-}
-
-/* Classroom raw data helpers */
-const cWork = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: "Cell Diagram", maxPoints: 20, creationTime: new Date(NOW - Number(id) * 1000).toISOString(), ...extra });
-const cDue = (ms: number) => {
-  const d = new Date(ms);
-  return { dueDate: { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() }, dueTime: { hours: d.getUTCHours(), minutes: d.getUTCMinutes() } };
-};
-const cSub = (workId: string, extra: Record<string, unknown> = {}) => ({ id: "s" + workId, courseWorkId: workId, state: "CREATED", updateTime: new Date(NOW - 1000).toISOString(), ...extra });
-const cCourse = (id: string, work: any[] | null, subs: any[] | null, anns: any[] | null = [], extra: Record<string, unknown> = {}) => ({
-  course: { id, name: "Biology" },
-  work,
-  submissions: subs,
-  announcements: anns,
-  complete: work !== null && subs !== null,
-  submissionsComplete: subs !== null,
-  ...extra,
-});
-
-section("Classroom");
-{
-  const opts = { announcementsRead: true, cut: false };
-  const raw1 = [cCourse("500", [cWork("1"), cWork("2", cDue(NOW + 2 * HOUR))], [cSub("1", { state: "RETURNED", assignedGrade: 17 })], [{ id: "900", text: "Hi", updateTime: new Date(NOW).toISOString() }])];
-  const base = classroomObservation(raw1 as any, ALL, identity, NOW, opts);
-  check("baseline", diffSnapshots(null, base, ALL, NOW), []);
-  check("graded work is a grade; due work not turned in is due", [base.sets.grades, base.sets.due!.length], [["g|500|1|17|20"], 1]);
-  check("Classroom has no messages", base.sets.messages, undefined);
-  const snap = mergeSnapshot(null, base, ALL);
-  const raw2 = [
-    cCourse(
-      "500",
-      [cWork("1"), cWork("2", cDue(NOW + 2 * HOUR)), cWork("3", cDue(NOW + 5 * HOUR)), cWork("4", cDue(NOW + 6 * HOUR))],
-      [cSub("1", { state: "RETURNED", assignedGrade: 18 }), cSub("4", { state: "TURNED_IN" })],
-      [{ id: "900" }, { id: "901" }],
-    ),
-  ];
-  check(
-    "changed grade, two new assignments, one new reminder (the turned-in one isn't), one announcement",
-    sorted(diffSnapshots(snap, classroomObservation(raw2 as any, ALL, identity, NOW, opts), ALL, NOW)),
-    ["grades:1", "assignments:2", "due:1", "announcements:1"],
-  );
-  const graded = classroomObservation([cCourse("500", [cWork("5", cDue(NOW + HOUR))], [cSub("5", { assignedGrade: 3 })])] as any, ALL, identity, NOW, opts);
-  check("graded work isn't due", graded.sets.due, []);
-  const noAnn = classroomObservation(raw1 as any, ALL, identity, NOW, { announcementsRead: false, cut: false });
-  check("announcements not read without the permission", noAnn.sets.announcements, undefined);
-  const cut = classroomObservation(raw1 as any, ALL, identity, NOW, { announcementsRead: true, cut: true });
-  check("budget cut: everything partial", [cut.partial.grades, cut.partial.assignments, cut.partial.due, cut.partial.announcements], [true, true, true, true]);
-  const failedCourse = classroomObservation([cCourse("500", null, null, null)] as any, ALL, identity, NOW, opts);
-  check("a class that failed: partial", [failedCourse.partial.grades, failedCourse.partial.assignments, failedCourse.partial.announcements], [true, true, true]);
-  const unknownSubs = classroomObservation([cCourse("500", [cWork("6", cDue(NOW + HOUR))], [], [], { submissionsComplete: false, complete: false })] as any, ALL, identity, NOW, opts);
-  check("can't tell if it's turned in: still reminded", unknownSubs.sets.due!.length, 1);
 }
 
 section("The notification");
@@ -788,64 +736,20 @@ section("PushStore: when to stop for good");
   check("nothing logged contains the sign-in or the student's id", logged.some((l) => /consumer-secret-xyz|consumer-key-xyz|1001/.test(l)), false);
 }
 
-section("PushStore: Google Classroom checks");
-const GOOGLE_SESSION: SessionData = {
-  key: "",
-  secret: "",
-  uid: "g:1234567890",
-  exp: Math.floor(Date.now() / 1000) + 30 * 86400,
-  g: { at: "ya29.old", rt: "1//refresh-token", ax: 0, sc: "cwma", name: "Sam", email: "m@example.com", pic: "" },
-};
+section("PushStore: an old Google Classroom sign-in");
 {
+  const GOOGLE_SESSION = {
+    key: "",
+    secret: "",
+    uid: "g:1234567890",
+    exp: Math.floor(Date.now() / 1000) + 30 * 86400,
+    g: { at: "ya29.old", rt: "1//refresh-token", ax: 0, sc: "cwma", name: "Sam", email: "m@example.com", pic: "" },
+  } as unknown as SessionData;
   resetWorld();
-  world.tokenScope += " https://www.googleapis.com/auth/classroom.announcements.readonly";
-  world.courseWork = [cWork("1"), cWork("2")];
-  world.submissions = [cSub("1", { state: "RETURNED", assignedGrade: 17 })];
-  world.announcements = [{ id: "900", updateTime: new Date().toISOString() }];
-  const { store, storage } = newStore();
+  const { store } = newStore();
   await store.subscribe({ subscription: phone.subscription, types: ALL, ...(await credentialFor(GOOGLE_SESSION)) });
   await quiet(() => store.alarm());
-  const refreshes = world.calls.filter((u) => u.hostname === "oauth2.googleapis.com");
-  check("baseline: one token refresh, Classroom read, nothing sent", [refreshes.length, world.calls.some((u) => u.hostname === "classroom.googleapis.com"), world.sent.length], [1, true, 0]);
-  check("...well under 50 subrequests", world.calls.length < 50, true);
-  resetWorld();
-  world.submissions = [cSub("1", { state: "RETURNED", assignedGrade: 19 })];
-  world.announcements = [{ id: "900" }, { id: "901" }];
-  await quiet(() => store.alarm());
-  check("a changed grade and an announcement", (await lastShown(phone)).body, "New grades and class updates. Open Averages to see them.");
-
-  resetWorld();
-  world.tokenScope = "https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly";
-  await quiet(() => store.alarm());
-  check("announcements permission gone: not read any more", world.calls.some((u) => u.pathname.endsWith("/announcements")), false);
-  check("...and the student isn't cut off", storage.data.has("cred"), true);
-
-  resetWorld();
-  await store.setTypes(only("messages"));
-  await quiet(() => store.alarm());
-  check("only Messages on (Classroom has none): no calls, not a failure", [world.calls.length, (storage.data.get("meta") as any).failures ?? 0, storage.alarm !== null], [0, 0, true]);
-
-  await store.setTypes(ALL);
-  resetWorld();
-  world.tokenError = "invalid_grant";
-  await quiet(() => store.alarm());
-  check("Google access removed (invalid_grant): everything deleted", [storage.data.size, storage.alarm], [0, null]);
-}
-{
-  resetWorld();
-  world.tokenScope = "https://www.googleapis.com/auth/classroom.courses.readonly";
-  const { store, storage } = newStore();
-  await store.subscribe({ subscription: phone.subscription, types: ALL, ...(await credentialFor(GOOGLE_SESSION)) });
-  await quiet(() => store.alarm());
-  check("required Classroom permission gone: everything deleted", storage.data.size, 0);
-  world.tokenScope = "https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly";
-}
-{
-  resetWorld();
-  const { store, storage } = newStore({ ...ENV, GOOGLE_CLIENT_SECRET: "" });
-  await store.subscribe({ subscription: phone.subscription, types: ALL, ...(await credentialFor(GOOGLE_SESSION)) });
-  await quiet(() => store.alarm());
-  check("Google sign-in not configured: kept, tried later", [storage.data.has("cred"), storage.alarm !== null, (storage.data.get("meta") as any).failures], [true, true, 1]);
+  check("nothing is read from Google, and nothing sent", [world.calls.some((u) => /googleapis\.com$/.test(u.hostname) && u.hostname !== "fcm.googleapis.com"), world.sent.length], [false, 0]);
 }
 
 section("PushStore: the retry queue (2026-10-16)");

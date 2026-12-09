@@ -174,11 +174,6 @@ export function aliasWork<T extends Raw>(list: T[], alias: Map<string, string>):
   return (list ?? []).map((a) => (a && periodNumber(a.grading_period) && alias.has(periodNumber(a.grading_period)) ? { ...a, grading_period: aliased(a.grading_period, alias) } : a));
 }
 
-/** For tests: forget every kept period. */
-export function forgetPeriods(): void {
-  INFO.clear();
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 function day(value: unknown): string {
   const m = String(value ?? "").match(/^(\d{4}-\d{2}-\d{2})/);

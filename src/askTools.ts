@@ -7,11 +7,11 @@ import type { AskRef, Perm } from "./ask.ts";
 import { adaptTerms, mergeTerms, periodIdsOf, periodInfo, type Term } from "./terms.ts";
 import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
 import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
-import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, getUserEvents, parseFolder, teacherRows } from "./extras.ts";
+import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, parseFolder, teacherRows } from "./extras.ts";
 import { getThread } from "./messages.ts";
 import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type SubmittedFile } from "./submit.ts";
 import type { Credentials } from "./oauth.ts";
-import { ACCESS_DENIED, cmd, readCmd } from "./shellCmd.ts";
+import { ACCESS_DENIED, readCmd } from "./shellCmd.ts";
 import { subjectClasses } from "./subjects.ts";
 
 type Raw = Record<string, any>;
@@ -272,7 +272,7 @@ export interface ToolContext {
   perms: readonly Perm[];
   /** "Read your messages" (its own switch). */
   messages: boolean;
-  /** The student's wall clock as a UTC timestamp (classroom.ts wallClock), like Schoology's own dates. */
+  /** The student's wall clock as a UTC timestamp (timeZone.ts wallClock), like Schoology's own dates. */
   now: number;
   /** The student's time zone, for times shown from a real timestamp (a turn-in's). */
   zone?: string;
@@ -424,8 +424,6 @@ function attachmentCount(a: Raw): number {
   const n = (v: any, k: string) => (Array.isArray(v?.[k]) ? v[k].length : v?.[k] ? 1 : 0);
   return n(at.files, "file") + n(at.links, "link") + n(at.videos, "video") + n(at.embeds, "embed");
 }
-const pctNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
-
 /** A list's result: at most `n` listed, the rest counted. */
 const result = (name: ToolName, args: Record<string, unknown>, head: string, all: AskRef[], facts: string[] = [], n = 15): Omit<ToolResult, "reads"> =>
   ({ name, args, head: `${head} (${all.length})`, items: all.slice(0, n), more: Math.max(0, all.length - n), facts });

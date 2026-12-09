@@ -77,7 +77,7 @@ check("sessions: a listed school, the sandbox, no school (sandbox era) pass",
   [sessionAllowed({ uid: "1", token: "t", sd: INSTALLED }, env1), sessionAllowed({ uid: "1", token: "t", sd: "app.schoology.com" }, env1), sessionAllowed({ uid: "1", token: "t" }, env1)], [true, true, true]);
 check("sessions: a school taken off the list is signed out", sessionAllowed({ uid: "1", token: "t", sd: "other.schoology.com" }, env1), false);
 check("sessions: a student's own API key (no token) is signed out", sessionAllowed({ uid: "1", sd: INSTALLED } as any, env1), false);
-check("sessions: demo, the reviewer and Google sign-ins aren't Schoology sign-ins", [sessionAllowed({ uid: "__demo__" }, {}), sessionAllowed({ uid: "r:1" }, {}), sessionAllowed({ uid: "g:1", g: {} }, {})], [true, true, true]);
+check("sessions: demo and the reviewer aren't Schoology sign-ins", [sessionAllowed({ uid: "__demo__" }, {}), sessionAllowed({ uid: "r:1" }, {})], [true, true]);
 
 /* ── Status ────────────────────────────────────────────────────────────── */
 console.log("\nstatus");

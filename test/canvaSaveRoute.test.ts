@@ -45,7 +45,7 @@ async function save(body: unknown) {
   const token = await sealSession({ token: "acc-token", tokenSecret: "acc-secret", uid: "123", key: "k", secret: "s", exp: Math.floor(Date.now() / 1000) + 3600 } as any, SECRET);
   const res = await app.fetch(
     new Request("https://api.averages.io/canva/save", { method: "POST", headers: { Cookie: `__Host-averages_session=${token}`, Origin: "https://app.averages.io", "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-    { SESSION_SECRET: SECRET, CANVA: ns, CANVA_ASSETS_ENABLED: "1", CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback" } as any,
+    { SESSION_SECRET: SECRET, CANVA: ns, CANVA_CLIENT_ID: "OC-x", CANVA_CLIENT_SECRET: "y", CANVA_REDIRECT_URI: "https://api.averages.io/canva/callback" } as any,
     { waitUntil() {}, passThroughOnException() {} } as any,
   );
   return { status: res.status, data: (await res.json()) as any };

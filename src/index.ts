@@ -7,7 +7,6 @@ import {
   clearSessionCookie,
   DEMO_UID,
   isDemoSession as isDemo,
-  isGoogleSession as isGoogle,
   isIncognitoSession as isIncognito,
   openSession,
   openValue,
@@ -18,6 +17,7 @@ import {
   PROFILE_COOKIE,
   PROFILE_PURPOSE,
   readCookie,
+  sameString,
   sealSession,
   sealValue,
   sessionCookie,
@@ -37,7 +37,6 @@ import {
   getDocuments,
   openAttachment,
   getAssignments,
-  COURSE_FILE_PAGE,
   type TraceEntry,
   getDiscussion,
   getDiscussions,
@@ -63,15 +62,11 @@ import {
   adaptSchoologyGradebook,
   addHistoryTitles,
   assignmentScore,
-  colorForCourse,
   computeProjectedGPA,
   findAttachment,
 } from "./adapt.ts";
 import {
   canvaConfigured,
-  canvaExportEnabled,
-  canvaFoldersEnabled,
-  canvaProbeEnabled,
   EXPORT_SCOPE,
   FOLDER_READ_SCOPE,
   FOLDER_WRITE_SCOPE,
@@ -81,14 +76,11 @@ import {
   importFile,
   uploadAsset,
   isCanvaAsset,
-  canvaAssetsEnabled,
   ASSET_WRITE_SCOPE,
   importTitle,
   listDesigns,
   MAX_IMPORT_BYTES,
   mimeForName,
-  probePermissions,
-  probeSweep,
   safeAppPath,
   statusForCode,
   verifyReturnJwt,
@@ -125,53 +117,12 @@ import {
   validPending,
   OAUTH_COOKIE,
 } from "./schoologySignin.ts";
-import { enqueueMany, enqueueRetry, handleRetryBatch, type RetryHandlers, type RetryMessage } from "./retryQueue.ts";
+import { handleRetryBatch, type RetryHandlers, type RetryMessage } from "./retryQueue.ts";
 import { withFlags, featureOn, featureForRoute, earlyKey, FEATURE_KEYS, FLAG_WAIT_MS, SCHOOL_WHEN_OFF, type FeatureKey, type Features } from "./flags.ts";
 import { newTiming, runTimed, withServerTiming } from "./timing.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
 import { sessionAllowed, signinAllowed } from "./signinSchools.ts";
-import {
-  accessCookie,
-  ACCESS_COOKIE,
-  ACCESS_PURPOSE,
-  authorizationUrl,
-  clearAccessCookie,
-  clearStateCookie,
-  exchangeCode,
-  googleConfig,
-  googleSessionFrom,
-  GoogleError,
-  hasRequiredScopes,
-  idTokenClaims,
-  newSignInState,
-  nowSeconds,
-  refreshAccessToken,
-  sameString,
-  stateCookie,
-  STATE_COOKIE,
-  STATE_PURPOSE,
-  STATE_RE,
-  STATE_TTL_SECONDS,
-  validCachedAccess,
-  validSignInState,
-} from "./google.ts";
-import {
-  adaptClassroomAssignment,
-  adaptClassroomBundle,
-  adaptClassroomFiles,
-  CALL_BUDGET,
-  CallBudget,
-  CLASSROOM_ID_RE,
-  ClassroomError,
-  classroomGet,
-  fetchClassroomAssignment,
-  fetchClassroomBundle,
-  fetchClassroomFiles,
-  listCourses,
-  plain,
-  safeTimeZone,
-  wallClock,
-} from "./classroom.ts";
+import { nowSeconds, safeTimeZone, wallClock } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, cleanSchoolDates, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
 import { ACCESS_DENIED, cmd, parseLine, toolCmd } from "./shellCmd.ts";
@@ -218,10 +169,10 @@ import {
 import { canvaExportRoutes, contentDisposition } from "./canvaExport.ts";
 import { aiSearchCheck, downNow, healthMessage, healthStore, HEALTH_SERVICES, nextRecord, readHealth, runChecks, type HealthAnswer } from "./health.ts";
 import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openDriveExport } from "./driveExport.ts";
-import { appFolder, canvaFolderRoutes, createFolder, moveItem } from "./canvaFolders.ts";
+import { appFolder, canvaFolderRoutes, moveItem } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
 import { cleanStreak, deleteStreak, loadStreak, saveStreak, type StreakStoreLike } from "./streak.ts";
-import { cleanFolderName, newJobId, parseSaveFiles, SAVE_CRED_TTL_S, SAVE_JOB_RE, SAVE_MAX_FILES, SAVE_SPACING_S, saveOneFile } from "./canvaSave.ts";
+import { parseSaveFile } from "./canvaSave.ts";
 
 // The Durable Object classes have to be exported from the Worker's main module
 // for Cloudflare to find them (see wrangler.jsonc's durable_objects).
@@ -264,14 +215,8 @@ type Bindings = {
   CANVA_CLIENT_ID?: string;
   CANVA_CLIENT_SECRET?: string;
   CANVA_REDIRECT_URI?: string;
-  CANVA_EXPORT_ENABLED?: string;
-  CANVA_FOLDERS_ENABLED?: string;
-  /** "1": Save to > Canva sends pictures to the student's Canva uploads (asks for asset:read and asset:write). */
-  CANVA_ASSETS_ENABLED?: string;
-  CANVA_PERMISSION_PROBE?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  GOOGLE_REDIRECT_URI?: string;
   GOOGLE_DRIVE_CLIENT_ID?: string;
   GOOGLE_PICKER_API_KEY?: string;
   GOOGLE_PROJECT_NUMBER?: string;
@@ -312,7 +257,6 @@ type Bindings = {
   REVIEW_SECRET?: string;
   SCHOOLOGY_CONSUMER_KEY?: string;
   SCHOOLOGY_CONSUMER_SECRET?: string;
-  SCHOOLS_ADMIN_KEY?: string;
   PUSH_SECRET?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_JWK?: string;
@@ -758,8 +702,6 @@ app.delete("/auth/session", async (c) => {
   if (session && !isDemo(session)) c.executionCtx.waitUntil(forgetCalendar(c.env as any, session.uid, c.req.url));
   if (forget && session && !isDemo(session)) c.executionCtx.waitUntil(forgetConnections(c.env, session.uid, c.req.url));
   endSession(c);
-  // A Google sign-in's refreshed access token, if any (see googleAccess).
-  c.header("Set-Cookie", clearAccessCookie(!isLocalRequest(c.req.url)), { append: true });
   // An older Schoology session's name (see /auth/me).
   c.header("Set-Cookie", clearProfileCookie(!isLocalRequest(c.req.url)), { append: true });
   clearCfClearance(c);
@@ -946,62 +888,13 @@ app.get("/auth/schoology/callback", async (c) => {
   }
 });
 
-/**
- * A working Google access token for this request. The one sealed at sign-in
- * lasts an hour; after that a refreshed one is kept in its own short-lived
- * cookie (ACCESS_COOKIE, see google.ts), never by rewriting the session
- * cookie, so the session keeps its 15 days from sign-in and signing out can't
- * be undone by a request that was still refreshing. Throws
- * GoogleError("google_invalid_grant") when the student removed Averages.io's
- * access in their Google account: the caller signs them out.
- */
-async function googleAccess(c: any, session: SessionData): Promise<string> {
-  const g = session.g!;
-  const now = nowSeconds();
-  if (g.ax - 60 > now) return g.at;
-  const sealed = readCookie(c.req.header("Cookie") ?? null, ACCESS_COOKIE);
-  const cached = sealed ? await openValue(sealed, c.env.SESSION_SECRET, ACCESS_PURPOSE) : null;
-  if (validCachedAccess(cached, session.uid, session.exp) && cached.ax - 60 > now) return cached.at;
-  const config = googleConfig(c.env);
-  if (!config) throw new GoogleError("google_not_configured");
-  const fresh = await refreshAccessToken(config, g.rt);
-  const ttl = Math.max(60, Math.min(fresh.expiresAt, session.exp) - now);
-  const value = await sealValue({ uid: session.uid, exp: session.exp, at: fresh.accessToken, ax: fresh.expiresAt }, c.env.SESSION_SECRET, ACCESS_PURPOSE, ttl);
-  c.header("Set-Cookie", accessCookie(value, ttl, !isLocalRequest(c.req.url)), { append: true });
-  return fresh.accessToken;
-}
-
-/** Schoology refused the student's own sign-in (401): the session ends, like a Classroom one does below. */
+/** Schoology refused the student's own sign-in (401): the session ends. */
 function schoologySignedOut(c: any) {
   endSession(c);
-  c.header("Set-Cookie", clearAccessCookie(!isLocalRequest(c.req.url)), { append: true });
   return c.json({ error: "session_expired" }, 401);
 }
 
-/**
- * How a failed Google Classroom call is answered. Google saying the sign-in
- * is no good any more (revoked, expired) signs the student out (401 clears
- * the cookie, and the app goes back to the login page); anything else is a
- * 502 the app shows as "couldn't load".
- */
-function classroomFailure(c: any, error: unknown) {
-  const signedOut =
-    (error instanceof GoogleError && error.code === "google_invalid_grant") ||
-    (error instanceof ClassroomError && error.status === 401);
-  if (signedOut) {
-    endSession(c);
-    c.header("Set-Cookie", clearAccessCookie(!isLocalRequest(c.req.url)), { append: true });
-    return c.json({ error: "session_expired" }, 401);
-  }
-  if (error instanceof ClassroomError) {
-    return c.json({ error: "classroom_error", status: error.status }, error.status === 404 ? 404 : 502);
-  }
-  if (error instanceof GoogleError) return c.json({ error: "google_unreachable" }, 502);
-  console.error("classroom_failed", error);
-  return c.json({ error: "unexpected_error" }, 500);
-}
-
-/** The student's time zone for Classroom's UTC due dates: the app's, else Cloudflare's guess, else UTC. */
+/** The student's time zone: the app's, else Cloudflare's guess, else UTC. */
 function studentTimeZone(c: any): string {
   return safeTimeZone(c.req.query("tz"), (c.req.raw as any)?.cf?.timezone);
 }
@@ -1017,19 +910,6 @@ app.get("/auth/me", requireSession, async (c) => {
       firstName: "Demo",
       email: "",
       pictureUrl: "",
-    });
-  }
-
-  if (isGoogle(session)) {
-    const g = session.g!;
-    return c.json({
-      uid: session.uid,
-      name: g.name || "Student",
-      firstName: g.name.split(" ")[0] ?? "",
-      email: g.email,
-      pictureUrl: g.pic,
-      incognito: isIncognito(session),
-      provider: "google",
     });
   }
 
@@ -1351,7 +1231,7 @@ app.post("/ai/ask", requireSession, async (c) => {
   // the general read, only when no lookup fits the question: classes, grades and assignments, as allowed
   const readAll = async (): Promise<{ pieces: ReturnType<typeof piecesFrom>; steps: AskStep[] }> => {
     const steps: AskStep[] = [];
-    if (isGoogle(session) || !req.perms.length) return { pieces: [], steps };
+    if (!req.perms.length) return { pieces: [], steps };
     const needCourses = has("courses") || has("assignments");
     const needGrades = has("grades") && needCourses;
     if (!needCourses) return { pieces: [], steps };
@@ -1384,8 +1264,8 @@ app.post("/ai/ask", requireSession, async (c) => {
 
   // every lookup is offered (so a question about something not allowed gets "that's off", not a wrong lookup); one that
   // wasn't allowed is refused by the API and reads nothing. Each allowed one reads only what it needs. Schoology accounts only.
-  const names = isGoogle(session) ? [] : ALL_TOOLS;
-  const allowed = isGoogle(session) ? [] : allowedTools(req.perms, req.useMessages);
+  const names = ALL_TOOLS;
+  const allowed = allowedTools(req.perms, req.useMessages);
   const box: AskToolbox = {
     names, specs: toolSpecs(names),
     docs: Object.fromEntries(names.map((n) => [n, toolText(n)])),
@@ -1764,7 +1644,7 @@ app.get("/account/export", requireSession, async (c) => {
   return c.json({
     about: "Everything Averages.io keeps about you, as of exportedAt. Your grades, assignments and files aren't kept by Averages.io: they stay in Schoology.",
     exportedAt: new Date().toISOString(),
-    account: { id: session.uid, signIn: session.g ? "Google" : "Schoology", mode: isIncognito(session) ? "Incognito" : "Classic" },
+    account: { id: session.uid, signIn: "Schoology", mode: isIncognito(session) ? "Incognito" : "Classic" },
     syncedSettings: sync ? withoutPictures(sync) : null,
     verifiedEmail,
     onTimeStreak: streak,
@@ -1809,7 +1689,6 @@ app.delete("/account", requireSession, async (c) => {
   const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
   endSession(c);
-  c.header("Set-Cookie", clearAccessCookie(!isLocalRequest(c.req.url)), { append: true });
   c.header("Set-Cookie", clearProfileCookie(!isLocalRequest(c.req.url)), { append: true });
   clearCfClearance(c);
   return c.json({ ok: true });
@@ -1858,8 +1737,6 @@ app.get("/data/bundle", requireSession, async (c) => {
   if (isDemo(session)) {
     return c.json({ demo: true, generatedAt: new Date().toISOString() });
   }
-
-  if (isGoogle(session)) return classroomBundle(c, session);
 
   try {
     // Assignments are per-section, so this fans out. Capped and failure-
@@ -1991,7 +1868,7 @@ app.get("/data/bundle", requireSession, async (c) => {
 app.get("/data/grades", requireSession, async (c) => {
   const session = c.get("session");
   c.header("Cache-Control", "private, no-store");
-  if (isDemo(session) || isGoogle(session)) return c.json({ COURSES: null, next: 0 });
+  if (isDemo(session)) return c.json({ COURSES: null, next: 0 });
   // Billing off: every Plus perk is free, this one included.
   let plus = !plusRequired(c.env as any);
   if (!plus) {
@@ -2019,31 +1896,6 @@ app.get("/data/grades", requireSession, async (c) => {
     return c.json({ error: "unexpected_error", next: liveEvery(plus) }, 500);
   }
 });
-
-/**
- * The bundle for a Google Classroom sign-in: same shapes as Schoology's, plus
- * `platform: "classroom"` (on the bundle, each class and each assignment) so
- * pages know to send turning in to Classroom, and SUBMITTED, which Classroom
- * can tell us (Schoology can't).
- */
-async function classroomBundle(c: any, session: SessionData) {
-  const tz = studentTimeZone(c);
-  try {
-    const accessToken = await googleAccess(c, session);
-    const budget = new CallBudget(CALL_BUDGET);
-    const raw = await fetchClassroomBundle(accessToken, session.g!.sc, budget);
-    const bundle = adaptClassroomBundle(raw, Date.now(), tz);
-    c.header("Cache-Control", "private, no-store");
-    return c.json({
-      generatedAt: new Date().toISOString(),
-      platform: "classroom",
-      ...bundle,
-      partial: bundle.partial || budget.cut,
-    });
-  } catch (error) {
-    return classroomFailure(c, error);
-  }
-}
 
 /** Schoology ids are plain numbers; anything else never reaches a Schoology URL. */
 const ID_RE = /^\d{1,20}$/;
@@ -2141,24 +1993,6 @@ app.get("/data/assignment/locate", requireSession, async (c) => {
     for (const r of settled) if (r.status === "fulfilled") return r.value;
     return null;
   };
-  if (isGoogle(session)) {
-    if (!CLASSROOM_ID_RE.test(id)) return c.json({ error: "bad_request" }, 400);
-    try {
-      const accessToken = await googleAccess(c, session);
-      const budget = new CallBudget(CALL_BUDGET);
-      const courses = await listCourses(accessToken, budget);
-      const found = await first(
-        courses.map(async (course) => {
-          const cid = String(course.id ?? "");
-          const work = await classroomGet(`/courses/${encodeURIComponent(cid)}/courseWork/${encodeURIComponent(id)}`, { fields: "id,title" }, accessToken, budget);
-          return { section: cid, title: plain(work?.title, 200) };
-        })
-      );
-      return found ? c.json(found) : c.json({ error: "not_found" }, 404);
-    } catch (error) {
-      return classroomFailure(c, error);
-    }
-  }
   if (!ID_RE.test(id)) return c.json({ error: "bad_request" }, 400);
   try {
     const sections = await getSections(session.uid, session);
@@ -2187,17 +2021,6 @@ app.get("/data/assignment", requireSession, async (c) => {
   }
   const section = c.req.query("section") ?? "";
   const id = c.req.query("id") ?? "";
-  if (isGoogle(session)) {
-    if (!CLASSROOM_ID_RE.test(section) || !CLASSROOM_ID_RE.test(id)) return c.json({ error: "bad_request" }, 400);
-    try {
-      const accessToken = await googleAccess(c, session);
-      const { work, submission } = await fetchClassroomAssignment(section, id, accessToken);
-      c.header("Cache-Control", "private, no-store");
-      return c.json(adaptClassroomAssignment(work, submission, section, studentTimeZone(c)));
-    } catch (error) {
-      return classroomFailure(c, error);
-    }
-  }
   if (!ID_RE.test(section) || !ID_RE.test(id)) {
     return c.json({ error: "bad_request" }, 400);
   }
@@ -2248,8 +2071,6 @@ app.get("/data/attachment", async (c) => {
   const session = await sessionFrom(c);
   if (!session) return c.json({ error: "not_authenticated" }, 401);
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  // Google Classroom files live in Google Drive and open there; they never pass through this Worker.
-  if (isGoogle(session)) return c.json({ error: "classroom_files_open_in_drive" }, 404);
   const section = c.req.query("section") ?? "";
   const assignment = c.req.query("assignment") ?? "";
   const fileId = c.req.query("file") ?? "";
@@ -2279,7 +2100,6 @@ app.get("/messages/file", async (c) => {
   const session = await sessionFrom(c);
   if (!session) return c.json({ error: "not_authenticated" }, 401);
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  if (isGoogle(session)) return c.json({ error: "not_available" }, 404);
   const thread = c.req.query("thread") ?? "";
   const fileId = c.req.query("file") ?? "";
   if (!ID_RE.test(thread) || !ID_RE.test(fileId)) return c.json({ error: "bad_request" }, 400);
@@ -2390,23 +2210,6 @@ app.get("/data/files", async (c) => {
   if (!session) return c.json({ error: "not_authenticated" }, 401);
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   c.header("Cache-Control", "private, no-store");
-  if (isGoogle(session)) {
-    // Google Drive files posted in the student's classes, as links that open in Google Drive.
-    try {
-      const accessToken = await googleAccess(c, session);
-      const budget = new CallBudget(CALL_BUDGET);
-      const { courses, byCourse, complete } = await fetchClassroomFiles(accessToken, session.g!.sc, budget);
-      const { files, partial } = adaptClassroomFiles(byCourse);
-      return c.json({
-        platform: "classroom",
-        courses: courses.map((course) => ({ id: String(course.id), name: plain(course.name, 120) || "Untitled class", color: colorForCourse(String(course.id)) })),
-        files,
-        partial: partial || !complete || budget.cut,
-      });
-    } catch (error) {
-      return classroomFailure(c, error);
-    }
-  }
   try {
     const { COURSES } = adaptCourses(await getSections(session.uid, session), []);
     const courses = COURSES.slice(0, 12).map((course) => ({ id: course.id, name: course.name, color: course.color }));
@@ -2448,7 +2251,6 @@ app.get("/data/submissions", async (c) => {
   if (!session) return c.json({ error: "not_authenticated" }, 401);
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   c.header("Cache-Control", "private, no-store");
-  if (isGoogle(session)) return c.json({ platform: "classroom", courses: [], files: [], partial: false });
   const forList = c.req.query("for");
   const postedList = c.req.query("posted");
   if (typeof forList === "string" || typeof postedList === "string") {
@@ -2519,8 +2321,6 @@ app.get("/data/submission-file", async (c) => {
   const session = await sessionFrom(c);
   if (!session) return c.json({ error: "not_authenticated" }, 401);
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  // Google Classroom files live in Google Drive and open there; they never pass through this Worker.
-  if (isGoogle(session)) return c.json({ error: "classroom_files_open_in_drive" }, 404);
   const section = c.req.query("section") ?? "";
   const assignment = c.req.query("assignment") ?? "";
   const revision = c.req.query("revision") ?? "";
@@ -2574,7 +2374,7 @@ app.get("/config/cloud", (c) => {
  * school, and API-key sign-ins (testers and the reviewer account). Not demo.
  */
 export function fullscreenTester(session: SessionData | null, extra = ""): boolean {
-  if (!session || isDemo(session) || session.g) return false;
+  if (!session || isDemo(session)) return false;
   // Sign-ins from before the school was kept in the session (no `sd`) all came through the app.schoology.com
   // install, the only school Sign in with Schoology works for so far: they count as testers until they sign in again.
   if (typeof session.sd !== "string") return true;
@@ -2632,19 +2432,16 @@ app.get("/canva/status", requireSession, async (c) => {
   try {
     const store = canvaStore(c.env, c.get("session").uid, c.req.url);
     const status = await store.status(c.get("session").uid);
+    // A connection made before a scope was asked for lacks it: that part says "reconnect" (pictures need asset:write)
     let turnIn: "off" | "ready" | "reconnect" = "off";
     let folders: "off" | "ready" | "reconnect" = "off";
-    // Save to Canva for pictures: their Canva uploads need asset:write, which a connection made before it was asked for lacks
     let pictures: "off" | "ready" | "reconnect" = "off";
-    const exportOn = canvaExportEnabled(c.env);
-    const foldersOn = canvaFoldersEnabled(c.env);
-    const assetsOn = canvaAssetsEnabled(c.env);
-    if ((exportOn || foldersOn || assetsOn) && status.connected) {
+    if (status.connected) {
       const granted = await store.grantedScopes(c.get("session").uid).catch(() => null);
       const has = (scope: string) => !granted || granted.includes(scope);
-      if (exportOn) turnIn = has(EXPORT_SCOPE) ? "ready" : "reconnect";
-      if (foldersOn) folders = has(FOLDER_READ_SCOPE) && has(FOLDER_WRITE_SCOPE) ? "ready" : "reconnect";
-      if (assetsOn) pictures = has(ASSET_WRITE_SCOPE) && has("asset:read") ? "ready" : "reconnect";
+      turnIn = has(EXPORT_SCOPE) ? "ready" : "reconnect";
+      folders = has(FOLDER_READ_SCOPE) && has(FOLDER_WRITE_SCOPE) ? "ready" : "reconnect";
+      pictures = has(ASSET_WRITE_SCOPE) && has("asset:read") ? "ready" : "reconnect";
     }
     return c.json({ configured: true, ...status, turnIn, folders, pictures });
   } catch (error) {
@@ -2659,10 +2456,8 @@ app.get("/canva/connect", async (c) => {
   if (!session || isDemo(session)) return c.redirect(`${origin}/`);
   if (isIncognito(session)) return c.redirect(`${origin}/settings?canva=incognito`);
   const returnTo = safeAppPath(c.req.query("return_to"), "/settings");
-  const probe = c.req.query("probe") === "1";
   try {
-    // The scopes depend on switches that can come from Flagship (src/flags.ts): pass them in.
-    return c.redirect(await canvaStore(c.env, session.uid, c.req.url).beginConnect(returnTo, { CANVA_EXPORT_ENABLED: c.env.CANVA_EXPORT_ENABLED, CANVA_FOLDERS_ENABLED: c.env.CANVA_FOLDERS_ENABLED, CANVA_ASSETS_ENABLED: c.env.CANVA_ASSETS_ENABLED, CANVA_PERMISSION_PROBE: c.env.CANVA_PERMISSION_PROBE }, probe));
+    return c.redirect(await canvaStore(c.env, session.uid, c.req.url).beginConnect(returnTo));
   } catch (error) {
     errorCode(error, "canva_connect_failed");
     return c.redirect(`${origin}${withQuery(returnTo, "canva", "failed")}`);
@@ -2702,47 +2497,6 @@ app.delete("/canva/connection", requireSession, async (c) => {
   }
 });
 
-app.post("/canva/probe", requireSession, async (c) => {
-  c.header("Cache-Control", "no-store");
-  const keys = [c.env.REVIEW_SECRET ?? "", c.env.SCHOOLS_ADMIN_KEY ?? ""].filter((k) => k.length >= 16);
-  if (!canvaProbeEnabled(c.env) || !keys.length) return c.json({ error: "not_found" }, 404);
-
-  const session = c.get("session");
-  // Same gates as the other Canva POSTs: no demo/incognito, configured, our app, JSON.
-  const blocked = canvaGuard(c) ?? notFromOurApp(c);
-  if (blocked) return blocked;
-  // Google Classroom sign-ins have no Canva connection (same as /canva/edit).
-  if (isGoogle(session)) return c.json({ error: "classroom_not_supported" }, 403);
-
-  let body: any;
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: "invalid_body" }, 400);
-  }
-  // Constant-time, length-safe: either key unlocks the probe (both are always compared).
-  const given = String(body?.key ?? "");
-  const matches = keys.map((k) => sameString(given, k));
-  if (!matches.some(Boolean)) return c.json({ error: "forbidden" }, 403);
-
-  const write = body?.write === true;
-  try {
-    const store = canvaStore(c.env, session.uid, c.req.url);
-    // The student's own token through the normal refresh path (409 if not connected).
-    const token = await store.accessToken(session.uid);
-    const scopes = await store.grantedScopes(session.uid).catch(() => null);
-    if (body?.sweep === true) {
-      const out = await probeSweep(token, { batch: Number(body.batch) || 0, designId: typeof body.designId === "string" ? body.designId : "", folderId: typeof body.folderId === "string" ? body.folderId : "" });
-      if (out.error) return c.json({ ok: false, error: out.error, results: out.results }, 400);
-      return c.json({ ok: true, sweep: true, scopes, ...out });
-    }
-    const { designId, folderId, results } = await probePermissions(token, { write });
-    return c.json({ ok: true, scopes, designId, folderId, results });
-  } catch (error) {
-    return canvaFailure(c, error, "canva_probe_failed");
-  }
-});
-
 /**
  * Edit in Canva: imports one of the assignment's attached files into the
  * student's Canva, records it as a draft, and answers with the editor URL
@@ -2756,8 +2510,6 @@ app.post("/canva/edit", requireSession, async (c) => {
   const blocked = canvaGuard(c) ?? notFromOurApp(c);
   if (blocked) return blocked;
   const session = c.get("session");
-  // Edit in Canva copies a file from the school platform; Google Classroom files are in Google Drive instead.
-  if (isGoogle(session)) return c.json({ error: "classroom_not_supported" }, 403);
 
   let body: any;
   try {
@@ -2832,8 +2584,7 @@ app.post("/canva/edit", requireSession, async (c) => {
 
 /**
  * Save to > Canva, one file a request (the page sends them one after another): a picture goes to the student's
- * Canva uploads (asset API, with CANVA_ASSETS_ENABLED), anything else is imported as a design. Right away, like
- * Edit in Canva: Save folder to Canva's queue is parked (wrangler.jsonc), so /canva/save-folder answers 503.
+ * Canva uploads (asset API), anything else is imported as a design. Right away, like Edit in Canva.
  * Body: { section, kind: "assignment" | "document", parent, file }.
  */
 /**
@@ -2859,7 +2610,6 @@ app.post("/canva/save", requireSession, async (c) => {
   const blocked = canvaGuard(c) ?? notFromOurApp(c);
   if (blocked) return blocked;
   const session = c.get("session");
-  if (isGoogle(session)) return c.json({ error: "classroom_not_supported" }, 403);
   let body: any;
   try {
     body = await c.req.json();
@@ -2871,7 +2621,7 @@ app.post("/canva/save", requireSession, async (c) => {
   const turned = body && typeof body === "object" && body.kind === "submission";
   const one = turned
     ? ([body.section, body.parent, body.revision, body.file].every((id) => typeof id === "string" && ID_RE.test(id)) ? body as { section: string; parent: string; revision: string; file: string } : null)
-    : parseSaveFiles([body])?.[0];
+    : parseSaveFile(body);
   if (!one) return c.json({ error: "bad_request" }, 400);
   const store = canvaStore(c.env, session.uid, c.req.url);
   try {
@@ -2893,7 +2643,7 @@ app.post("/canva/save", requireSession, async (c) => {
     }
     if (!file || !file.downloadPath) return c.json({ error: "file_not_found" }, 404);
     if (file.size > MAX_IMPORT_BYTES) return c.json({ error: "file_too_large", name: file.name }, 413);
-    if (canvaAssetsEnabled(c.env) && isCanvaAsset(file.name)) {
+    if (isCanvaAsset(file.name)) {
       const token = await store.accessTokenWithScope(session.uid, ASSET_WRITE_SCOPE);
       const { bytes } = await downloadAttachment(file.downloadPath, session, MAX_IMPORT_BYTES);
       const asset = await uploadAsset(token, file.name, bytes);
@@ -2918,81 +2668,6 @@ app.post("/canva/save", requireSession, async (c) => {
   } catch (error) {
     return canvaFailure(c, error, "canva_save_failed");
   }
-});
-
-const SAVE_PURPOSE = "canva-save";
-app.post("/canva/save-folder", requireSession, async (c) => {
-  const blocked = canvaGuard(c) ?? notFromOurApp(c);
-  if (blocked) return blocked;
-  const session = c.get("session");
-  if (isGoogle(session)) return c.json({ error: "classroom_not_supported" }, 403);
-  // Runs on the queue: without it there's nothing to run the job.
-  if (!c.env.RETRY) return c.json({ error: "save_unavailable" }, 503);
-  let body: any;
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: "invalid_body" }, 400);
-  }
-  if (Array.isArray(body?.files) && body.files.length > SAVE_MAX_FILES) return c.json({ error: "too_many_files", max: SAVE_MAX_FILES }, 413);
-  const files = parseSaveFiles(body?.files);
-  if (!files) return c.json({ error: "bad_request" }, 400);
-  const name = cleanFolderName(body?.name);
-  const store = canvaStore(c.env, session.uid, c.req.url);
-  try {
-    // Connected? (409 canva_not_connected / canva_reconnect_needed otherwise.)
-    await store.accessToken(session.uid);
-    // A Canva folder for more than one file, when the connection may make folders. Without, they go to Projects.
-    let folderId: string | null = null;
-    if (files.length > 1 && canvaFoldersEnabled(c.env)) {
-      try {
-        const token = await store.accessTokenWithScope(session.uid, FOLDER_WRITE_SCOPE);
-        folderId = (await createFolder(token, name, "root")).id || null;
-      } catch (error) {
-        console.log("canva_save_no_folder", errorCode(error, "canva_folder_failed"));
-      }
-    }
-    // The sign-in, sealed, so the queue can fetch the files from Schoology; gone when the job ends.
-    const sealed = await sealValue(JSON.stringify(session), c.env.SESSION_SECRET, SAVE_PURPOSE, SAVE_CRED_TTL_S);
-    const id = newJobId();
-    const status = await store.saveCreate({ id, name, folderId, files, sealed, uid: session.uid });
-    if (!status) return c.json({ error: "too_many_save_jobs" }, 429);
-    const obj = store.id.toString();
-    const at = Date.now();
-    const queued = await enqueueMany(
-      c.env,
-      files.map((_, i) => ({ message: { k: "canva_save" as const, obj, job: id, i, at }, delaySeconds: i * SAVE_SPACING_S })),
-    );
-    if (!queued) {
-      await store.saveStop(id);
-      return c.json({ error: "save_unavailable" }, 503);
-    }
-    c.header("Cache-Control", "no-store");
-    return c.json(status);
-  } catch (error) {
-    return canvaFailure(c, error, "canva_save_failed");
-  }
-});
-
-app.get("/canva/save-folder/:job", requireSession, async (c) => {
-  const blocked = canvaGuard(c);
-  if (blocked) return blocked;
-  const id = c.req.param("job");
-  if (!SAVE_JOB_RE.test(id)) return c.json({ error: "bad_request" }, 400);
-  const session = c.get("session");
-  const status = await canvaStore(c.env, session.uid, c.req.url).saveStatus(id);
-  c.header("Cache-Control", "no-store");
-  return status ? c.json(status) : c.json({ error: "not_found" }, 404);
-});
-
-app.delete("/canva/save-folder/:job", requireSession, async (c) => {
-  const blocked = canvaGuard(c) ?? notFromOurApp(c);
-  if (blocked) return blocked;
-  const id = c.req.param("job");
-  if (!SAVE_JOB_RE.test(id)) return c.json({ error: "bad_request" }, 400);
-  const session = c.get("session");
-  const status = await canvaStore(c.env, session.uid, c.req.url).saveStop(id);
-  return status ? c.json(status) : c.json({ error: "not_found" }, 404);
 });
 
 /**
@@ -3390,9 +3065,8 @@ app.delete("/cloud/:app/connection", requireSession, async (c) => {
   const foreign = notFromOurApp(c);
   if (foreign) return foreign;
   try {
-    // Google's grant is revoked too, unless this student signed in with Google
-    // (the same client holds their sign-in; see CloudAccount.disconnect).
-    await cloudStore(c.env, session.uid, c.req.url).disconnect(session.uid, cloudApp, { revokeShared: !isGoogle(session) });
+    // Google's grant is revoked too (see CloudAccount.disconnect).
+    await cloudStore(c.env, session.uid, c.req.url).disconnect(session.uid, cloudApp, { revokeShared: true });
     return c.json({ ok: true });
   } catch (error) {
     return cloudFailure(c, error, "cloud_disconnect_failed");
@@ -3406,7 +3080,7 @@ app.delete("/cloud/:app/connection", requireSession, async (c) => {
 async function classmatePhotos(c: any, answer: { CLASSMATES: Record<string, { id: string; photo: string }[]>; partial?: boolean }): Promise<void> {
   const session = c.get("session") as SessionData;
   const bucket = c.env.MEDIA as MediaBucket | undefined;
-  if (!bucket || !c.env.SESSION_SECRET || isDemo(session) || isIncognito(session) || isGoogle(session)) return;
+  if (!bucket || !c.env.SESSION_SECRET || isDemo(session) || isIncognito(session)) return;
   try {
     const sections = Object.keys(answer.CLASSMATES || {});
     if (!answer.partial && sections.length) await syncShareSections(bucket, session.uid, sections);
@@ -3416,7 +3090,7 @@ async function classmatePhotos(c: any, answer: { CLASSMATES: Record<string, { id
   }
 }
 
-const extrasDeps = { requireSession, fromOurApp: notFromOurApp, googleAccess, classroomFailure, studentTimeZone, classmatePhotos };
+const extrasDeps = { requireSession, fromOurApp: notFromOurApp, studentTimeZone, classmatePhotos };
 
 /** GET /data/people, /data/updates, /data/events, /data/folders, /data/gradebook (src/extrasRoutes.ts). */
 app.route("/data", dataExtrasRoutes(extrasDeps));
@@ -3560,8 +3234,8 @@ app.route("/calendar", calendarRoutes({ requireSession, fromOurApp: notFromOurAp
 app.route("/media", mediaRoutes({
   requireSession,
   fromOurApp: notFromOurApp,
-  // Show my photo to classmates: Schoology classes only for now (Classroom's ids for classmates are Google's)
-  sectionsOf: async (session) => (isDemo(session) || isGoogle(session) ? null : (await schoologyCourses(session.uid, session)).map((x) => x.id)),
+  // Show my photo to classmates: the student's Schoology classes
+  sectionsOf: async (session) => (isDemo(session) ? null : (await schoologyCourses(session.uid, session)).map((x) => x.id)),
   secret: (c) => c.env.SESSION_SECRET,
 }) as any);
 
@@ -3576,7 +3250,7 @@ app.route(
     storeFor: (c, uid) => canvaStore(c.env, uid, c.req.url),
   })
 );
-/** Canva folders on the Files page (src/canvaFolders.ts), off until CANVA_FOLDERS_ENABLED. */
+/** Canva folders on the Files page (src/canvaFolders.ts). */
 app.route(
   "/canva",
   canvaFolderRoutes({
@@ -3597,44 +3271,6 @@ export function retryHandlers(env: Bindings): RetryHandlers {
       if (!env.PUSH) return "drop";
       const stub = env.PUSH.get(env.PUSH.idFromString(obj));
       return stub.resend(ep, note, at);
-    },
-    async canvaSave(obj, job, i) {
-      if (!env.CANVA) return "drop";
-      const stub = env.CANVA.get(env.CANVA.idFromString(obj));
-      return saveOneFile({
-        take: () => stub.saveTake(job, i),
-        record: (result) => stub.saveRecord(job, i, result),
-        openSession: async (sealed) => {
-          const opened = await openValue(sealed, env.SESSION_SECRET, SAVE_PURPOSE);
-          if (typeof opened !== "string") return null;
-          try {
-            const s = JSON.parse(opened) as SessionData;
-            return s && typeof s.uid === "string" && s.uid && typeof s.key === "string" ? s : null;
-          } catch {
-            return null;
-          }
-        },
-        findFile: async (session, item) => {
-          const creds = session as SessionData;
-          const raw = item.kind === "assignment" ? await getAssignment(item.section, item.parent, creds) : await getDocument(item.section, item.parent, creds);
-          const file = findAttachment(raw, item.file);
-          return file && file.downloadPath ? file : null;
-        },
-        download: (session, path) => downloadAttachment(path, session as SessionData, MAX_IMPORT_BYTES),
-        canvaToken: (uid) => stub.accessToken(uid),
-        importFile: (token, name, bytes, contentType) => importFile(token, name, bytes, mimeForName(name) ?? (contentType || undefined)),
-        findImported: (token, name) => findDesignByTitle(token, importTitle(name)),
-        moveToFolder: async (uid, designId, folderId) => moveItem(await stub.accessTokenWithScope(uid, FOLDER_WRITE_SCOPE), designId, folderId),
-        maxBytes: MAX_IMPORT_BYTES,
-        ...(canvaAssetsEnabled(env)
-          ? { assets: { is: isCanvaAsset, token: (uid: string) => stub.accessTokenWithScope(uid, ASSET_WRITE_SCOPE), upload: (token: string, name: string, bytes: ArrayBuffer) => uploadAsset(token, name, bytes) } }
-          : {}),
-      });
-    },
-    async gaveUp(message) {
-      if (message.k !== "canva_save" || !env.CANVA) return;
-      const stub = env.CANVA.get(env.CANVA.idFromString(message.obj));
-      await stub.saveRecord(message.job, message.i, { state: "failed", error: "gave_up" });
     },
   };
 }

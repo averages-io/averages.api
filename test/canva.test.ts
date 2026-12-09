@@ -134,7 +134,7 @@ console.log("connect");
   const acct = new CanvaAccount(store, ENV);
   const url = new URL(await acct.beginConnect("/settings"));
   check("authorize goes to Canva", url.origin + url.pathname, "https://www.canva.com/api/oauth/authorize");
-  check("asks for the three scopes", url.searchParams.get("scope"), "design:content:write design:meta:read profile:read");
+  check("asks for every scope it uses", url.searchParams.get("scope"), "design:content:write design:meta:read profile:read design:content:read folder:read folder:write asset:read asset:write");
   checkTrue("scope separator is %20, not +", url.search.includes("design%3Acontent%3Awrite%20design"));
   check("uses S256", url.searchParams.get("code_challenge_method"), "S256");
   check("sends our redirect URI", url.searchParams.get("redirect_uri"), ENV.CANVA_REDIRECT_URI);

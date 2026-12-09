@@ -61,24 +61,23 @@ console.log("\nid / path injection (demo session)");
 }
 
 console.log("\nauth required");
-for (const [m, p] of [["GET", "/data/bundle"], ["GET", "/data/files"], ["POST", "/canva/save-folder"], ["PUT", "/media/photo"], ["GET", "/sync/settings"], ["POST", "/push/subscribe"]] as const) {
+for (const [m, p] of [["GET", "/data/bundle"], ["GET", "/data/files"], ["POST", "/canva/save"], ["PUT", "/media/photo"], ["GET", "/sync/settings"], ["POST", "/push/subscribe"]] as const) {
   ok(`${m} ${p}: 401 without a session`, (await fire(m, p, { origin: "https://app.averages.io", ct: "application/json", body: m === "GET" ? undefined : "{}" })).status === 401);
 }
 
 console.log("\nsave-to-canva fails closed");
 {
   const c = await live("8888888"); const good = { origin: "https://app.averages.io", ct: "application/json", cookie: c } as const;
-  const body = JSON.stringify({ name: "x", files: [{ section: "1", kind: "document", parent: "2", file: "3" }] });
-  ok("no Canva binding: not 200/500", [403, 409, 503].includes((await fire("POST", "/canva/save-folder", { ...good, body })).status));
-  ok("cross-site: 403", (await fire("POST", "/canva/save-folder", { origin: "https://evil.example", ct: "application/json", cookie: c, body })).status === 403);
-  ok("bad job id: 400", (await fire("GET", "/canva/save-folder/' OR 1=1", { cookie: c })).status === 400);
+  const body = JSON.stringify({ section: "1", kind: "document", parent: "2", file: "3" });
+  ok("cross-site: 403", (await fire("POST", "/canva/save", { origin: "https://evil.example", ct: "application/json", cookie: c, body })).status === 403);
+  ok("bad ids: not 200", (await fire("POST", "/canva/save", { ...good, body: JSON.stringify({ section: "' OR 1=1", kind: "document", parent: "2", file: "3" }) })).status !== 200);
   const demo = await sealSession({ key: "", secret: "", uid: DEMO_UID } as any, SECRET);
-  ok("demo can't start a save: 403", (await fire("POST", "/canva/save-folder", { origin: "https://app.averages.io", ct: "application/json", cookie: demo, body })).status === 403);
+  ok("demo can't save: 403", (await fire("POST", "/canva/save", { origin: "https://app.averages.io", ct: "application/json", cookie: demo, body })).status === 403);
+  ok("the folder save is gone: 404", (await fire("POST", "/canva/save-folder", { ...good, body })).status === 404);
 }
 
 console.log("\nadmin surface");
-ok("schools list without the key: not 200", (await fire("GET", "/schools/applications")).status !== 200);
-ok("probe closed to a normal session", [403, 404].includes((await fire("POST", "/canva/probe", { origin: "https://app.averages.io", ct: "application/json", cookie: await live(), body: JSON.stringify({ key: "x" }) })).status));
+ok("the Canva permission probe is gone: 404", (await fire("POST", "/canva/probe", { origin: "https://app.averages.io", ct: "application/json", cookie: await live(), body: JSON.stringify({ key: "x" }) })).status === 404);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

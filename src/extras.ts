@@ -1,7 +1,7 @@
 // Per-page extras: what some pages need beyond GET /data/bundle.
 
-import { adaptCourses, adaptSchoologyGradebook, clip, discussionsAsWork, colorForCourse, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
-import { CallBudget, CLASSROOM_ID_RE, ClassroomError, classroomList, dueMs, itemType, listCourses, plain, type GradebookCategory } from "./classroom.ts";
+import { adaptCourses, adaptSchoologyGradebook, clip, discussionsAsWork, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
+import type { GradebookCategory } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
 import { getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
 
@@ -10,6 +10,11 @@ type Raw = Record<string, any>;
 export const MAX_SECTIONS = 12;
 export const SCHOOLOGY_CONCURRENCY = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A title that says quiz, test or exam marks an event as a test, for Home's "Next test". */
+function itemType(title: string): "assignment" | "assessment" {
+  return /\b(quiz|quizzes|test|exam|midterm)\b/i.test(title) ? "assessment" : "assignment";
+}
 /** Schoology ids are plain numbers. */
 export const SCHOOLOGY_ID_RE = /^\d{1,20}$/;
 
@@ -50,7 +55,7 @@ export interface Teacher {
 }
 
 export interface PeopleAnswer {
-  platform: "schoology" | "classroom";
+  platform: "schoology";
   TEACHERS: Record<string, { name: string; course: string; color: string }>;
   CONTACTS: {
     id: string;
@@ -92,24 +97,13 @@ export function teacherRows(enrollments: Raw[], me: string): Teacher[] {
   return out;
 }
 
-/** A Classroom class's teachers (GET /courses/{id}/teachers). */
-export function classroomTeacherRows(teachers: Raw[]): Teacher[] {
-  const out: Teacher[] = [];
-  for (const t of teachers) {
-    const id = String(t?.userId ?? t?.profile?.id ?? "");
-    if (!CLASSROOM_ID_RE.test(id) || out.some((x) => x.id === id)) continue;
-    out.push({ id, name: plain(t?.profile?.name?.fullName, 120) || "Teacher" });
-  }
-  return out;
-}
-
 /**
  * The people answer, the same for both platforms. `byCourse[id]` is that
  * class's teachers, or null when they couldn't be read (partial). A teacher
  * of several classes is one contact whose `dept` lists the classes; the
  * course card shows up to two teachers' names.
  */
-export function adaptPeople(platform: "schoology" | "classroom", courses: ExtraCourse[], byCourse: Record<string, Teacher[] | null>, needsPermission = false): PeopleAnswer {
+export function adaptPeople(platform: "schoology", courses: ExtraCourse[], byCourse: Record<string, Teacher[] | null>, needsPermission = false): PeopleAnswer {
   const TEACHERS: PeopleAnswer["TEACHERS"] = {};
   const contacts = new Map<string, PeopleAnswer["CONTACTS"][number] & { names: string[] }>();
   const courseTeachers: Record<string, string> = {};
@@ -169,26 +163,6 @@ export function schoolEmail(value: unknown): string {
   return v.length <= 254 && /^[^\s@<>()",;:]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v) ? v : "";
 }
 
-/** Classroom teachers need the optional rosters permission (letter `r`); without it, nothing and needsPermission. */
-export async function fetchClassroomPeople(accessToken: string, letters: string, budget: CallBudget): Promise<PeopleAnswer> {
-  if (!letters.includes("r")) return adaptPeople("classroom", [], {}, true);
-  const raw = await listCourses(accessToken, budget);
-  const courses = raw.map((c) => ({ id: String(c.id), name: plain(c.name, 120) || "Untitled class", color: colorForCourse(String(c.id)) }));
-  const byCourse: Record<string, Teacher[] | null> = {};
-  await Promise.all(
-    courses.map(async (course) => {
-      try {
-        const { items } = await classroomList(`/courses/${encodeURIComponent(course.id)}/teachers`, "teachers", { pageSize: "30", fields: "teachers(userId,profile(id,name(fullName))),nextPageToken" }, accessToken, budget, 1);
-        byCourse[course.id] = classroomTeacherRows(items);
-      } catch (error) {
-        // A class whose roster can't be shown to students: no names there.
-        byCourse[course.id] = error instanceof ClassroomError && (error.status === 403 || error.status === 404) ? [] : null;
-      }
-    })
-  );
-  return adaptPeople("classroom", courses, byCourse);
-}
-
 export interface Classmate {
   id: string;
   name: string;
@@ -235,20 +209,6 @@ export function classmateRows(enrollments: Raw[], me: string): Classmate[] {
   return out.slice(0, MAX_CLASSMATES);
 }
 
-/** A Classroom class's students (GET /courses/{id}/students); Classroom photos are Google's, so none are passed on. */
-export function classroomClassmateRows(students: Raw[], me: string): Classmate[] {
-  const out: Classmate[] = [];
-  for (const s of students) {
-    const id = String(s?.userId ?? s?.profile?.id ?? "");
-    if (!CLASSROOM_ID_RE.test(id) || id === me || out.some((x) => x.id === id)) continue;
-    const name = plain(s?.profile?.name?.fullName, 120);
-    if (!name) continue;
-    out.push({ id, name, photo: "" });
-  }
-  out.sort((a, b) => a.name.localeCompare(b.name));
-  return out.slice(0, MAX_CLASSMATES);
-}
-
 export interface ClassmatesAnswer {
   /** Section id -> its classmates. A class whose list couldn't be read is left out (and `partial`). */
   CLASSMATES: Record<string, Classmate[]>;
@@ -269,26 +229,6 @@ export async function fetchSchoologyClassmates(uid: string, creds: Credentials):
       else partial = true;
     }
   });
-  return { CLASSMATES, partial, needsPermission: false };
-}
-
-export async function fetchClassroomClassmates(accessToken: string, letters: string, budget: CallBudget, me: string): Promise<ClassmatesAnswer> {
-  if (!letters.includes("r")) return { CLASSMATES: {}, partial: false, needsPermission: true };
-  const raw = await listCourses(accessToken, budget);
-  const CLASSMATES: Record<string, Classmate[]> = {};
-  let partial = false;
-  await Promise.all(
-    raw.map(async (c) => {
-      const id = String(c.id);
-      try {
-        const { items } = await classroomList(`/courses/${encodeURIComponent(id)}/students`, "students", { pageSize: "100", fields: "students(userId,profile(id,name(fullName))),nextPageToken" }, accessToken, budget, 2);
-        CLASSMATES[id] = classroomClassmateRows(items, me);
-      } catch (error) {
-        if (error instanceof ClassroomError && (error.status === 403 || error.status === 404)) CLASSMATES[id] = [];
-        else partial = true;
-      }
-    })
-  );
   return { CLASSMATES, partial, needsPermission: false };
 }
 
@@ -556,90 +496,6 @@ export async function fetchSchoologyEvents(uid: string, creds: Credentials, rang
   return adaptSchoologyEvents({ bySection, user, courses, range });
 }
 
-const LOCAL_FORMATS = new Map<string, Intl.DateTimeFormat>();
-
-/** An instant's calendar date (YYYY-MM-DD) and clock time ("3:00 PM") in the student's time zone. */
-export function localDateTime(ms: number, tz: string): { date: string; time: string } {
-  let f = LOCAL_FORMATS.get(tz);
-  if (!f) {
-    f = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", minute: "2-digit", hour12: true });
-    if (LOCAL_FORMATS.size > 50) LOCAL_FORMATS.clear();
-    LOCAL_FORMATS.set(tz, f);
-  }
-  const p: Record<string, string> = {};
-  for (const part of f.formatToParts(new Date(ms))) p[part.type] = part.value;
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute} ${String(p.dayPeriod ?? "").toUpperCase()}` };
-}
-
-/**
- * The calendar for Classroom: each class's dated coursework in the range,
- * due date and time in the student's time zone (same as the bundle), type
- * from the title like the bundle's.
- */
-export function adaptClassroomEvents(byCourse: Record<string, Raw[] | null>, range: { start: string; end: string }, tz: string): { EVENTS: CalendarEvent[]; partial: boolean } {
-  const events: CalendarEvent[] = [];
-  let partial = false;
-  for (const [courseId, list] of Object.entries(byCourse)) {
-    if (list === null) {
-      partial = true;
-      continue;
-    }
-    for (const work of list) {
-      const id = String(work?.id ?? "");
-      if (!CLASSROOM_ID_RE.test(id)) continue;
-      const due = dueMs(work);
-      if (due === null) continue;
-      const { date, time } = localDateTime(due, tz);
-      if (date < range.start || date > range.end) continue;
-      if (events.length >= MAX_EVENTS) {
-        partial = true;
-        break;
-      }
-      const title = plain(work?.title, 200) || "Untitled";
-      const points = Number(work?.maxPoints);
-      const event: CalendarEvent = {
-        id: `c-${id}`,
-        title,
-        date,
-        time,
-        allDay: false,
-        source: courseId,
-        type: itemType(title),
-        desc: plain(String(work?.description ?? "").slice(0, 2000), 400),
-        createdBy: "",
-        assignmentId: id,
-        assignmentTitle: title,
-      };
-      if (Number.isFinite(points) && points > 0) event.points = points;
-      events.push(event);
-    }
-  }
-  sortEvents(events);
-  return { EVENTS: events, partial };
-}
-
-const EVENT_WORK_FIELDS = "courseWork(id,title,description,maxPoints,dueDate,dueTime),nextPageToken";
-
-export async function fetchClassroomEvents(accessToken: string, budget: CallBudget, range: { start: string; end: string }, tz: string, course: string | null) {
-  const ids = course ? [course] : (await listCourses(accessToken, budget)).map((c) => String(c.id));
-  const byCourse: Record<string, Raw[] | null> = {};
-  let cut = false;
-  await Promise.all(
-    ids.map(async (id) => {
-      try {
-        const { items, next } = await classroomList(`/courses/${encodeURIComponent(id)}/courseWork`, "courseWork", { pageSize: "100", fields: EVENT_WORK_FIELDS }, accessToken, budget, 2);
-        if (next) cut = true;
-        byCourse[id] = items;
-      } catch (error) {
-        if (course) throw error;
-        byCourse[id] = null;
-      }
-    })
-  );
-  const answer = adaptClassroomEvents(byCourse, range, tz);
-  return { ...answer, partial: answer.partial || cut || budget.cut };
-}
-
 /* ── Folders ───────────────────────────────────────────────────────────── */
 
 export interface Folder {
@@ -791,59 +647,6 @@ export async function fetchSchoologyFolders(sectionId: string, creds: Credential
     level = next;
   }
   return { folders, placement, items, partial };
-}
-
-/**
- * Classroom's topics as folders (ids "t" + the topic id, all top level),
- * and which coursework and materials sit in each. Topics need the optional
- * topics permission (letter `t`); materials need `m`.
- */
-export function adaptClassroomFolders(topics: Raw[], work: Raw[], materials: Raw[]): { folders: Folder[]; placement: Record<string, string> } {
-  const folders: Folder[] = [];
-  const known = new Set<string>();
-  for (const t of topics) {
-    const id = String(t?.topicId ?? "");
-    if (!CLASSROOM_ID_RE.test(id) || known.has(id)) continue;
-    known.add(id);
-    folders.push({ id: `t${id}`, title: plain(t?.name, 120) || "Topic", parent: "", color: "" });
-  }
-  const placement: Record<string, string> = {};
-  for (const [kind, list] of [["assignment", work], ["material", materials]] as const) {
-    for (const item of list) {
-      const id = String(item?.id ?? "");
-      const topic = String(item?.topicId ?? "");
-      if (CLASSROOM_ID_RE.test(id) && known.has(topic)) placement[`${kind}:${id}`] = `t${topic}`;
-    }
-  }
-  return { folders, placement };
-}
-
-/** Classroom's coursework and materials as Materials entries (in their topic, or the top level). */
-export function classroomFolderEntries(work: Raw[], materials: Raw[], placement: Record<string, string>): FolderEntry[] {
-  const out: FolderEntry[] = [];
-  for (const [kind, list] of [["assignment", work], ["material", materials]] as const) {
-    for (const item of list) {
-      const id = String(item?.id ?? "");
-      if (!CLASSROOM_ID_RE.test(id) || out.length >= MAX_FOLDER_ENTRIES) continue;
-      const key = `${kind}:${id}`;
-      out.push({ key, title: plain(item?.title, 200), folder: placement[key] ?? "" });
-    }
-  }
-  return out;
-}
-
-export async function fetchClassroomFolders(accessToken: string, letters: string, budget: CallBudget, course: string): Promise<FoldersAnswer> {
-  if (!letters.includes("t")) return { folders: [], placement: {}, partial: false, needsPermission: true };
-  const enc = encodeURIComponent(course);
-  const [topics, work, materials] = await Promise.all([
-    classroomList(`/courses/${enc}/topics`, "topic", { pageSize: "100", fields: "topic(topicId,name),nextPageToken" }, accessToken, budget, 2),
-    classroomList(`/courses/${enc}/courseWork`, "courseWork", { pageSize: "100", fields: "courseWork(id,topicId,title),nextPageToken" }, accessToken, budget, 3).catch(() => null),
-    letters.includes("m")
-      ? classroomList(`/courses/${enc}/courseWorkMaterials`, "courseWorkMaterial", { pageSize: "100", fields: "courseWorkMaterial(id,topicId,title),nextPageToken" }, accessToken, budget, 3).catch(() => null)
-      : Promise.resolve({ items: [], next: "" }),
-  ]);
-  const { folders, placement } = adaptClassroomFolders(topics.items, work?.items ?? [], materials?.items ?? []);
-  return { folders, placement, items: classroomFolderEntries(work?.items ?? [], materials?.items ?? [], placement), partial: !work || !materials || !!topics.next || !!work.next || !!materials.next || budget.cut };
 }
 
 /* ── Gradebook ─────────────────────────────────────────────────────────── */

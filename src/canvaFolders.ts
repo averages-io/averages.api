@@ -5,7 +5,6 @@ import {
   CANVA_API,
   CanvaError,
   canvaFetch,
-  canvaFoldersEnabled,
   FOLDER_READ_SCOPE,
   FOLDER_WRITE_SCOPE,
   statusForCode,
@@ -25,7 +24,6 @@ export interface CanvaFolderDeps {
 }
 
 type FolderEnv = {
-  Bindings: { CANVA_FOLDERS_ENABLED?: string };
   Variables: { session: SessionData };
 };
 type C = Context<FolderEnv>;
@@ -172,10 +170,7 @@ export function canvaFolderRoutes(deps: CanvaFolderDeps) {
 
   const begin = (c: C, write: boolean) => {
     c.header("Cache-Control", "private, no-store");
-    const blocked = deps.canvaGuard(c) ?? (write ? deps.fromOurApp(c) : null);
-    if (blocked) return blocked;
-    if (!canvaFoldersEnabled(c.env)) return c.json({ error: "canva_reconnect_needed" }, 409);
-    return null;
+    return deps.canvaGuard(c) ?? (write ? deps.fromOurApp(c) : null);
   };
 
   /** A folder's folders and designs, newest first, 100 a page. */

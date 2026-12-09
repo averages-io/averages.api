@@ -31,16 +31,16 @@ export function signinAllowed(domain: unknown, env: { SIGNIN_SCHOOLS?: string } 
 }
 
 /**
- * Whether a sealed session may still be used. Demo, the App Center reviewer account and Google sign-ins
+ * Whether a sealed session may still be used. Demo and the App Center reviewer account
  * never touch a district's Schoology. A personal Schoology API key (a session with no access token) skips
  * the district's install, so it never may. A Sign in with Schoology session may while its school is allowed;
  * ones from before the school was kept in the session all came through the sandbox.
  */
 export function sessionAllowed(
-  session: { uid: string; token?: string; sd?: unknown; g?: unknown },
+  session: { uid: string; token?: string; sd?: unknown },
   env: { SIGNIN_SCHOOLS?: string } | undefined
 ): boolean {
-  if (isDemoSession(session) || String(session.uid).startsWith("r:") || session.g) return true;
+  if (isDemoSession(session) || String(session.uid).startsWith("r:")) return true;
   if (!session.token) return false;
   return signinAllowed(typeof session.sd === "string" ? session.sd : SANDBOX_SCHOOL, env);
 }

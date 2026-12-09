@@ -29,15 +29,13 @@ async function status(env: Record<string, unknown>) {
   return (await res.json()) as any;
 }
 const OLD = ["design:content:write", "design:meta:read", "profile:read"];
-check("export off: off", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }), CANVA_EXPORT_ENABLED: "0" })).turnIn, "off");
-check("on, old connection: reconnect", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }), CANVA_EXPORT_ENABLED: "1" })).turnIn, "reconnect");
-check("on, new connection: ready", (await status({ CANVA: fakeCanva({ connected: true, scopes: [...OLD, "design:content:read"] }), CANVA_EXPORT_ENABLED: "1" })).turnIn, "ready");
-check("on, scopes unknown: ready (Canva decides)", (await status({ CANVA: fakeCanva({ connected: true, scopes: null }), CANVA_EXPORT_ENABLED: "1" })).turnIn, "ready");
-check("on, not connected: off", (await status({ CANVA: fakeCanva({ connected: false, scopes: null }), CANVA_EXPORT_ENABLED: "1" })).turnIn, "off");
-check("pictures, old connection: reconnect", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }), CANVA_ASSETS_ENABLED: "1" })).pictures, "reconnect");
-check("pictures, asset scopes granted: ready", (await status({ CANVA: fakeCanva({ connected: true, scopes: [...OLD, "asset:read", "asset:write"] }), CANVA_ASSETS_ENABLED: "1" })).pictures, "ready");
-check("pictures off: off", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }), CANVA_ASSETS_ENABLED: "0" })).pictures, "off");
-const full = await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }), CANVA_EXPORT_ENABLED: "1" });
+check("old connection: reconnect", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }) })).turnIn, "reconnect");
+check("new connection: ready", (await status({ CANVA: fakeCanva({ connected: true, scopes: [...OLD, "design:content:read"] }) })).turnIn, "ready");
+check("scopes unknown: ready (Canva decides)", (await status({ CANVA: fakeCanva({ connected: true, scopes: null }) })).turnIn, "ready");
+check("not connected: off", (await status({ CANVA: fakeCanva({ connected: false, scopes: null }) })).turnIn, "off");
+check("pictures, old connection: reconnect", (await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }) })).pictures, "reconnect");
+check("pictures, asset scopes granted: ready", (await status({ CANVA: fakeCanva({ connected: true, scopes: [...OLD, "asset:read", "asset:write"] }) })).pictures, "ready");
+const full = await status({ CANVA: fakeCanva({ connected: true, scopes: OLD }) });
 check("rest of the answer unchanged", [full.configured, full.connected, full.name], [true, true, "Sam"]);
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
