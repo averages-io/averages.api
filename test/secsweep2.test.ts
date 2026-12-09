@@ -66,7 +66,9 @@ console.log("\n1. every POST / PUT / DELETE refuses another site, with a real se
   // On purpose: sign-out works from anywhere (it only ends your own session); Stripe's webhook is server to server
   // (its signature is the check); CSP reports
   // come from browsers with no session and change nothing (they're only logged).
-  const ALLOWED = new Set(["DELETE /auth/session", "POST /stripe/webhook", "POST /csp-report"]);
+  // The 6-month clock's admin routes are server to server too (scripts/inactivity-backfill.mjs): without the admin key
+  // they answer 404 to everyone, another site included.
+  const ALLOWED = new Set(["DELETE /auth/session", "POST /stripe/webhook", "POST /csp-report", "POST /admin/inactivity/arm", "POST /admin/inactivity/unmatched"]);
   const open: string[] = [];
   for (const [m, p] of routes) {
     if (m === "GET" || ALLOWED.has(`${m} ${p}`)) continue;
@@ -81,7 +83,8 @@ console.log("\n1. every POST / PUT / DELETE refuses another site, with a real se
 console.log("\n2. every signed-in route counts against a rate limit");
 {
   // Public or server-to-server: the health page, public config, the sign-in page's own status, sign-out, Stripe.
-  const PUBLIC = new Set(["GET /", "GET /status", "GET /config/schools", "GET /config/cloud", "GET /config/features", "GET /push/config", "GET /auth/schoology/status", "GET /auth/schoology/sandbox-authorize", "DELETE /auth/session", "POST /stripe/webhook", "GET /.well-known/security.txt"]);
+  // The admin routes need a 32+ character key (no session), run by a script once.
+  const PUBLIC = new Set(["POST /admin/inactivity/arm", "POST /admin/inactivity/unmatched", "GET /", "GET /status", "GET /config/schools", "GET /config/cloud", "GET /config/features", "GET /push/config", "GET /auth/schoology/status", "GET /auth/schoology/sandbox-authorize", "DELETE /auth/session", "POST /stripe/webhook", "GET /.well-known/security.txt"]);
   // Ask A.I.'s commands come from our own /ai/ask (10 a minute), in the same isolate with no IP of their own: each pass
   // can send at most SH_PER_PASS of them (src/aiPass.ts), and only /ai/ask can get a pass.
   const PER_PASS = new Set(["POST /ai/sh"]);

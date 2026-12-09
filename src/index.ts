@@ -186,6 +186,8 @@ export { HealthStore } from "./healthStore.ts";
 export { SessionGuard } from "./sessionGuard.ts";
 export { EmailList } from "./emailList.ts";
 export { AskUsage } from "./askUsage.ts";
+export { InactivityStore } from "./inactivity.ts";
+import { forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
 import { storeCounter, type UsageStub } from "./askUsage.ts";
 
 type Bindings = {
@@ -200,6 +202,10 @@ type Bindings = {
   SESSION_SECRET_PREVIOUS?: string;
   /** "Sign out everywhere" (src/sessionGuard.ts): one tiny store per student. */
   SESSIONS?: DurableObjectNamespace;
+  /** Deleting stored data after 6 months without use (src/inactivity.ts): one tiny store per student. */
+  INACTIVITY?: DurableObjectNamespace;
+  /** The one-time start for students from before that (POST /admin/inactivity/*, scripts/inactivity-backfill.mjs). A secret. */
+  INACTIVITY_ADMIN_KEY?: string;
   /** The sign-in page's invisible Turnstile widget (src/turnstile.ts): public site key (a var) and its secret. Both or neither. */
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
@@ -381,6 +387,32 @@ function openedSession(c: any): Promise<SessionData | null> {
   }
   return opened;
 }
+/** This student's InactivityStore (src/inactivity.ts), in the US (same local-dev exception as syncKV). */
+interface InactivityStub extends ActivityStoreLike {
+  arm(uid: string, since: number): Promise<boolean>;
+  state(): Promise<(ActivityRecord & { alarm: number | null }) | null>;
+  forgetMe(): Promise<void>;
+}
+function inactivityStore(env: Bindings, uid: string, requestUrl: string): InactivityStub {
+  const ns = isLocalRequest(requestUrl) ? env.INACTIVITY! : env.INACTIVITY!.jurisdiction("us" as DurableObjectJurisdiction);
+  return ns.get(ns.idFromName(uid)) as unknown as InactivityStub;
+}
+/**
+ * Requests that store something on our servers, all Classic-only: the 6-month clock starts with the first one. Reads
+ * (and everything Incognito asks for) never start it; they only move a clock that's already there.
+ */
+const STORES_DATA = /^\/(sync\/(settings|seen)|streak|ai\/perms|canva\/(edit|save|designs\/[^/]+\/open)|cloud\/[a-z]+\/(token|drafts)|email\/verify|push\/subscribe|calendar(\/touch)?\/?|media\/.+)$/;
+const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** The student is using Averages.io (src/inactivity.ts). Never in the demo, Incognito or the reviewer's sandbox. */
+function noteActive(c: any, session: SessionData, create: boolean): void {
+  if (!c.env.INACTIVITY || isDemo(session) || isIncognito(session) || !validUid(session.uid)) return;
+  const told = noteActivity(session.uid, () => inactivityStore(c.env, session.uid, c.req.url), Date.now(), create);
+  try {
+    c.executionCtx.waitUntil(told);
+  } catch {
+    /* no execution context (the tests): it finishes on its own, and never throws */
+  }
+}
 function guardFor(env: Bindings, uid: string, requestUrl: string): GuardLike {
   const ns = isLocalRequest(requestUrl) ? env.SESSIONS! : env.SESSIONS!.jurisdiction("us" as DurableObjectJurisdiction);
   return ns.get(ns.idFromName(uid)) as unknown as GuardLike;
@@ -495,6 +527,7 @@ async function requireSession(c: any, next: any) {
     return c.json({ error: "session_expired" }, 401);
   }
   c.set("session", session);
+  noteActive(c, session, !READS.has(c.req.method) && STORES_DATA.test(c.req.path));
   await next();
 }
 
@@ -1640,6 +1673,8 @@ app.get("/account/export", requireSession, async (c) => {
     list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
     !isIncognito(session) && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
   ]);
+  // the 6-month clock (src/inactivity.ts): the day last used, and when the data goes if not used again
+  const lastUsed = !isIncognito(session) && c.env.INACTIVITY ? await inactivityStore(c.env, session.uid, c.req.url).state().catch(() => null) : null;
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
     about: "Everything Averages.io keeps about you, as of exportedAt. Your grades, assignments and files aren't kept by Averages.io: they stay in Schoology.",
@@ -1653,6 +1688,7 @@ app.get("/account/export", requireSession, async (c) => {
     plus: billing,
     connectedApps: { googleDriveAndOneDrive: cloud, canva },
     drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
+    lastUsed: lastUsed ? { day: new Date(lastUsed.day).toISOString().slice(0, 10), deletedAfter: lastUsed.alarm ? new Date(lastUsed.alarm).toISOString().slice(0, 10) : null } : null,
   });
 });
 
@@ -1662,20 +1698,46 @@ app.get("/account/export", requireSession, async (c) => {
  * email. Strict: the answer counts what couldn't be deleted. Used by Delete account and by switching to Incognito.
  */
 async function forgetStudent(c: any, session: SessionData): Promise<number> {
+  return forgetStudentData(c.env, session.uid, c.req.url);
+}
+/** forgetStudent's work, from the student's id alone (also what 6 months without use deletes, src/inactivity.ts). */
+async function forgetStudentData(env: any, uid: string, requestUrl: string): Promise<number> {
   const results = await Promise.allSettled([
     // No SYNC binding (a local setup without it): nothing was ever stored there.
-    c.env.SYNC ? deleteSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
-    c.env.SYNC ? deleteAskChoice(syncKV(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
-    c.env.SYNC ? deleteStreak(streakStore(c.env, session.uid, c.req.url), session.uid) : Promise.resolve(),
+    env.SYNC ? deleteSyncRecord(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
+    env.SYNC ? deleteAskChoice(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
+    env.SYNC ? deleteStreak(streakStore(env, uid, requestUrl), uid) : Promise.resolve(),
     // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
-    deleteAllMedia(c.env.MEDIA as unknown as MediaBucket | undefined, session.uid, true),
-    forgetPush(c.env, session.uid, c.req.url, undefined, true),
-    forgetCalendar(c.env as any, session.uid, c.req.url, undefined, true),
-    forgetConnections(c.env, session.uid, c.req.url, true),
-    emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url))?.remove(session.uid) ?? Promise.resolve(),
+    deleteAllMedia(env.MEDIA as unknown as MediaBucket | undefined, uid, true),
+    forgetPush(env, uid, requestUrl, undefined, true),
+    forgetCalendar(env as any, uid, requestUrl, undefined, true),
+    forgetConnections(env, uid, requestUrl, true),
+    emailList(env.EMAIL_LIST, isLocalRequest(requestUrl))?.remove(uid) ?? Promise.resolve(),
   ]);
   for (const r of results) if (r.status === "rejected") console.error("account_delete_failed", r.reason);
   return results.filter((r) => r.status === "rejected").length;
+}
+
+/** Billing statuses that mean a subscription has ended (or never started): anything else is kept. */
+const ENDED_STATUSES = new Set(["", "none", "canceled", "incomplete_expired"]);
+/** What 6 months without use does (src/inactivity.ts). Alarms have no request: stores are opened as the deployed API would. */
+setInactivityActions({
+  forget: (env, uid) => forgetStudentData(env, uid, "https://api.averages.io"),
+  subscription: async (env, uid) => {
+    if (!env.BILLING) return false;
+    const st = await billingStore(env, uid, "https://api.averages.io").status();
+    return !ENDED_STATUSES.has(String((st as { status?: unknown } | null)?.status ?? ""));
+  },
+});
+/** Delete account and Incognito: the clock goes too (nothing is left for it to delete). Logged, never fatal. */
+async function forgetInactivity(c: any, uid: string): Promise<void> {
+  forgetNoted(uid);
+  if (!c.env.INACTIVITY) return;
+  try {
+    await inactivityStore(c.env, uid, c.req.url).forgetMe();
+  } catch (err) {
+    console.error("inactivity_forget_failed", err instanceof Error ? err.message : String(err));
+  }
 }
 
 app.delete("/account", requireSession, async (c) => {
@@ -1688,10 +1750,100 @@ app.delete("/account", requireSession, async (c) => {
   if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
   const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
+  await forgetInactivity(c, session.uid);
   endSession(c);
   c.header("Set-Cookie", clearProfileCookie(!isLocalRequest(c.req.url)), { append: true });
   clearCfClearance(c);
   return c.json({ ok: true });
+});
+
+/* ── The 6-month clock's one-time start (src/inactivity.ts, scripts/inactivity-backfill.mjs) ────────────────────
+ * Students from before the clock existed have no InactivityStore, and Cloudflare can't list stores by student. The
+ * script lists the object ids of the stores that hold student data and sends them here; each one says whose it is,
+ * and that student's clock starts today. Only ever today: it can't start anyone's clock in the past, and a student
+ * who already has one is left as they are. Dry run unless `apply` is true. Needs INACTIVITY_ADMIN_KEY.
+ */
+function adminAllowed(c: any): boolean {
+  const key = String(c.env.INACTIVITY_ADMIN_KEY ?? "");
+  const got = /^Bearer (.+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? "";
+  return key.length >= 32 && sameString(got, key);
+}
+const OBJECT_ID = /^[0-9a-f]{64}$/;
+function objectStub(ns: DurableObjectNamespace, id: string, requestUrl: string): any {
+  const n = isLocalRequest(requestUrl) ? ns : ns.jurisdiction("us" as DurableObjectJurisdiction);
+  return n.get(n.idFromString(id));
+}
+app.post("/admin/inactivity/arm", async (c) => {
+  if (!adminAllowed(c) || !c.env.INACTIVITY) return c.json({ error: "not_found" }, 404);
+  c.header("Cache-Control", "no-store");
+  const body = (await c.req.json().catch(() => null)) as { source?: unknown; ids?: unknown; cursor?: unknown; apply?: unknown } | null;
+  const source = String(body?.source ?? "");
+  const apply = body?.apply === true;
+  const uids = new Set<string>();
+  const unknown: string[] = [];
+  let cursor = "";
+  if (source === "sync" || source === "calendar") {
+    const ids = Array.isArray(body?.ids) ? body!.ids.map(String) : [];
+    if (!ids.length || ids.length > 100 || !ids.every((id) => OBJECT_ID.test(id))) return c.json({ error: "bad_ids" }, 400);
+    const ns = source === "sync" ? c.env.SYNC : (c.env as any).CALENDAR;
+    if (!ns) return c.json({ error: "not_bound" }, 400);
+    for (const id of ids) {
+      try {
+        const stub = objectStub(ns, id, c.req.url);
+        const found: string[] = source === "sync" ? await stub.owners() : [String((await stub.read())?.uid ?? "")];
+        const good = found.filter(validUid);
+        if (!good.length) unknown.push(id);
+        for (const u of good) uids.add(u);
+      } catch (err) {
+        console.error("inactivity_arm_read_failed", err instanceof Error ? err.message : String(err));
+        unknown.push(id);
+      }
+    }
+  } else if (source === "email") {
+    const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
+    if (!list) return c.json({ error: "not_bound" }, 400);
+    const rows = await list.page(String(body?.cursor ?? ""), 200);
+    for (const r of rows) if (validUid(r.uid)) uids.add(r.uid);
+    cursor = rows.length === 200 ? rows[rows.length - 1].uid : "";
+  } else if (source === "media") {
+    const bucket = c.env.MEDIA as unknown as { list(o: object): Promise<{ delimitedPrefixes?: string[]; truncated: boolean; cursor?: string }> } | undefined;
+    if (!bucket) return c.json({ error: "not_bound" }, 400);
+    const page = await bucket.list({ prefix: "u/", delimiter: "/", cursor: String(body?.cursor ?? "") || undefined, limit: 500 });
+    for (const p of page.delimitedPrefixes ?? []) {
+      const m = /^u\/(\d{1,20})\/$/.exec(p);
+      if (m) uids.add(m[1]);
+    }
+    cursor = page.truncated ? String(page.cursor ?? "") : "";
+  } else {
+    return c.json({ error: "bad_source" }, 400);
+  }
+  let armed = 0, already = 0, failed = 0;
+  for (const uid of uids) {
+    try {
+      const store = inactivityStore(c.env, uid, c.req.url);
+      if (apply) (await store.arm(uid, Date.now())) ? armed++ : already++;
+      else (await store.state()) ? already++ : armed++;
+    } catch (err) {
+      failed++;
+      console.error("inactivity_arm_failed", err instanceof Error ? err.message : String(err));
+    }
+  }
+  return c.json({ ok: true, apply, students: uids.size, [apply ? "started" : "wouldStart"]: armed, alreadyCounting: already, failed, unknown, cursor, uids: [...uids] });
+});
+/** Canva and Google Drive / OneDrive stores whose student wasn't found by the arm calls (they hold no plain id). Read only. */
+app.post("/admin/inactivity/unmatched", async (c) => {
+  if (!adminAllowed(c)) return c.json({ error: "not_found" }, 404);
+  c.header("Cache-Control", "no-store");
+  const body = (await c.req.json().catch(() => null)) as { uids?: unknown; canva?: unknown; cloud?: unknown } | null;
+  const uids = (Array.isArray(body?.uids) ? body!.uids.map(String) : []).filter(validUid);
+  const idsOf = (ns: DurableObjectNamespace<any> | undefined) => {
+    if (!ns) return new Set<string>();
+    const n = isLocalRequest(c.req.url) ? ns : ns.jurisdiction("us" as DurableObjectJurisdiction);
+    return new Set(uids.map((u) => n.idFromName(u).toString()));
+  };
+  const canvaKnown = idsOf(c.env.CANVA), cloudKnown = idsOf((c.env as any).CLOUD);
+  const left = (list: unknown, known: Set<string>) => (Array.isArray(list) ? list.map(String) : []).filter((id) => !known.has(id));
+  return c.json({ canva: left(body?.canva, canvaKnown), cloud: left(body?.cloud, cloudKnown) });
 });
 
 // Switching to Incognito: everything Delete account deletes, but the student stays signed in. The app switches only on
@@ -1706,6 +1858,7 @@ app.post("/account/incognito", requireSession, async (c) => {
   if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
   const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
+  await forgetInactivity(c, session.uid);
   return c.json({ ok: true });
 });
 
@@ -2477,6 +2630,7 @@ app.get("/canva/callback", async (c) => {
   const back = await startedFrom();
   try {
     const returnTo = await store.finishConnect(session.uid, state, c.req.query("code") ?? "");
+    noteActive(c, session, true);
     return c.redirect(`${origin}${withQuery(safeAppPath(returnTo, "/settings"), "canva", "connected")}`);
   } catch (error) {
     errorCode(error, "canva_callback_failed");
@@ -2904,6 +3058,7 @@ app.get("/cloud/:app/callback", async (c) => {
     const result = await store.finishConnect(session.uid, cloudApp, state, c.req.query("code") ?? "");
     // Only our own short codes are logged, never the provider's answer.
     if (result.outcome !== "connected") console.warn("cloud_connect_not_finished", cloudApp, result.code ?? "");
+    else noteActive(c, session, true);
     return c.redirect(cloudBack(origin, result.returnTo, result.outcome, cloudApp));
   } catch (error) {
     cloudCode(error, "cloud_callback_failed");
