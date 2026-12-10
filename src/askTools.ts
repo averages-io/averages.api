@@ -517,6 +517,8 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     };
     type Row = { ref: AskRef; due?: number; pct?: number; graded: boolean; e?: number; p?: number };
     const rows: Row[] = [];
+    // "homework" is what students call any assignment that isn't a test: kept aside in case none is called homework
+    const notTests: Row[] = [];
     for (const { c, xs } of lists) for (const x of xs ?? []) {
       const title = plain(x?.title) || "Untitled", aid = String(x?.id ?? "");
       const dms = dueMs(x?.due);
@@ -524,7 +526,9 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
       const pct = sc && sc.possible > 0 ? (sc.earned / sc.possible) * 100 : undefined;
       const nAtt = attachmentCount(x);
       if (!nameHit(title, a.name)) continue;
-      if (kind !== "any" && !(KIND_RE[kind]?.test(title) || (kind === "test" && String(x?.type) === "assessment"))) continue;
+      const kindOk = kind === "any" || KIND_RE[kind]?.test(title) || (kind === "test" && String(x?.type) === "assessment");
+      const homeworkLike = kind === "homework" && !kindOk && String(x?.type) !== "assessment" && !KIND_RE.test.test(title) && !KIND_RE.quiz.test(title);
+      if (!kindOk && !homeworkLike) continue;
       if (a.has_attachments === true && !nAtt) continue;
       if (!win(dms)) continue;
       if (status === "graded" && !sc) continue;
@@ -535,12 +539,15 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
       if (typeof a.score_above === "number" && !(pct !== undefined && pct > a.score_above)) continue;
       if (typeof a.score_at_least === "number" && !(pct !== undefined && pct >= a.score_at_least)) continue;
       const scTxt = sc ? (sc.possible > 0 ? `${num(sc.earned)}/${num(sc.possible)} (${num(pct!)}%)` : `${num(sc.earned)} points`) : "";
-      rows.push({
+      (kindOk ? rows : notTests).push({
         ref: { title, href: aid ? `/IS/course-hub?course=${enc(c.id)}&a=${enc(aid)}` : `/IS/course-hub?course=${enc(c.id)}`, kind: "assignment",
           sub: [className(c.id, all), dms !== undefined ? `Due ${whenLabel(dms)}${dms >= today ? ` (${fromNow(dms, now)})` : ""}` : "", scTxt, nAtt ? `${nAtt} ${nAtt === 1 ? "attachment" : "attachments"}` : ""].filter(Boolean).join(" · ") || "Assignment" },
         due: dms, pct, graded: !!sc, ...(sc && sc.possible > 0 ? { e: sc.earned, p: sc.possible } : {}),
       });
     }
+    // nothing is called homework: the assignments that aren't tests or quizzes are what was meant
+    const asHomework = kind === "homework" && !rows.length && notTests.length > 0;
+    if (asHomework) rows.push(...notTests);
     // with no order asked and no date window: what's coming up first (soonest), then what's past (newest first), so
     // "what assignments do I have" starts with tomorrow's, not with the one due furthest away
     const by = sort || (scoreArgs.some((k) => k === "score_above" || k === "score_at_least") ? "highest" : scoreArgs.length ? "lowest" : due.startsWith("past") ? "latest" : due === "any" ? "coming" : "soonest");
@@ -548,7 +555,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const comingKey = (r: Row) => r.due === undefined ? 3e16 : r.due >= today ? r.due : 2e16 - r.due;
     rows.sort((x, y) => by === "coming" ? comingKey(x) - comingKey(y) : key(x) - key(y));
     // the heading says exactly what was asked
-    const what = kind === "any" ? "Assignments" : { test: "Tests", quiz: "Quizzes", homework: "Homework", project: "Projects", essay: "Essays", lab: "Labs" }[kind] ?? "Assignments";
+    const what = kind === "any" || asHomework ? "Assignments" : { test: "Tests", quiz: "Quizzes", homework: "Homework", project: "Projects", essay: "Essays", lab: "Labs" }[kind] ?? "Assignments";
     const bits = [
       a.name ? `matching "${plain(a.name, 40)}"` : "",
       list.length < all.length && showNames ? `in ${list.map((c) => c.name).join(", ")}` : "",
@@ -560,6 +567,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     ].filter(Boolean);
     const order = { lowest: "lowest score first", highest: "highest score first", soonest: "soonest due first", latest: "latest due first", coming: "coming up first, then past" }[by];
     const facts = failed ? [`${failed} ${failed === 1 ? "class" : "classes"} couldn't be read.`] : [];
+    if (asHomework) facts.push("None is called homework, so these are the assignments that aren't tests or quizzes.");
     // one class: its current grade too, so "how am I doing in Spanish" has the real number
     if (list.length === 1 && list.length < all.length && showNames && rd.may("grades")) {
       const g = (await rd.classes(true).catch(() => [])).find((c) => c.id === list[0].id) as any;
@@ -855,11 +863,20 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
   if (name === "find_messages") {
     const raw = await ctx.patient(() => getMessages("inbox", ctx.creds, 25));
     const who = String(a.from ?? "").toLowerCase();
-    const ms = (adaptMessages(raw as Raw[]) as Raw[]).filter((m) => (!a.unread_only || m.unread) && (!who || String(m.from).toLowerCase().includes(who)));
+    const all = (adaptMessages(raw as Raw[]) as Raw[]).filter((m) => !a.unread_only || m.unread);
+    let ms = all.filter((m) => !who || String(m.from).toLowerCase().includes(who));
+    // the inbox here gives no sender names ("Teacher" for each), so a name can't rule a message out: all of them, and
+    // a fact saying who sent which isn't known
+    const unnamed = !!who && !ms.length && all.length > 0 && all.every((m) => String(m.from) === "Teacher");
+    if (unnamed) ms = all;
     if (!ms.length) return none(name, a, a.unread_only ? "No unread messages." : "No messages found.");
-    return result(name, a, a.unread_only ? "Unread messages" : "Your messages, newest first", ms.map((m) => ({ title: m.subject || m.preview || "(No subject)", kind: "message" as any,
+    // (said by our code: the model, told this as a fact, still named the teacher as the sender of every message)
+    const who1 = String(a.from).replace(/^\p{L}/u, (c) => c.toUpperCase());
+    const said = unnamed ? { answer: `Your inbox doesn't show who sent each message, so I can't tell which are from ${who1}. Here ${ms.length === 1 ? "is your 1 message" : `are all ${ms.length} of your messages`}.` } : {};
+    return { ...said, ...result(name, a, a.unread_only ? "Unread messages" : "Your messages, newest first", ms.map((m) => ({ title: m.subject || m.preview || "(No subject)", kind: "message" as any,
       href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, m.time, m.unread ? "unread" : ""].filter(Boolean).join(" · ") })),
-      ms.slice(0, 8).map((m) => `Message from ${m.from} (${m.time}): ${m.subject ? m.subject + " — " : ""}${m.preview}`));
+      [...(unnamed ? [`The inbox doesn't say who sent each message, so these are all your messages, not only ones from ${String(a.from)}. Don't say who sent any of them.`] : []),
+        ...ms.slice(0, 8).map((m) => `Message from ${m.from} (${m.time}): ${m.subject ? m.subject + " — " : ""}${m.preview}`)]) };
   }
   return runMore(name, a, ctx, rd);
 }

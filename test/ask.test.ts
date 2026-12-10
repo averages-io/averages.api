@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, dayMismatch, tidyAgo, dropItemNums, missingWords, whoMismatch, tidyLead, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -273,6 +273,87 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
 }
 check("numbers: only ones it was given", numbersOk("Unit 3 Essay is due Tuesday, Dec 8 at 11:59 PM, in 4 days.", "Unit 3 Essay (AP · Due Tue, Dec 8 · 11:59 PM (in 4 days))"), true);
 check("numbers: a made-up grade is caught", numbersOk("Your grade in Spanish is 78.6%.", "Spanish 2A (Current grade C+ (77.25%))"), false);
+// the live test (Dec 9): a good answer that cited its lines ("Mr. Whitfield [4]") was thrown out for the citation numbers
+check("numbers: citations aren't numbers the answer gives", numbersOk("Your teachers are Dr. Park [1], Mr. Okafor [2], Ms. Bennett [3] and Mr. Whitfield [4].", "Your teachers (4):\n- Dr. Park (Teacher)"), true);
+check("numbers: a made-up number next to a citation is still caught", numbersOk("Your grade is 78.6% [1].", "Spanish 2A (Current grade C+ (77.25%))"), false);
+{
+  const cal = [{ title: "Unit 2 Quiz", sub: "Wed, Dec 9 · 11:59 PM · Test · today · Algebra II" }, { title: "Titration Lab Prep", sub: "Thu, Dec 10 · 8:00 AM · Due · tomorrow · AP Chemistry" }];
+  check("day words: today's quiz called tomorrow is caught", dayMismatch("You have a Unit 2 Quiz (Algebra II) tomorrow at 11:59 PM, and Titration Lab Prep tomorrow at 8:00 AM.", cal), "it says Unit 2 Quiz is tomorrow, but the list says today");
+  check("day words: each said right passes", dayMismatch("Unit 2 Quiz is due today at 11:59 PM, and Titration Lab Prep is tomorrow at 8:00 AM.", cal), "");
+  check("day words: a day said before a list isn't tied to one item", dayMismatch("Tomorrow you have Titration Lab Prep and the Unit 2 Quiz is tonight.", cal), "");
+  check("day words: answerProblem says it", answerProblem("Your Unit 2 Quiz is tomorrow.", [{ head: "On your calendar (2)", items: cal, more: 0, facts: [] }], "On your calendar"), "it says Unit 2 Quiz is tomorrow, but the list says today");
+}
+{
+  const alg = [{ title: "Practice Set 8", sub: "Algebra II · Due Fri, Dec 18 · 11:59 PM (in 9 days)" }, { title: "Systems of Equations HW", sub: "Algebra II" }, { title: "Vocab Worksheet", sub: "Spanish III · Due Thu, Dec 10 · 11:59 PM (tomorrow)" }];
+  check("this week: a past one said to be due this week is caught", dayMismatch("Practice Set 8 is due Friday, Dec 18. Systems of Equations HW is also due this week.", alg), "it says Systems of Equations HW is due this week, but the list doesn't");
+  check("this week: one due tomorrow may be", dayMismatch("Vocab Worksheet is due this week, tomorrow at 11:59 PM.", alg), "");
+}
+{
+  // the live test's fourth run: a list called "due soon" with one in it that was due days ago
+  const eng = [{ title: "Persuasive Essay: Final Draft", sub: "English 10 · Due Mon, Dec 14 · 11:59 PM (in 5 days)" }, { title: "Chapter 6 Discussion", sub: "English 10 · Due Sun, Dec 6 · 11:59 PM" }, { title: "Reading Journal 1", sub: "English 10" }];
+  check("due soon: a past one in the list is caught", dayMismatch("You have two assignments due soon: Persuasive Essay: Final Draft due Dec 14 and Chapter 6 Discussion due Dec 6.", eng), "it says Chapter 6 Discussion is coming up, but its due date has passed");
+  check("due soon: one with no date isn't called past", dayMismatch("Coming up: Persuasive Essay: Final Draft in 5 days, and Reading Journal 1.", eng), "");
+  check("due soon: 'was due' between them lets it through", dayMismatch("Persuasive Essay: Final Draft is coming up, and Chapter 6 Discussion was due Dec 6.", eng), "");
+  check("an answer that only says the date is a problem", answerProblem("Today is Wednesday, Dec 9, 2026.", [{ head: "Assignments due in the next 7 days", items: eng.slice(0, 1), more: 0, facts: [] }], "Persuasive Essay: Final Draft"), "it only says today's date");
+}
+// the live test (Dec 9): wording the model gets wrong, caught by our code
+check("missing work: 'missing grades for' says it isn't turned in", [missingWords("You're missing grades for 3 assignments: Lab Report #4.", ["missing_work"]), missingWords("You're missing grades for 2 classes.", ["list_classes"])], ["You haven't turned in 3 assignments: Lab Report #4.", "You're missing grades for 2 classes."]);
+{
+  const posts = [{ title: "Lab Report #3 grades are posted. Nice work overall; check my comments on your data tables.", sub: "Dr. Park · AP Chemistry · just now" },
+    { title: "Reminder: bring your safety goggles tomorrow for the titration lab.", sub: "Dr. Park · AP Chemistry · 18h ago" },
+    { title: "Spanish Club meets Thursday at lunch in Room 12.", sub: "Sra. Morales · Spanish III · 1d ago" }];
+  check("who posted: another teacher's post said to be hers is caught", whoMismatch("Dr. Park posted Lab Report #3 grades, reminded you to bring goggles, and mentioned the Spanish Club meeting Thursday at lunch.", posts), "it says Dr Park posted something Sra Morales posted");
+  // the twelfth run: "Spanish Club meeting" and "Spanish Club meets" share one longer word, a name
+  const week = [...posts, { title: "The Chapter 6 discussion is still open for late posts through Friday.", sub: "Ms. Bennett · English 10 · 13h ago" }];
+  check("who posted: one shared name is enough", whoMismatch("Dr. Park posted about Lab Report #3 grades. Ms. Bennett reminded about the Spanish Club meeting.", week), "it says Ms Bennett posted something Sra Morales posted");
+  check("who posted: each with the right teacher passes", whoMismatch("Dr. Park posted Lab Report #3 grades and a goggles reminder. Sra. Morales says Spanish Club meets Thursday at lunch.", posts), "");
+  const four = { head: "Assignments", items: [{ title: "Titration Lab Prep", sub: "" }, { title: "Lab Report #4", sub: "" }, { title: "Unit 3 Test: Thermochemistry", sub: "" }, { title: "Molarity Discussion", sub: "" }], more: 0, facts: [] };
+  check("that's all: after naming two of four, caught", answerProblem("You have Titration Lab Prep and Lab Report #4. That's all.", [four], ""), "it says that's all after naming 2 of the 4 found");
+  check("that's all: with the right count, fine", answerProblem("You have 4 assignments, starting with Titration Lab Prep and Lab Report #4. That's all.", [four], "4"), "");
+  // the sixth run
+  const quiz = { head: "Unit 2 Quiz", items: [{ title: "Unit 2 Quiz", sub: "Algebra II · Due Wed, Dec 9 · 11:59 PM (today) · 50 pts" }], more: 0, facts: [] };
+  check("missed deadline: said of one due tonight, caught", answerProblem("The Unit 2 Quiz covers quadratics. You have already missed this deadline.", [quiz], "50"), "it says a deadline has passed, but nothing found is past due");
+  const late = { head: "Missing", items: [{ title: "Lab Report #4", sub: "AP Chemistry · Due Mon, Dec 7 · 11:59 PM" }], more: 0, facts: [] };
+  check("missed deadline: said of a past one, fine", answerProblem("Lab Report #4 is overdue.", [late], "4"), "");
+  const files = { head: "Your files in Algebra II", items: [{ title: "Problem Set 7.pdf", sub: "Algebra II · on Problem Set 7 · Class file · Dec 7" }, { title: "Unit 2 Study Guide.pdf", sub: "Algebra II · Class file · Dec 6" }], more: 0, facts: [] };
+  check("class files: 'you submitted' is caught", answerProblem("You submitted Problem Set 7.pdf and Unit 2 Study Guide.pdf.", [files], "7 2"), "it says the student turned in files their teacher posted");
+  check("class files: 'files turned in' is caught too", answerProblem("You have 2 Algebra II files turned in: Problem Set 7.pdf and Unit 2 Study Guide.pdf.", [files], "7 2"), "it says the student turned in files their teacher posted");
+  // the seventh run
+  const ev = [{ title: "Lab make-up session (Room 214)", sub: "AP Chemistry · Fri, Dec 11 · 3:30 PM (in 2 days)" }];
+  check("day words: 'tomorrow' for one in 2 days is caught, its bracket left out", dayMismatch("Your lab make-up session is tomorrow at 3:30 PM in Room 214.", ev), "it says Lab make-up session is tomorrow, but the list says in 2 days");
+  const chem = [{ title: "Titration Lab Prep", sub: "AP Chemistry · Due Thu, Dec 10 · 8:00 AM (tomorrow)" }, { title: "Lab Report #4", sub: "AP Chemistry · Due Mon, Dec 7 · 11:59 PM" }];
+  check("due this week: a past one after it is caught", dayMismatch("You have 5 chemistry assignments due this week, with the Titration Lab Prep due tomorrow and Lab Report #4 due Monday.", chem), "it says Lab Report #4 is coming up, but its due date has passed");
+  const post = { head: "Posts", items: [{ title: "Lab Report #3 grades are posted. Nice work overall; check my comments on your data tables.", sub: "Dr. Park · AP Chemistry · just now" }], more: 0, facts: [] };
+  check("'review the data tables' isn't talk about the lookups", answerProblem("Dr. Park posted your Lab Report #3 grades and asked you to review the data tables.", [post], post.items[0].title), "");
+  check("class files: naming them is fine", answerProblem("Your Algebra II class has Problem Set 7.pdf and Unit 2 Study Guide.pdf.", [files], "7 2"), "");
+}
+// the ninth and tenth runs
+check("a date put first and 'on tomorrow' are tidied", [tidyLead("Dec 9, 2026: 2 assignments due tomorrow."), tidyLead("Titration Lab Prep is on tomorrow, and the quiz is due today at 11:59 PM.")], ["2 assignments due tomorrow.", "Titration Lab Prep is tomorrow, and the quiz is due today at 11:59 PM."]);
+{
+  const grades = { head: "Your classes", items: [{ title: "Algebra II", sub: "Current grade A (95.8%)" }, { title: "AP Chemistry", sub: "Current grade B (85.42%)" }], more: 0, facts: [] };
+  const given = "Algebra II A (95.8%) AP Chemistry B (85.42%)";
+  check("citations: one put before a class name is fine", answerProblem("Suas notas: [1] Algebra II com A (95.8%), [2] AP Chemistry com B (85.42%).", [grades], given), "");
+  check("citations: one where a name belongs is still caught", answerProblem("Your grades: [1] is an A (95.8%) and [2] is a B (85.42%).", [grades], given), "it uses a citation number where a name belongs");
+  const chem = [{ title: "Titration Lab Prep", sub: "AP Chemistry · Due Thu, Dec 10 · 8:00 AM (tomorrow)" }, { title: "Lab Report #4", sub: "AP Chemistry · Due Mon, Dec 7 · 11:59 PM" }];
+  check("day words: 'due tonight' for one due last Monday is caught", dayMismatch("The most urgent is Titration Lab Prep due tomorrow morning, followed by Lab Report #4 due tonight.", chem), "it says Lab Report #4 is today, but its due date has passed");
+  const alg = [{ title: "Practice Set 8", sub: "Algebra II · Due Fri, Dec 18 · 11:59 PM (in 9 days)" }];
+  check("due this week: said in another sentence isn't tied to it", dayMismatch("You have three Algebra II assignments due this week. The first is Practice Set 8, due Dec 18.", alg), "");
+  check("due this week: one in 9 days in the same sentence is caught", dayMismatch("You have assignments due this week: Practice Set 8 on Dec 18.", alg), "it says Practice Set 8 is due this week, but it's in 9 days");
+  const files = { head: "Your files in Algebra II", items: [{ title: "Problem Set 7.pdf", sub: "Algebra II · Class file · Dec 7" }], more: 0, facts: [] };
+  check("class files: 'completed files' is caught", answerProblem("You have 1 completed file in Algebra II: Problem Set 7.pdf.", [files], "7 1"), "it says the student turned in files their teacher posted");
+  // the eleventh run: a class summary's own counts
+  const summary = { head: "English 10 at a glance", items: [{ title: "English 10", sub: "Current grade C+ (77.65%) · on track for C" }, { title: "Persuasive Essay: Final Draft", sub: "Next up · Due Mon, Dec 14 · 11:59 PM (in 5 days)" }], more: 0, facts: ["Period 3.", "Teacher: Ms. Bennett.", "7 assignments: 5 graded, 1 coming up, 1 past due with no grade."] };
+  const sGiven = "English 10 C+ (77.65%) 14 11:59 5 Period 3. 7 assignments: 5 graded, 1 coming up, 1 past due with no grade.";
+  check("counts: a summary's '5 graded' backs '5 graded assignments'", answerProblem("You have a C+ (77.65%) in English 10, with 5 graded assignments so far.", [summary], sGiven), "");
+  check("counts: a count it doesn't give is still caught", answerProblem("You have a C+ (77.65%) in English 10, with 4 graded assignments so far.", [summary], sGiven), "it says 4 assignments, but the list has 2 or 5 or 1");
+}
+check("an empty or kind-only bracket goes, a real one stays", tidyLead("Titration Lab Prep (assignment ) is due tomorrow, and Lab Report #4 () is late. Your grade is a B (85.42%)."), "Titration Lab Prep is due tomorrow, and Lab Report #4 is late. Your grade is a B (85.42%).");
+check("a left-over 'at' before a stop goes, a real one stays", tidyLead("Dr. Park posted about Lab Report #3 grades at and reminded you about goggles at. Class is at 9 AM."), "Dr. Park posted about Lab Report #3 grades and reminded you about goggles. Class is at 9 AM.");
+check("days: '1 day remains' for one in 2 days is caught", answerProblem("Your lab make-up session is on Friday at 3:30 PM. Only 1 day remains until then.", [{ head: "On your calendar", items: [{ title: "Lab make-up session (Room 214)", sub: "AP Chemistry · Fri, Dec 11 · 3:30 PM (in 2 days)" }], more: 0, facts: [] }], "Lab make-up session (Room 214) Fri, Dec 11 3:30 PM (in 2 days) 214"), "it says 1 day remains, but the results don't give that many days");
+check("an opening 'Today is ...' goes, and 'from Teacher' reads 'from a teacher'", [tidyLead("Today is Wednesday, Dec 9, 2026. You have two Spanish III assignments."), tidyLead("Today is Wednesday, Dec 9, 2026."), tidyLead("Lab Report #4 rubric from Teacher 5 hours ago.")], ["You have two Spanish III assignments.", "Today is Wednesday, Dec 9, 2026.", "Lab Report #4 rubric from a teacher 5 hours ago."]);
+check("item numbers after times go", dropItemNums("The Unit 2 Quiz is tonight at 11:59 PM (1). Then Titration Lab Prep is tomorrow (2).", []), "The Unit 2 Quiz is tonight at 11:59 PM. Then Titration Lab Prep is tomorrow.");
+check("item numbers after titles go", dropItemNums("Titration Lab Prep (1) is due tomorrow. Unit 3 Test: Thermochemistry (2) is in 8 days. Your classes (6) and 50 (20%) stay.", ["Titration Lab Prep", "Unit 3 Test: Thermochemistry"]), "Titration Lab Prep is due tomorrow. Unit 3 Test: Thermochemistry is in 8 days. Your classes (6) and 50 (20%) stay.");
+check("times: 'at just now' and 'at 18 hours ago' lose the 'at'", tidyAgo("Dr. Park posted grades at just now, and a reminder at 18 hours ago. Class is at 9 AM."), "Dr. Park posted grades just now, and a reminder 18 hours ago. Class is at 9 AM.");
 check("lead-in keeps Ch. 2 whole", leadIn("Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More."), "Your lowest is Reading Check: Ch. 2 at 9/10. Keep it up. More.");
 check("lead-in keeps a text with no full stop", leadIn("Here are your lowest scores:\n- a"), "Here are your lowest scores:");
 check("cut: 50% or lower", cutFor("which assignments have scores of 50% or lower"), { op: "le", pct: 50 });
@@ -500,6 +581,8 @@ console.log("\ntalking like a person (Dec 2026)");
   check("real questions are never small talk", ["thanks, what's due tomorrow?", "ok what is my grade in bio", "hi can you list my missing work", "what assignments do I have"].map((x) => smallTalk(x)), [null, null, null, null]);
   check("general study questions", ["what is photosynthesis", "how do I factor a quadratic", "explain the causes of world war 1", "who was Napoleon", "what's the difference between mitosis and meiosis", "define osmosis"].map(generalQuestion), [true, true, true, true, true, true]);
   check("questions about the student's own things are not general", ["what is my grade", "what is due tomorrow", "how do I turn in the lab", "what are my missing assignments", "who is my chem teacher", "what is the next test in Spanish class", "explain my gpa"].map(generalQuestion), [false, false, false, false, false, false, false]);
+  // the live test (Dec 9): "what do i have tommorow" was answered as a study question
+  check("'what do I have' and a day are the student's own, typos too", ["what do i have tomorrow", "what do i have tommorow", "what do i have tmrw", "what is happening this week", "what do i have today"].map((x) => generalQuestion(x)), [false, false, false, false, false]);
   check("study tasks are general even with 'my' or 'test'", ["quiz me on the french revolution", "make flashcards for my bio test", "help me study for my chem test", "write an email to my teacher asking for an extension", "how should I study for finals"].map(generalQuestion), [true, true, true, true, true]);
   check("...unless they need the student's grades or due dates", ["help me study for what's due tomorrow", "quiz me on my missing work"].map(generalQuestion), [false, false]);
   check("an answer about the list itself is written again", answerProblem("I've listed 60 assignments from AP Human Geog A. There are 0 more assignments.", [{ head: "Assignments", items: [{ title: "a" }], more: 0, facts: [] }], ""), "it talks about the list instead of answering");

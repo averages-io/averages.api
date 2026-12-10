@@ -48,6 +48,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     { id: "5001", title: "Unit 3 Exam", start: "2026-12-04 00:00:00", all_day: 1, type: "event", section_id: "11" },
     { id: "5002", title: "HW 5.1 Exponentials", start: "2026-12-07 23:59:00", type: "assignment", section_id: "12", assignment_id: "5002" },
     { id: "5003", title: "Spanish Club", start: "2026-12-09 15:00:00", type: "event", section_id: "13" }] });
+  // an inbox with no sender names, like the review account's
+  if (u.pathname === "/v1/messages/inbox") return json({ message: [{ id: "61", subject: "Vocab quiz moved", message: "The quiz is Friday now.", message_status: "unread", last_updated: 1764800000 }, { id: "62", subject: "Essay feedback", message: "See my comments.", message_status: "read", last_updated: 1764700000 }] });
   if (u.pathname === "/v1/sections/13/events") return json({ event: [{ id: "5003", title: "Spanish Club", start: "2026-12-09 15:00:00", type: "event", section_id: "13" }] });
   return json({}, 404);
 }) as typeof fetch;
@@ -98,6 +100,12 @@ console.log("\nfind_assignments");
   check("kind: tests", titles(await runTool("find_assignments", { kind: "test" }, ctx, rd)), ["Unit 2 Exam", "Prueba: Preterite"]);
   check("due this week, soonest first", titles(await runTool("find_assignments", { due: "this_week" }, ctx, rd)), ["Vocab Worksheet", "Unit 3 Essay"]);
   check("past due, no grade", titles(await runTool("find_assignments", { status: "past_due" }, ctx, rd)), []);
+  check("homework: only what's called homework when there is some", titles(await runTool("find_assignments", { class: "spanish", kind: "homework" }, ctx, rd)), ["Vocab Worksheet"]);
+  const hw = await runTool("find_assignments", { class: "ap", kind: "homework" }, ctx, rd);
+  // the live test (Dec 9): "any messages from her" read as from="park", and the inbox names no senders
+  const mf = await runTool("find_messages", { from: "park" }, { ...ctx, messages: true }, rd);
+  check("messages from a name the inbox doesn't give: all of them, and says so", [titles(mf), mf.facts[0]?.startsWith("The inbox doesn't say who sent"), mf.answer], [["Vocab quiz moved", "Essay feedback"], true, "Your inbox doesn't show who sent each message, so I can't tell which are from Park. Here are all 2 of your messages."]);
+  check("homework in a class where nothing is called that: its assignments that aren't tests", [titles(hw).sort(), hw.head.startsWith("Assignments"), hw.facts.some((f) => /None is called homework/.test(f))], [["FRQ: Map Projections", "Unit 3 Essay"], true, true]);
   check("an unknown class says so", (await runTool("find_assignments", { class: "chemistry" }, ctx, rd)).head, 'No class matches "chemistry".');
 }
 {
