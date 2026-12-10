@@ -13,3 +13,6 @@ dist/
 client_secret*.json
 # the web push key pair (the private key is the VAPID_PRIVATE_JWK secret)
 vapid.txt
+
+# Ask A.I. live test report (scripts/ask-live.mjs): local only
+ask-live-report.md
