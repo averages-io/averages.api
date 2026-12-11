@@ -1945,6 +1945,8 @@ app.get("/data/bundle", requireSession, async (c) => {
     // the zone Schoology's due times are in (the student's account), asked alongside everything else
     const shownIn = studentTimeZone(c), zoneP = schoologyZone(session, shownIn);
     const sectionsP = getSections(session.uid, session);
+    // grade odds come with Averages Plus (with billing off every Plus perk is free); asked alongside everything else
+    const oddsP: Promise<boolean> = !plusRequired(c.env as any) ? Promise.resolve(true) : hasPlusNow(c.env as any, session.uid, c.req.url).catch(() => false);
     // the grading terms' dates (kept a while), asked as soon as the classes say which terms they're in
     const periodsP = sectionsP.then((list) => { const ids = periodIdsOf(list, []); return ids.length > 1 ? periodInfo(ids, session) : new Map<string, any>(); }).catch(() => new Map<string, any>());
     const assignmentsP = sectionsP.then((list) =>
@@ -1987,7 +1989,8 @@ app.get("/data/bundle", requireSession, async (c) => {
     } catch (error) {
       console.error("bundle_terms_failed", error instanceof Error ? error.message : String(error));
     }
-    const { COURSES, HISTORY } = adaptCourses(sections, grades, { terms: terms.TERMS, term: terms.TERM });
+    const odds = await oddsP;
+    const { COURSES, HISTORY } = adaptCourses(sections, grades, { terms: terms.TERMS, term: terms.TERM, odds });
     await assignmentsP;
     if (termAlias.size) for (const id of Object.keys(assignmentsBySection)) assignmentsBySection[id] = aliasWork(assignmentsBySection[id], termAlias);
 
@@ -2049,6 +2052,8 @@ app.get("/data/bundle", requireSession, async (c) => {
       TERM: terms.TERM,
       PERIOD_NAMES: periodNames(grades),
       projectedGPA: computeProjectedGPA(COURSES),
+      // "plus": grade odds weren't worked out because they need Averages Plus (the app offers it); "on": they're in COURSES
+      ODDS: odds ? "on" : "plus",
     });
   } catch (error) {
     if (error instanceof SchoologyError) {

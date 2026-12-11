@@ -298,6 +298,8 @@ export interface AdaptedCourse {
   teacher: string;
   /** With more than one grading term (TERMS): this class in each term, by term id. The fields above are the current term's. */
   terms?: Record<string, TermGrade>;
+  /** Grade odds (gradeOdds), only when asked for (adaptCourses' odds: Averages Plus). */
+  odds?: GradeOdds;
 }
 
 /** One class in one grading term. */
@@ -311,6 +313,8 @@ export interface TermGrade {
   none?: boolean;
   /** The chart's last few scores in this term (titles added with the bundle's). */
   history: HistorySeries;
+  /** Grade odds for the term that's on now, when asked for. */
+  odds?: GradeOdds;
 }
 
 const PERIOD_RE = /\b(?:period|per|pd|p)\.?\s*0?(\d{1,2})(?![0-9])|\b0?(\d{1,2})(?:st|nd|rd|th)\s+(?:period|per\b|pd\b)/i;
@@ -458,7 +462,7 @@ export function freshenUpdated(courses: { id: string; updated: string }[], grade
 export function adaptCourses(
   sections: Raw[],
   grades: Raw[],
-  opts: { terms?: Term[]; term?: string } = {}
+  opts: { terms?: Term[]; term?: string; odds?: boolean } = {}
 ): { COURSES: AdaptedCourse[]; HISTORY: AdaptedBundle["HISTORY"] } {
   // more than one grading term: the class's numbers are the current term's (TERM), and each term's are under `terms`
   const terms = opts.terms ?? [];
@@ -477,7 +481,7 @@ export function adaptCourses(
     if (!id) continue;
 
     const gradeEntry = gradesBySection.get(id) ?? {};
-    const main = termGrade(gradeEntry, termNow, terms, true);
+    const main = termGrade(gradeEntry, termNow, terms, true, !!opts.odds);
     HISTORY[id] = main.history;
     const name =
       section?.course_title ||
@@ -496,6 +500,7 @@ export function adaptCourses(
       predicted: main.predicted,
       predictedPct: main.predictedPct,
       trend: main.trend,
+      ...(main.odds ? { odds: main.odds } : {}),
       updated: relativeTime(latestGradeTime(gradeEntry) ?? gradeEntry?.timestamp ?? section?.last_updated),
       code: toPlainText(section?.course_code ?? "").slice(0, 40),
       period: period === "" ? parsePeriod(section?.section_code) : period,
@@ -514,7 +519,7 @@ export function adaptCourses(
  * One class's grade in one grading term: Schoology's own grade for that term (final_grade), else the average of
  * its last few scores. "" is the class's grade with no terms to pick from (Schoology's first reported grade).
  */
-function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean): TermGrade {
+function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean, odds = false): TermGrade {
   const only = tid ? termScope(terms, tid) : null;
   const history = historyForSection(gradeEntry, only);
   const finals = asArray(gradeEntry?.final_grade);
@@ -527,10 +532,12 @@ function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean
     : null;
   const pct = reportedPct ?? fallbackPct ?? 0;
   const none = history.points.length === 0 && !(reportedPct !== null && reportedPct > 0);
-  let predictedPct = pct, trend: "up" | "down" | "flat" = "flat";
+  let predictedPct = pct, trend: "up" | "down" | "flat" = "flat", chances: GradeOdds | null = null;
   if (project) {
-    const better = projectGrade({ gradeEntry, assignments: undefined, reportedPct, ...(tid ? { only } : {}) });
+    const input = { gradeEntry, assignments: undefined, reportedPct, ...(tid ? { only } : {}) };
+    const better = projectGrade(input);
     ({ predictedPct, trend } = better ?? predict(history.points, reportedPct ?? undefined));
+    if (odds && !none) chances = gradeOdds(input);
   }
   return {
     grade: none ? "—" : letterFromPct(pct),
@@ -539,6 +546,7 @@ function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean
     predictedPct: predictedPct || pct,
     trend,
     ...(none ? { none: true } : {}),
+    ...(chances ? { odds: chances } : {}),
     history,
   };
 }
@@ -549,8 +557,8 @@ function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean
  * predict() above only looked at the last few scores as equal percentages. This looks at how the class grade is
  * actually made and what's still coming:
  *  - every graded score, by points (a 100-point test counts more than a 5-point quiz);
- *  - momentum: how the student is doing lately (the most recent third of the term's points) against the whole
- *    term, at most 12 points either way: the coming work is expected at that level;
+ *  - momentum: where the student's scores are heading (smoothed(), below) against the whole term, at most 12 points
+ *    either way: the coming work is expected at that level;
  *  - each grading category at its own rate plus that momentum, combined by the class's own category weights (work
  *    outside them doesn't count, as in Schoology), or by total points when it has none;
  *  - the work still to come: the next 4 assignments, shaped like the work so far (their points and categories).
@@ -560,9 +568,36 @@ function termGrade(gradeEntry: Raw, tid: string, terms: Term[], project: boolean
  * model, so rounding, dropped scores or rules we can't see don't show up as a fake change. Needs 3 graded scores;
  * fewer keep predict()'s answer.
  */
-/** The share of the term's points that counts as "lately" (the most recent third). */
-export const PREDICT_RECENT_SHARE = 1 / 3;
-export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: Raw[] | undefined; reportedPct: number | null; only?: Set<string> | null }): { predictedPct: number; trend: "up" | "down" | "flat" } | null {
+type ProjectInput = { gradeEntry: Raw | undefined; assignments: Raw[] | undefined; reportedPct: number | null; only?: Set<string> | null };
+type Scored = { e: number; p: number; at: number; cat: string };
+
+/**
+ * Damped-trend exponential smoothing (Holt's method with damping) over the scores in the order they were graded:
+ * the level follows recent work, each score moving it by its points (a 100-point test a lot, a 5-point quiz a little),
+ * and the trend fades by PHI each step ahead, so a run of good or bad scores never projects past what's believable.
+ * The answer is the average of the next AHEAD forecasts, as a rate (0.9 = 90%).
+ */
+export const SMOOTH = { alpha: 0.4, beta: 0.15, phi: 0.8, ahead: 4 };
+export function smoothed(scores: { e: number; p: number }[]): number {
+  const list = scores.filter((g) => g.p > 0);
+  if (!list.length) return 0;
+  const avgP = list.reduce((n, g) => n + g.p, 0) / list.length;
+  const x = (g: { e: number; p: number }) => Math.max(0, Math.min(1.2, g.e / g.p));
+  let level = x(list[0]), trend = 0;
+  for (let i = 1; i < list.length; i++) {
+    const w = Math.max(0.05, Math.min(3, list[i].p / avgP));
+    const a = 1 - (1 - SMOOTH.alpha) ** w, b = 1 - (1 - SMOOTH.beta) ** w;
+    const was = level;
+    level = a * x(list[i]) + (1 - a) * (was + SMOOTH.phi * trend);
+    trend = b * (level - was) + (1 - b) * SMOOTH.phi * trend;
+  }
+  let sum = 0, damp = 0;
+  for (let h = 1; h <= SMOOTH.ahead; h++) { damp += SMOOTH.phi ** h; sum += level + damp * trend; }
+  return Math.max(0, Math.min(1.2, sum / SMOOTH.ahead));
+}
+
+/** The model behind projectGrade() and gradeOdds(): the scores, each category's rate, the work still to come. */
+function gradeModel(input: ProjectInput) {
   const entry = input.gradeEntry ?? {};
   // the grading term(s) asked for (null: the whole course); else the period Schoology's reported grade is for,
   // when it says; else every period's work
@@ -571,8 +606,7 @@ export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: 
   const only = input.only;
   const usePeriods = only !== undefined ? (only ? periods.filter((p) => only.has(String(p?.period_id ?? p?.id ?? ""))) : periods)
     : periodId && periods.some((p) => String(p?.period_id ?? p?.id ?? "") === periodId) ? periods.filter((p) => String(p?.period_id ?? p?.id ?? "") === periodId) : periods;
-  type G = { e: number; p: number; at: number; cat: string };
-  const graded: G[] = [];
+  const graded: Scored[] = [];
   const gradedIds = new Set<string>();
   for (const period of usePeriods) for (const row of asArray(period?.assignment)) {
     const sc = scoreOf(row);
@@ -593,21 +627,14 @@ export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: 
   if (graded.length < 3) return null;
   graded.sort((a, b) => a.at - b.at);
 
-  // Momentum: how the student is doing lately against the whole term. Steady work: 0. Each category then keeps its
-  // own rate plus that momentum, so a strong category isn't pulled toward the average (that made steady students look
-  // like they were slipping).
-  const pointsRate = (list: G[]) => list.reduce((n, g) => n + g.e, 0) / list.reduce((n, g) => n + g.p, 0);
+
+  // Momentum: where the scores are heading (smoothed) against the whole term. Steady work: 0. Each category then keeps
+  // its own rate plus that momentum, so a strong category isn't pulled toward the average (that made steady students
+  // look like they were slipping).
+  const pointsRate = (list: Scored[]) => list.reduce((n, g) => n + g.e, 0) / list.reduce((n, g) => n + g.p, 0);
   const overall = pointsRate(graded);
-  // where the student is now: their rate over the most recent third of the term's points (by points, so a 5-point
-  // quiz moves it a little and a 100-point test a lot), against the whole term
-  const totalP = graded.reduce((n, g) => n + g.p, 0);
-  let needP = totalP * PREDICT_RECENT_SHARE, re = 0, rp = 0;
-  for (let i = graded.length - 1; i >= 0 && needP > 0; i--) {
-    const take = Math.min(1, needP / graded[i].p);
-    re += graded[i].e * take; rp += graded[i].p * take; needP -= graded[i].p * take;
-  }
-  const momentum = rp > 0 ? Math.max(-0.12, Math.min(0.12, re / rp - overall)) : 0;
-  const byCat = new Map<string, G[]>();
+  const momentum = Math.max(-0.12, Math.min(0.12, smoothed(graded) - overall));
+  const byCat = new Map<string, Scored[]>();
   for (const g of graded) { const k = weighted ? g.cat : ""; byCat.set(k, [...(byCat.get(k) ?? []), g]); }
   const rate = (k: string) => {
     const list = byCat.get(k) ?? [];
@@ -657,13 +684,105 @@ export function projectGrade(input: { gradeEntry: Raw | undefined; assignments: 
     }
     return wsum > 0 ? sum / wsum : null;
   };
-  const now = grade(false), then = grade(true);
-  if (now === null || then === null) return null;
-  const move = (then - now) * 100;
+  const now = grade(false);
+  if (now === null) return null;
   const base = input.reportedPct !== null && input.reportedPct > 0 ? input.reportedPct : now * 100;
-  const predictedPct = Math.max(0, Math.min(110, Math.round(base + move)));
+  return { graded, cats, weighted, byCat, rate, remaining, overall, now, base, grade };
+}
+
+export function projectGrade(input: ProjectInput): { predictedPct: number; trend: "up" | "down" | "flat" } | null {
+  const m = gradeModel(input);
+  if (!m) return null;
+  const then = m.grade(true);
+  if (then === null) return null;
+  const move = (then - m.now) * 100;
+  const predictedPct = Math.max(0, Math.min(110, Math.round(m.base + move)));
   const trend = move > 0.5 ? "up" : move < -0.5 ? "down" : "flat";
   return { predictedPct, trend };
+}
+
+/**
+ * Grade odds (Averages Plus): the rest of the term played out ODDS_RUNS times (1,000: about 1 ms a class). Each coming assignment scores at its
+ * category's rate (with the momentum, as projectGrade) give or take how much that category's scores vary, plus one
+ * shared swing per run for a good or bad stretch. Each run is anchored to Schoology's grade the same way. The answer:
+ * the middle 80% of where the grade lands (low to high) and the chance of each letter, most likely first (letters
+ * under 3% left out). The same scores always give the same answer (the random numbers are seeded from them), so the
+ * odds don't flicker between loads. Needs 3 graded scores, like projectGrade.
+ */
+export const ODDS_RUNS = 1000;
+export interface GradeOdds { low: number; high: number; letters: [string, number][] }
+export function gradeOdds(input: ProjectInput): GradeOdds | null {
+  const m = gradeModel(input);
+  if (!m) return null;
+  const rateOf = (list: Scored[]) => list.reduce((n, g) => n + g.e, 0) / list.reduce((n, g) => n + g.p, 0);
+  // how much scores vary (by points), shrunk toward the whole class's spread when a category has only a few
+  const spreadOf = (list: Scored[]) => {
+    const r = rateOf(list), p = list.reduce((n, g) => n + g.p, 0);
+    return Math.sqrt(list.reduce((n, g) => n + g.p * (Math.min(1.2, g.e / g.p) - r) ** 2, 0) / p);
+  };
+  const all = spreadOf(m.graded);
+  const spread = new Map<string, number>();
+  for (const k of new Set([...m.byCat.keys(), ...m.remaining.keys()])) {
+    const list = m.byCat.get(k) ?? [];
+    const share = Math.min(1, list.length / 5);
+    spread.set(k, Math.max(0.02, Math.min(0.25, (list.length ? spreadOf(list) : all) * share + all * (1 - share))));
+  }
+  // the coming work as single assignments, each about the size of that category's usual one
+  const avgP = m.graded.reduce((n, g) => n + g.p, 0) / m.graded.length;
+  const coming: { k: string; p: number }[] = [];
+  for (const [k, pts] of m.remaining) {
+    const list = m.byCat.get(k) ?? [];
+    const size = list.length ? list.reduce((n, g) => n + g.p, 0) / list.length : avgP;
+    const count = Math.max(1, Math.min(12, Math.round(pts / size)));
+    for (let i = 0; i < count; i++) coming.push({ k, p: pts / count });
+  }
+  // seeded from the scores themselves
+  let seed = 2166136261;
+  for (const g of m.graded) for (const v of [g.e, g.p]) { seed ^= Math.round(v * 100); seed = Math.imul(seed, 16777619) >>> 0; }
+  seed ^= Math.round(m.base * 100); seed = Math.imul(seed, 16777619) >>> 0;
+  const rand = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const normal = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
+  const keys = new Set([...m.byCat.keys(), ...m.remaining.keys()]);
+  const done = new Map<string, { e: number; p: number }>();
+  for (const k of keys) done.set(k, { e: (m.byCat.get(k) ?? []).reduce((n, g) => n + g.e, 0), p: (m.byCat.get(k) ?? []).reduce((n, g) => n + g.p, 0) });
+  const runs: number[] = [];
+  for (let r = 0; r < ODDS_RUNS; r++) {
+    const swing = normal() * all * 0.5;   // a good or bad stretch moves every coming score together
+    const add = new Map<string, { e: number; p: number }>();
+    for (const c of coming) {
+      const score = Math.max(0, Math.min(1.1, m.rate(c.k) + swing + normal() * (spread.get(c.k) ?? all)));
+      const a = add.get(c.k) ?? { e: 0, p: 0 }; a.e += score * c.p; a.p += c.p; add.set(c.k, a);
+    }
+    let g: number | null;
+    if (!m.weighted) {
+      let e = 0, p = 0;
+      for (const k of keys) { const d = done.get(k)!, a = add.get(k); e += d.e + (a?.e ?? 0); p += d.p + (a?.p ?? 0); }
+      g = p > 0 ? e / p : null;
+    } else {
+      let sum = 0, wsum = 0;
+      for (const k of keys) {
+        const w = m.cats.get(k) ?? 0;
+        if (!(w > 0)) continue;
+        const d = done.get(k)!, a = add.get(k), e = d.e + (a?.e ?? 0), p = d.p + (a?.p ?? 0);
+        if (p <= 0) continue;
+        sum += w * (e / p); wsum += w;
+      }
+      g = wsum > 0 ? sum / wsum : null;
+    }
+    if (g === null) return null;
+    runs.push(Math.max(0, Math.min(110, m.base + (g - m.now) * 100)));
+  }
+  runs.sort((a, b) => a - b);
+  const at = (q: number) => runs[Math.min(runs.length - 1, Math.floor(q * runs.length))];
+  const count = new Map<string, number>();
+  for (const v of runs) { const L = letterFromPct(Math.round(v)); count.set(L, (count.get(L) ?? 0) + 1); }
+  // whole percents that add up to 100 (largest remainders), then the ones under 3% left out
+  const shares = [...count].map(([L, n]) => ({ L, raw: (n / runs.length) * 100 }));
+  const whole = shares.map((x) => ({ L: x.L, v: Math.floor(x.raw), rest: x.raw - Math.floor(x.raw) }));
+  let left = 100 - whole.reduce((n, x) => n + x.v, 0);
+  for (const x of [...whole].sort((a, b) => b.rest - a.rest)) { if (left <= 0) break; x.v++; left--; }
+  const letters = whole.filter((x) => x.v >= 3).sort((a, b) => b.v - a.v).map((x) => [x.L, x.v] as [string, number]);
+  return { low: Math.round(at(0.1)), high: Math.round(at(0.9)), letters };
 }
 
 export function isOutsideTool(raw: Raw): boolean {
