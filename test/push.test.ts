@@ -194,10 +194,18 @@ section("Schoology: assignments and due dates");
   check("a full read keeps what's gone too, after what was read", shrunk.sets.assignments!.slice(0, 2), ["a|111|10", "a|111|12"]);
   check("so a class that came back empty once isn't re-announced", diffSnapshots(shrunk, back, enabled, NOW), []);
 
-  // The app's rule for "New assignment": not for work already past due when it turns up, or already graded.
+  // The app's rule for "New assignment": not for work already graded, or already past due when it turns up,
+  // unless it was just posted (newer than every assignment already known).
   const withGrades = (lists: Record<string, any[] | null>, grades: any[]) => schoologyObservation({ uid: "1001", assignments: lists, grades }, enabled, identity, NOW);
   const lateOne = raw({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(14, NOW - 2 * HOUR)], "222": [sAssignment(20, null)] });
-  check("posted already past due: remembered, not announced", [diffSnapshots(snap2, lateOne, enabled, NOW), lateOne.sets.assignments!.includes("a|111|14")], [[], true]);
+  check("older work that turns up past due: remembered, not announced", [diffSnapshots(snap2, lateOne, enabled, NOW), lateOne.sets.assignments!.includes("a|111|14")], [[], true]);
+  const justPosted = raw({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(25, NOW - 2 * HOUR)], "222": [sAssignment(20, null)] });
+  check("just posted already past due: announced, no due reminder", sorted(diffSnapshots(snap2, justPosted, enabled, NOW)), ["assignments:1"]);
+  check("and only once", diffSnapshots(mergeSnapshot(snap2, justPosted, enabled), justPosted, enabled, NOW), []);
+  const bothLate = raw({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(14, NOW - 2 * HOUR), sAssignment(25, NOW - HOUR)], "222": [sAssignment(20, null)] });
+  check("old and just-posted past due together: only the just-posted one", sorted(diffSnapshots(snap2, bothLate, enabled, NOW)), ["assignments:1"]);
+  const graded25 = withGrades({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(25, NOW - HOUR)], "222": [sAssignment(20, null)] }, [{ section_id: "111", period: [{ assignment: [sGrade(25, 9)] }] }]);
+  check("just posted past due but already graded: not announced", diffSnapshots(snap2, graded25, enabled, NOW), []);
   const gradedGrades = [{ section_id: "111", period: [{ assignment: [sGrade(15, 18), sGrade(16, null, 20, { exception: 1 }), sGrade(17, "")] }] }];
   const gradedOnes = withGrades({ "111": [sAssignment(10, in3h), sAssignment(11, in30h), sAssignment(12, NOW + 5 * HOUR), sAssignment(15, in3h), sAssignment(16, in3h), sAssignment(17, in3h)], "222": [sAssignment(20, null)] }, gradedGrades);
   check("graded or excused: no new assignment, no due reminder; ungraded still both", sorted(diffSnapshots(snap2, gradedOnes, enabled, NOW)), ["assignments:1", "due:1"]);

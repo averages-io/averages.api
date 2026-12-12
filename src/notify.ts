@@ -177,8 +177,16 @@ export interface Snapshot {
  * be read at all (the stored hashes for it are then kept as they are).
  */
 export interface Observation extends Snapshot {
-  /** Remembered but never notified about (a read message thread; a new assignment already past due or graded). */
+  /** Remembered but never notified about (a read message thread; a new assignment already graded). */
   quiet: Partial<Record<NotifyType, string[]>>;
+  /**
+   * New assignments already past due when they turn up, with their Schoology id as a number (never stored).
+   * News only when newer than every assignment this check found that was already known: Schoology numbers
+   * work in the order it's posted, so that one was just posted, not old work that only now shows up.
+   */
+  late?: Partial<Record<NotifyType, Record<string, number>>>;
+  /** Each assignment hash's Schoology id as a number, for the check above (never stored). */
+  ranks?: Partial<Record<NotifyType, Record<string, number>>>;
   /**
    * Part of this type couldn't be read (a class that failed, a page cut by the
    * call budget). What's missing may still be there, so the old hashes are
@@ -219,6 +227,8 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot | Observatio
   const changes: Change[] = [];
   if (!prev) return changes;
   const quiet = (next as Observation).quiet ?? {};
+  const late = (next as Observation).late ?? {};
+  const ranks = (next as Observation).ranks ?? {};
   for (const type of NOTIFY_TYPES) {
     if (!enabled[type]) continue;
     const current = next.sets[type];
@@ -227,6 +237,14 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot | Observatio
     if (type !== "due" && now - (prev.at[type] ?? 0) > STALE_MS) continue;
     const seen = new Set(before);
     const skip = new Set(quiet[type] ?? []);
+    const lateHere = late[type];
+    if (lateHere) {
+      // the newest work that was already known, as this check found it
+      let known = 0;
+      const r = ranks[type] ?? {};
+      for (const h of current) if (seen.has(h) && (r[h] ?? 0) > known) known = r[h];
+      for (const [h, rank] of Object.entries(lateHere)) if (!(rank > known)) skip.add(h);
+    }
     let count = 0;
     for (const h of current) if (!seen.has(h) && !skip.has(h)) count++;
     if (count > 0) changes.push({ type, count });
@@ -278,10 +296,12 @@ interface Item {
   rank: number;
   /** Remembered, never notified about. */
   quiet?: boolean;
+  /** Past due when it turned up: news only if just posted (Observation.late). */
+  late?: boolean;
 }
 
 /** Newest first by `rank`, at most MAX_SET, then hashed (each key once). */
-function newestHashed(items: Item[], hash: Hasher, quiet?: string[]): string[] {
+function newestHashed(items: Item[], hash: Hasher, quiet?: string[], late?: Record<string, number>, ranks?: Record<string, number>): string[] {
   items.sort((a, b) => b.rank - a.rank);
   const out: string[] = [];
   const seen = new Set<string>();
@@ -292,6 +312,8 @@ function newestHashed(items: Item[], hash: Hasher, quiet?: string[]): string[] {
     const h = hash(it.key);
     out.push(h);
     if (it.quiet && quiet) quiet.push(h);
+    if (ranks) ranks[h] = it.rank;
+    if (it.late && !it.quiet && late) late[h] = it.rank;
   }
   return out;
 }
@@ -395,16 +417,20 @@ export function schoologyObservation(raw: SchoologyRaw, enabled: NotifyTypes, ha
         if (!id) continue;
         const at = schoologyLocalMs(a?.due, tz);
         const graded = done.has(`${sectionId}|${id}`);
-        // Same rule as the app's bell: "New assignment" only for work still to do. Something
-        // already past due when it first turns up, or already graded, is remembered quietly.
-        posted.push({ key: `a|${sectionId}|${id}`, rank: idRank(id), quiet: graded || (at !== null && at <= now) });
+        // Same rule as the app's bell: "New assignment" only for work still to do. Already graded is
+        // remembered quietly; already past due only when it wasn't just posted (see Observation.late).
+        posted.push({ key: `a|${sectionId}|${id}`, rank: idRank(id), quiet: graded, late: at !== null && at <= now });
         if (!graded && at !== null && at > now && at <= now + DUE_WINDOW_MS) due.push({ key: `d|${sectionId}|${id}|${at}`, rank: at });
       }
     }
     if (enabled.assignments) {
       const quiet: string[] = [];
-      obs.sets.assignments = newestHashed(posted, hash, quiet);
+      const late: Record<string, number> = {};
+      const ranks: Record<string, number> = {};
+      obs.sets.assignments = newestHashed(posted, hash, quiet, late, ranks);
       obs.quiet.assignments = quiet;
+      obs.late = { assignments: late };
+      obs.ranks = { assignments: ranks };
       obs.at.assignments = now;
       if (partial) obs.partial.assignments = true;
     }
