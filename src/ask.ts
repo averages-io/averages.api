@@ -219,15 +219,28 @@ export function scrubPieces(pieces: Piece[], names: string[] = []): Piece[] {
   return pieces.map((p) => ({ ...p, title: scrubText(p.title, names), text: scrubText(p.text, names).slice(0, PIECE_CHARS) }));
 }
 
-/** Keeps only app-sent rows that appear in the student's own pieces; anything else is dropped. */
+/**
+ * Keeps only app-sent rows that appear in the student's own pieces; anything else is dropped. A row is an item's title,
+ * or its title and where it's from ("Quiz 1 · Algebra 2A", as the app's on-device search lists it): when two classes
+ * have an item with that title, the one from the class the row names is kept.
+ */
 export function verifyRows(rows: string[], pieces: Piece[]): Piece[] {
-  const have = new Map(pieces.map((p) => [p.title.trim().toLowerCase(), p]));
+  const low = (s: string) => s.trim().toLowerCase();
+  const byTitle = new Map<string, Piece[]>();
+  for (const p of pieces) { const k = low(p.title); byTitle.set(k, [...(byTitle.get(k) ?? []), p]); }
   const out: Piece[] = [];
   const seen = new Set<string>();
   for (const r of rows) {
-    const key = r.trim().toLowerCase();
-    const hit = have.get(key) ?? pieces.find((p) => key.length > 3 && (key.includes(p.title.trim().toLowerCase()) && p.title.trim().length > 3));
-    if (hit && !seen.has(hit.id)) { seen.add(hit.id); out.push(hit); }
+    const key = low(r);
+    const [head, ...rest] = key.split(" · ");
+    const where = rest.join(" · ");
+    const same = byTitle.get(head) ?? byTitle.get(key) ?? [];
+    // the ones from the class the row names, when it names one of theirs; a row never stands for another class's item
+    const named = same.filter((p) => where && p.tags && where.includes(low(p.tags)));
+    const hit = same.length ? (named.length ? named : same).find((p) => !seen.has(p.id))
+      // no exact title: a row whose title part has one in it (only its title part, so "Made up · AP Chemistry" isn't the class)
+      : pieces.find((p) => !seen.has(p.id) && head.length > 3 && head.includes(low(p.title)) && p.title.trim().length > 3);
+    if (hit) { seen.add(hit.id); out.push(hit); }
   }
   return out;
 }
@@ -1784,6 +1797,9 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
       // our own code, not a request to any server: no command
       run: "",
       out: [
+        ...(body.rows.length ? [sent.length
+          ? `Used the ${sent.length} ${sent.length === 1 ? "item" : "items"} A.I. search found on your device, each checked against your Schoology data (${body.rows.length - sent.length ? `${body.rows.length - sent.length} didn't match and were left out` : "all matched"})`
+          : "The items from your device didn't match your Schoology data, so they weren't used"] : []),
         `Kept ${chosen.length} of ${clean.length}: ${nC} ${nC === 1 ? "class" : "classes"}, ${nA} ${nA === 1 ? "assignment" : "assignments"}`,
         ...(ranked.embedded ? [`Ranked ${ranked.embedded} by meaning (${EMBED_MODEL.split("/").pop()})`] : []),
         ...(order ? [order === "soon" ? "Sorted by due date, soonest first" : order === "low" ? "Sorted by score, lowest first" : "Sorted by score, highest first"] : []),
