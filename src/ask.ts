@@ -684,6 +684,17 @@ export async function pickTools(ai: AskAi, q0: string, fullHistory: AskTurn[], n
   return out;
 }
 
+/** Words that aren't part of an assignment's name ("help me outline my persuasive essay" names "persuasive essay"). */
+const NAME_STOP = new Set(["what", "whats", "what's", "when", "is", "was", "my", "the", "a", "an", "help", "me", "outline", "write", "writing", "did", "i", "turn", "turned", "in", "about", "do", "have", "for", "on", "of", "to", "with", "and", "ok", "so", "next", "this", "that", "last", "first", "start", "finish", "check", "due", "how", "much", "many", "points", "worth", "whole", "upcoming"]);
+/** The assignment a question names by its kind of work ("lab report 4", "my persuasive essay", "composición 2"), or null. */
+export function workNameIn(q: string): string | null {
+  const m = q.match(/((?:[\p{L}'#]+\s+){0,2}?)(lab reports?|problem sets?|practice sets?|fitness logs?|essay drafts?|study guides?|reading (?:journals?|responses?)|labs?|reports?|essays?|projects?|tests?|quiz(?:zes)?|exams?|worksheets?|papers?|presentations?|discussions?|journals?|logs?|composici[oó]n)(\s*#?\s*\d+)?(?![\p{L}])/iu);
+  if (!m) return null;
+  const before = m[1].split(/\s+/).filter((w) => w && !NAME_STOP.has(w.toLowerCase()));
+  const name = [...before, m[2], (m[3] ?? "").trim()].filter(Boolean).join(" ");
+  // a bare kind of work ("the test", "an essay") names nothing in particular
+  return before.length || m[3] ? name : null;
+}
 /** A letter grade or percent the question aims for ("to get an A", "keep a B+", "get to 90%"). */
 function targetIn(q: string): string | null {
   const m = q.match(/\b(?:get|keep|reach|raise it to|bring it (?:up )?to|end with|finish with|have)\s+(?:an?\s+)?([A-DF][+-]?|\d{2,3}(?:\.\d+)?\s*%?)(?=[\s?.!,]|$)/i);
@@ -697,9 +708,15 @@ function targetIn(q: string): string | null {
 export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: string[], names: string[]): void {
   const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["my", "the", "in", "and", "a", "of", "class", "what", "is", "for", "to", "do", "i", "how"].includes(w));
   const qw = words(q);
-  const byName = classes.filter((c) => { const cw = words(c); return cw.some((w) => qw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); });
-  // "how am I doing in math", "mi calificación en inglés": the class the subject stands for
-  const named = byName.length ? byName : subjectClasses(q, classes);
+  // the classes the most of whose words a question uses ("Algebra 2A" over "Spanish 2A", which only shares the "2A"),
+  // or the class its subject stands for ("how am I doing in math", "mi calificación en inglés", "the chem test")
+  const classesIn = (t: string) => {
+    const tw = words(t);
+    const hitsOf = (c: string) => words(c).filter((w) => tw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")).length;
+    const bestHits = Math.max(0, ...classes.map(hitsOf));
+    return bestHits ? classes.filter((c) => hitsOf(c) === bestHits) : subjectClasses(t, classes);
+  };
+  const named = classesIn(q);
   const can = (n: string) => names.includes(n);
   const only = (name: string, args: Record<string, unknown>) => { if (can(name)) calls.splice(0, calls.length, { name, args }); };
   const has = (n: string) => calls.some((c) => c.name === n);
@@ -709,8 +726,23 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "and in Hon Biology?", "what about English?": the question before it, in another class
   const follow = !!last && /^\s*(and|what(?:'s| is)? (?:about|bout|abt)|how (?:about|bout|abt)|same for|now)\b/i.test(q) && q.trim().split(/\s+/).length <= 6;
   const iq = follow ? `${last!.q} ${q}` : q;
+  // the question a run of short follow-ups all follow ("and english?" after "what about spanish" after "what homework...")
+  const FOLLOW = /^\s*(and|what(?:'s| is)? (?:about|bout|abt)|how (?:about|bout|abt)|same for|now)\b/i;
+  // (a longer "what about in my chem class only" still follows on, for the topic)
+  const followish = !!last && FOLLOW.test(q) && q.trim().split(/\s+/).length <= 9;
+  let topic = "";
+  for (let i = history.length - 1; followish && i >= Math.max(0, history.length - 5); i--) if (!(FOLLOW.test(history[i].q) && history[i].q.trim().split(/\s+/).length <= 6)) { topic = history[i].q; break; }
   const kindIn = (t: string) => /\b(tests?|exams?|midterms?)\b/i.test(t) ? "test" : /\bquiz(zes)?\b/i.test(t) ? "quiz" : /\bhomework\b/i.test(t) ? "homework" : /\bessays?\b/i.test(t) ? "essay" : /\blabs?\b/i.test(t) ? "lab" : /\bprojects?\b/i.test(t) ? "project" : "";
   const clean = (t: string) => t.replace(/^(?:the|my)\s+/i, "").replace(/[?.!\s]+$/, "");
+  // whether the question's words ask for what a model's pick does: a plan only when it asks for one, a turn-in check
+  // only about turning in, a search only when it says search or find, an open only with something named to open
+  // (a short follow-up asks what the question it follows asked: "what about the essay draft" after a turn-in check)
+  const wordsAskFor = (c: Call, aq = topic ? `${topic} ${q}` : q) =>
+    ["study_plan", "workload"].includes(c.name) ? /\b(plan|study|studying|schedule|busy|busiest|workload|prioriti[sz]e|focus|order|start (?:with|on|first))\b/i.test(aq)
+    : ["check_turnin", "find_turnins"].includes(c.name) ? /\b(submit\w*|turn(?:ed)?(?:\s+\w+){0,2}\s+in|turn-?ins?|hand(?:ed)?(?:\s+\w+){0,2}\s+in|uploaded|entregu[eé]|rendu|abgegeben)\b/i.test(aq)
+    : c.name === "search" ? /\b(search|find|look(?:ing)?\s+(?:for|up)|where)\b/i.test(aq)
+    : ["open_item", "check_turnin"].includes(c.name) ? !!String(c.args.name ?? "").trim()
+    : true;
 
   // a score cutoff ("50% or lower"), asked now or in the question this follows: the assignments with those scores
   if ((cutFor(q) ?? (follow ? cutFor(last!.q) : null)) && !has("find_assignments")) only("find_assignments", {});
@@ -753,6 +785,11 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "what are the instructions for the Unit 3 essay": open that assignment
   const opens = q.match(/\b(?:instructions|directions|description|details|requirements|prompt|rubric)\s+(?:for|of|on|to)\s+(.{3,60}?)\s*\??$/i);
   if (opens) only("open_item", { kind: "assignment", name: clean(opens[1]) });
+  // "whats lab report 4 about", "what's composición 2 about": that assignment, opened (not "the first one", the list rule's)
+  const aboutM = !opens ? q.match(/\bwhat(?:'?s| is| was)\s+(?:the\s+|my\s+)?(.{3,60}?)\s+about\s*\??$/iu) : null;
+  if (aboutM && !/^(?:it|that|this|that one|this one|the (?:first|second|third|last|other|next|1st|2nd|3rd) one)$/i.test(clean(aboutM[1]))
+    && (/\d/.test(aboutM[1]) || /\b(labs?|reports?|essays?|tests?|quiz(?:zes)?|exams?|projects?|homework|hw|worksheets?|sets?|composici[oó]n|discussions?|journals?|logs?|papers?|drafts?|responses?|analysis|presentations?|readings?)\b/iu.test(aboutM[1]))
+    && can("open_item")) only("open_item", { kind: "assignment", name: clean(aboutM[1]) });
   // "search for rubric": search
   const find = q.match(/^\s*(?:search|look)\s+(?:for|up)\s+(.{2,60}?)\s*\??$/i) ?? q.match(/^\s*search\s+(.{2,60}?)\s*\??$/i);
   if (find) only("search", { text: clean(find[1]) });
@@ -762,9 +799,30 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   const TI_SKIP = /\b(anything|everything|all|files?|what|recently|lately|so far|today|yesterday|this (?:week|month)|last (?:week|month)|before|it|that|this|that one|this one)\b/i;
   if (ti && TI_SKIP.test(ti[1])) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "check_turnin") calls.splice(i, 1);
   if (ti && !TI_SKIP.test(ti[1])) only("check_turnin", { name: clean(ti[1]) });
+  // "what about the essay draft" right after "did I turn in lab report 3": the same check, for that one
+  const fRest = followish ? clean(q.replace(FOLLOW, "").trim()) : "";
+  if (!ti && topic && /\b(?:did|have) i (?:submit(?:ted)?|turn(?:ed)? in|hand(?:ed)? in)\b/i.test(topic) && fRest.length >= 3 && !/^(?:it|that|this|that one|this one|them|those)$/i.test(fRest) && can("check_turnin")) only("check_turnin", { name: fRest });
   else if (/\b(submit\w*|turn(?:ed)? in|turn-?ins?|hand(?:ed)? in)\b/i.test(q) && !has("find_turnins") && !has("check_turnin") && !(ti && /^(?:it|that|this|that one|this one)$/i.test(clean(ti[1])))) only("find_turnins", { ...(/\bfiles?\b/i.test(q) ? { files_only: true } : {}), ...(/\blate\b/i.test(q) ? { late_only: true } : {}), ...(/\b(recently|lately|this week|last week|past week)\b/i.test(q) ? { when: "past_week" } : /\b(this|last|past) month\b/i.test(q) ? { when: "past_month" } : {}) });
   // "what's my grade in Spanish": the class list (its current grade), not the trend or the grade math
   if (/\b(?:what'?s|what is|whats|how'?s|tell me|show me)\s+my\s+(?:current\s+|overall\s+)?grade\s+(?:in|for)\b|^\s*my grade in\b/i.test(q) && !/\b(need|if|calculated|made up|going|trend|up or down|breakdown|weights?|predict\w*|on track)\b/i.test(q)) only("list_classes", {});
+  // "what about in my chem class only" after "what are my grades": the same grade lookup, in the one class it names now
+  const GRADES_Q = /\b(?:what(?:'s| is| are)|whats|show(?: me)?|tell me|list|how are)\s+(?:all\s+)?my\s+(?:current\s+|overall\s+)?(?:grades?|scores?|marks?)\b|\bmy (?:grades?|scores?|marks?)\s+(?:in|for)\b|\bmy (?:\w+ )?grade\s*\??\s*$|^\s*[\p{L}\d .&'-]{2,30}?\s+grades?\s*\??\s*$/iu;
+  // "algebra grade?", "grade in spanish?": half a question, the class's grade
+  const shortGrade = /^\s*(?:my\s+)?(?:[\p{L}\d .&'-]{2,30}?\s+grade|grade\s+(?:in|for)\s+[\p{L}\d .&'-]{2,30}?)\s*\??\s*$/iu.test(q);
+  if (shortGrade && named.length === 1 && !/\b(need|if|calculated|trend|breakdown|weights?|predict\w*|on track|gpa|lowest|highest|best|worst|recent|latest|last|newest|average|mean|test|quiz|exam|final|midterm)\b/i.test(q) && can("list_classes")) only("list_classes", { class: named[0] });
+  // "quais são minhas notas", "¿cuáles son mis notas?", "mes notes", "meine Noten", "我的成绩": every class's grade
+  if (/(?:^|[\s¿¡])(?:mis|minhas|meus|mes|meine)\s+(?:notas|calificaciones|notes|noten)(?=$|[\s?!.,])|我的成绩|我的分数/i.test(q) && !/\b(?:si|se|if|wenn|necesito|preciso|besoin|brauche)\b/i.test(q) && can("list_classes")) only("list_classes", named.length === 1 ? { class: named[0] } : {});
+  if (topic && GRADES_Q.test(topic) && !/\b(lowest|highest|best|worst|recent|latest|last|newest|need|if|average|mean|trend|breakdown|calculated)\b/i.test(topic) && named.length === 1 && !/\b(need|if|calculated|trend|breakdown|weights?|predict\w*|on track|due|assignments?|homework|hw|missing|tests?|quiz(?:zes)?|teachers?|files?)\b/i.test(q) && can("list_classes")) only("list_classes", { class: named[0] });
+  // "what about chem" after "any files in algebra" (or teachers, or posts): the same lookup for the class just named
+  if (topic && named.length === 1 && fRest && fRest.split(/\s+/).length <= 4) {
+    const same: [RegExp, string, Record<string, unknown>][] = [
+      [/\b(files?|pdfs?|documents?|handouts?|notes|slides|worksheets?)\b/i, "find_files", { from: "any" }],
+      [/\b(teachers?|emails?)\b/i, "find_teachers", { with_email: true }],
+      [/\b(posts?|posted|updates?|announcements?)\b/i, "find_updates", {}],
+    ];
+    const hit = same.find(([re, tool]) => re.test(topic) && can(tool));
+    if (hit) only(hit[1], { class: named[0], ...hit[2] });
+  }
   // "how am I doing in my classes", "what are my grades in each class": every class with its current grade
   const everyClass = /\b(?:in|for|across)\s+(?:all\s+(?:of\s+)?)?(?:my|each|every|all)\s+(?:of\s+my\s+)?(?:classes|courses|subjects|class|course)\b|\b(?:each|every)\s+(?:class|course|subject)\b|^\s*(?:what\s+are|show\s+me|list|tell\s+me)\s+(?:all\s+)?my\s+(?:current\s+)?grades\s*\??\s*$/i;
   if (!named.length && everyClass.test(q) && /\b(grades?|doing|scores?|marks?|standing)\b/i.test(q) && !/\b(need|if|calculated|made up|going|trend|up or down|breakdown|weights?|predict\w*|on track|due|missing|teachers?)\b/i.test(q)) only("list_classes", {});
@@ -784,11 +842,16 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     const keep = calls.find((c) => c.name === "find_assignments");
     calls.splice(0, calls.length, { name: "find_assignments", args: { ...(keep?.args ?? {}), has_attachments: true } });
   }
+  // "the thermochemistry one": the item in the last list with that word in its title
+  const wordOne = q.match(/\bthe ((?!(?:first|second|third|fourth|fifth|last|next|other|same|right|wrong|best|new|old|1st|2nd|3rd)\b)[a-z][a-z0-9-]{3,}) one\b/i)?.[1]?.toLowerCase();
   // "when is the unit 3 essay due", "how many days until the Unit 3 Exam": that assignment (its due date says how far off)
   const m = q.match(/\bwhen (?:is|are|was|were) (?:the |my )?(.{3,60}?) due\b/i) ?? q.match(/\bhow (?:many days|long|much time)(?: is it| do i have)? (?:until|till|til|before) (?:the |my )?(.{3,60}?)(?: is)?(?: due)?\s*\??$/i);
   // "when is that assignment due" with nothing before it: which one? (never a search for "that assignment")
   const pointer = (t: string) => /^(?:that|this|it|the same|that one|this one)(?:\s+(?:assignment|one|test|quiz|essay|project|lab|homework))?$/i.test(clean(t));
+  // ("until the thermochemistry one" is an item from the last list, found below)
+  const viaOne = !!wordOne && !!m && /\bone$/i.test(clean(m[1])) && !!last;
   if (m && pointer(m[1]) && !last && can("ask_back")) calls.splice(0, calls.length, { name: "ask_back", args: { question: "Which assignment do you mean?" } });
+  else if (viaOne) { /* found below */ }
   else if (m && !pointer(m[1])) {
     only("find_assignments", { name: clean(m[1]) });
     // "when is the unit 3 exam": it can be a calendar event, not an assignment
@@ -796,8 +859,10 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   }
   // "when is the unit 3 exam", "when's the spanish club meeting": an assignment, or an event on the calendar
   else if (!m && can("search_calendar")) {
-    const w = q.match(/\bwhen(?:'s|s| is| are)\s+(?:the |my |our )?(?:next )?(.{3,60}?)\s*\??$/i)?.[1];
-    if (w && !pointer(w) && (kindIn(w) || /\b(events?|meetings?|games?|assembl(y|ies)|dances?|conferences?|trips?|club|fair|concert|practice|night|presentation|deadline)\b/i.test(w))) {
+    // ("when r picture retakes"; "and the museum trip?" right after a "when" question is the same question)
+    const w = q.match(/\bwhen(?:'s|s| is| are| r| re)\s+(?:the |my |our )?(?:next )?(.{3,60}?)\s*\??$/i)?.[1]
+      ?? (followish && topic && /^\s*when\b/i.test(topic) ? clean(q.replace(FOLLOW, "").trim()) : undefined);
+    if (w && !pointer(w) && (kindIn(w) || /\b(events?|meetings?|games?|assembl(y|ies)|dances?|conferences?|trips?|club|fair|concert|practice|night|presentation|deadline|retakes?|pictures?|photos?|session|orientation|tryouts?|rally|fundraiser|festival|graduation|prom|homecoming|dismissal)\b/i.test(w))) {
       only("find_assignments", { name: clean(w) });
       calls.push({ name: "search_calendar", args: { text: clean(w), when: "any" } });
     }
@@ -805,29 +870,54 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   // "how many points is it worth", "did I turn that one in", "what's the first one about": the one thing the last answer
   // named (its list's lines are "Title (details)"). More than one and no "first"/"second": which one? Never a guess.
   const itQ = /\b(it|that one|this one|that assignment|this assignment|the (?:first|second|third|last|1st|2nd|3rd) one)\b/i;
-  const aboutItem = /\b(points?|worth|due|score|grade|turn(?:ed)? (?:it |that |that one |this one )?in|submit\w*|instructions?|about|description|directions|rubric|late|attach\w*|files?)\b/i;
-  if (itQ.test(q) && aboutItem.test(q) && !named.length && !(m && !pointer(m[1])) && !/\bwhat (?:about|bout)\b/i.test(q)) {
+  const aboutItem = /\b(points?|worth|due|score|grade|turn(?:ed)? (?:it |that |that one |this one )?in|submit\w*|instructions?|about|description|directions|rubric|late|attach\w*|files?|until|till|how long|how many days)\b/i;
+  if ((itQ.test(q) || wordOne) && aboutItem.test(q) && !named.length && (viaOne || !(m && !pointer(m[1]))) && !/\bwhat (?:about|bout)\b/i.test(q)) {
     // "the second one": the newest list in the chat (it may be a turn or two back, after "what's the first one about")
     const isList = (a: string) => a.split("\n").filter((l) => /^(.{2,120}?) \((.+)\)$/.test(l.trim())).length >= 2;
     const ordinal = /\b(first|second|third|1st|2nd|3rd|last one)\b/i.test(q);
     const src = ordinal ? [...history].reverse().slice(0, 4).find((t) => isList(t.a)) ?? last : last;
-    const lines = src ? src.a.split("\n").map((l) => l.trim()) : [];
-    const listed = lines.map((l) => l.match(/^(.{2,120}?) \((.+)\)$/)?.[1]).filter((t): t is string => !!t);
+    // a study answer (an outline's "2. Body Paragraphs (3-5 paragraphs)") lists no assignments, and neither does a
+    // numbered or bulleted line
+    const lines = src && !generalQuestion(src.q) ? src.a.split("\n").map((l) => l.trim()).filter((l) => !/^(?:\d+[.)]|[-*•])\s/.test(l)) : [];
+    // an opened assignment lists its attachments under it ("Titration Setup (Attached to Lab Report #4)"): "it" is
+    // the assignment, not one of those
+    const listed = lines.map((l) => l.match(/^(.{2,120}?) \((.+)\)$/)).filter((x): x is RegExpMatchArray => !!x && !/^attached to\b/i.test(x[2])).map((x) => x[1]);
     const leadTitle = lines[0]?.match(/^(?!(?:you|your|there|it|this|that|the next|yes|no)\b)(.{3,80}?) \(/i)?.[1];
-    const titles = listed.length ? listed : leadTitle ? [leadTitle] : [];
+    let titles = listed.length ? listed : leadTitle ? [leadTitle] : [];
+    if (wordOne) {
+      const has = (t: string) => new RegExp(`(?<![\\p{L}\\p{N}])${wordOne.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}`, "iu").test(t);
+      const inLast = [...history].reverse().slice(0, 3).map((t) => t.a.split("\n").map((l) => l.trim().match(/^(.{2,120}?) \((.+)\)$/)?.[1]).filter((x): x is string => !!x && has(x))).find((x) => x.length);
+      titles = inLast ?? [];
+    }
+    // nothing to point into in the last answer ("Lab Report #4 is worth 50 points.", a study answer): "it" is the one
+    // assignment the last few turns were about, named in a question ("my persuasive essay") or a one-line result
+    if (!titles.length && !ordinal && !wordOne) for (const t of [...history].reverse().slice(0, 3)) {
+      const one1 = t.a.split("\n").map((l) => l.trim().match(/^(.{2,120}?) \((.+)\)$/)?.[1]).filter((x): x is string => !!x);
+      const pick = workNameIn(t.q) ?? (one1.length === 1 ? one1[0] : undefined);
+      if (pick) { titles = [pick]; break; }
+    }
     const ord = /\b(first|1st)\b/i.test(q) ? 0 : /\b(second|2nd)\b/i.test(q) ? 1 : /\b(third|3rd)\b/i.test(q) ? 2 : /\blast one\b/i.test(q) ? titles.length - 1 : -1;
     const one = ord >= 0 ? titles[ord] : titles.length === 1 ? titles[0] : undefined;
     if (one && /\b(submit\w*|turn(?:ed)?(?: \w+){0,2} in|hand(?:ed)?(?: \w+){0,2} in)\b/i.test(q) && can("check_turnin")) only("check_turnin", { name: one });
+    // "when is it due": that assignment in the list, with its due date
+    else if (one && /\b(due|when|until|till|how long|how many days)\b/i.test(q) && can("find_assignments")) only("find_assignments", { name: one });
     else if (one && can("open_item")) only("open_item", { kind: "assignment", name: one });
+    // no title in the last lists has that word: look it up by the word
+    else if (wordOne && !titles.length) { if (viaOne) only("find_assignments", { name: wordOne }); }
     else if (can("ask_back")) calls.splice(0, calls.length, { name: "ask_back", args: { question: titles.length > 1 ? `Which one do you mean? ${titles.slice(0, 4).join(", ")}${titles.length > 4 ? "…" : "?"}` : "Which assignment do you mean?" } });
   }
+  // "any messages from her" after a question about one teacher: messages from that teacher only, so an answer can't
+  // say other people's messages are hers
+  const fromWho = /\bfrom (?:her|him|them)\b/i.test(q) && last ? last.q.match(/\b(?:dr|mr|mrs|ms|mx|sra|sr|srta|coach|prof)\.?\s+([a-z][a-z'-]+)/i)?.[1] : undefined;
+  if (fromWho && /\b(?:messages?|dms?|inbox|wrote|written|sent)\b/i.test(q) && can("find_messages")) only("find_messages", { ...(calls.find((c) => c.name === "find_messages")?.args ?? {}), from: fromWho });
   // "what do I have due this week": the assignments due then, soonest first
   // "what's on my calendar tomorrow", "what do I have today", and "what about today?" after either: the same, with the
   // calendar's events beside the assignments
-  const dayQ = /\b(due|calendar|schedule|events?|have|going on|happening|plans?|anything)\b/i.test(iq) && /\b(today|tonight|tomorrow|this week|this weekend|next week|(next|coming) (7|seven) days)\b/i.test(q + " " + iq);
-  const winOf = (t: string) => /\b(today|tonight|hoy|aujourd'hui|heute|hoje)\b/i.test(t) ? "today" : /\b(tomorrow|mañana|demain|morgen|amanhã)(?!\s+(?:por|de) la)/i.test(t) ? "tomorrow" : /\bnext week\b/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days)\b/i.test(t) ? "this_week" : "";
+  // (the same in the app's other languages: "¿qué tengo mañana?", "qu'est-ce que j'ai demain", "was habe ich morgen")
+  const dayQ = /\b(due|calendar|schedule|events?|have|going on|happening|plans?|anything|tengo|hay|entregar|calendario|j'ai|ai-je|à rendre|habe|fällig|tenho|tem|entregar)\b|有什么|作业|功课|安排|日程/i.test(iq) && /\b(today|tonight|tomorrow|tom+or+ow|tmrw?|tmrrw|2mor+ow|2moro|this week|this weekend|next week|(next|coming) (7|seven) days)\b|(?:^|[\s¿¡])(hoy|mañana|esta semana|aujourd'hui|demain|cette semaine|heute|morgen|diese woche|hoje|amanhã|esta semana)(?=$|[\s?!.,])|今天|今晚|明天|这周|本周|这个星期|下周/i.test(q + " " + iq);
+  const winOf = (t: string) => /\b(today|tonight|hoy|aujourd'hui|heute|hoje)\b|今天|今晚/i.test(t) ? "today" : /\b(tomorrow|tom+or+ow|tmrw?|tmrrw|2mor+ow|2moro|mañana|demain|morgen|amanhã)(?!\s+(?:por|de) la)|明天/i.test(t) ? "tomorrow" : /\bnext week\b|下周/i.test(t) ? "next_week" : /\b(this week|this weekend|(next|coming) (7|seven) days|esta semana|cette semaine|diese woche|nesta semana)\b|这周|本周|这个星期/i.test(t) ? "this_week" : "";
   const win = (/\bdue\b/i.test(iq) || dayQ) && !m ? winOf(q) || winOf(iq) : "";
-  if (win && (!calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins", "ask_back"].includes(c.name)) || (/\b(calendar|events?)\b/i.test(iq) && !/\b(study|plan|busiest|workload)\b/i.test(q)))) {
+  if (win && (!calls.some((c) => ["study_plan", "workload", "what_it_takes", "what_if", "check_turnin", "open_item", "search", "find_turnins", "ask_back"].includes(c.name) && wordsAskFor(c)) ||(/\b(calendar|events?)\b/i.test(iq) && !/\b(study|plan|busiest|workload)\b/i.test(q)))) {
     const k = kindIn(iq), cal = !k && can("find_events") && (dayQ || /\b(today|tonight|tomorrow)\b/i.test(iq));
     // a calendar question is the calendar (its events include due dates); anything else is what's due, and the calendar
     if (!k && can("find_events") && /\b(calendar|events?|schedule)\b/i.test(iq)) only("find_events", { when: win });
@@ -838,18 +928,29 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   }
   // "what assignments are due in that class", "what homework do I have in bio", "what's due": a list of work, whatever
   // the model picked (after a chat about grades it tended to pick the class list again)
-  const WORK_LIST = /\b(?:tareas?|deberes|devoirs|aufgaben|hausaufgaben|tarefas?)\b|\b(?:what|which|any|list|show(?: me)?|tell me|give me)\b.{0,30}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:assignments?|homework)\s+(?:do i have|are (?:there|due|left)|due|left|in)\b|\bwhat(?:'s| is)\s+(?:due|left to do)\b/i;
+  const WORK_LIST = /\b(?:tareas?|deberes|devoirs|aufgaben|hausaufgaben|tarefas?)\b|\b(?:do|did) i (?:have|got)\b.{0,25}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:what|which|any|list|show(?: me)?|tell me|give me)\b.{0,30}\b(?:assignments?|homework|hw|tests?|quiz(?:zes)?|essays?|labs?|projects?)\b|\b(?:assignments?|homework)\s+(?:do i have|are (?:there|due|left)|due|left|in)\b|\bwhat(?:'?s| is)\s+(?:due|left to do)\b|作业|功课/i;
   const WORK_TOOLS = ["find_assignments", "missing_work", "upcoming_tests", "next_due", "study_plan", "workload", "check_turnin", "open_item", "find_turnins", "what_it_takes", "what_if", "search", "find_discussions", "class_summary", "search_calendar", "find_events", "ask_back", "teacher_comments", "recent_grades"];
   // "what about spanish" after "what homework do I have in bio": the same list, in the class it names now
   // (a run of short follow-ups keeps the question they all follow: "and english?" after "what about spanish")
-  const FOLLOW = /^\s*(and|what(?:'s| is)? (?:about|bout|abt)|how (?:about|bout|abt)|same for|now)\b/i;
-  let topic = "";
-  for (let i = history.length - 1; follow && i >= Math.max(0, history.length - 5); i--) if (!(FOLLOW.test(history[i].q) && history[i].q.trim().split(/\s+/).length <= 6)) { topic = history[i].q; break; }
   const wq = WORK_LIST.test(q) ? q : topic && WORK_LIST.test(topic) ? `${topic} ${q}` : "";
-  if (wq && !/\b(gpa|grade point|average|mean)\b/i.test(wq) && !calls.some((c) => WORK_TOOLS.includes(c.name)) && can("find_assignments")) {
+  // what doesn't answer a list question: "the next one" for "what assignments", a turn-in check or an open with no
+  // assignment named, or asking which one when the question names the class
+  const listy = (c: Call) => WORK_TOOLS.includes(c.name) && wordsAskFor(c)
+    && !(c.name === "next_due" && !/\bnext\b/i.test(q) && /\b(assignments|homework|hw|tests|quizzes|essays|labs|projects|tareas|deberes|devoirs|aufgaben|tarefas)\b|\bwhat(?:'?s| is)\s+due\b|作业|功课/i.test(wq))
+    && !(c.name === "ask_back" && named.length);
+  if (wq && !/\b(gpa|grade point|average|mean)\b/i.test(wq) && !calls.some(listy) && can("find_assignments")) {
     const k = kindIn(wq);
     const w2 = !win ? winOf(wq) : "";
     only("find_assignments", { ...(w2 ? { due: w2, sort: "soonest" } : /\bdue\b/i.test(wq) && !win ? { due: "upcoming", sort: "soonest" } : {}), ...(k ? { kind: k } : {}) });
+  }
+  // "do i have chem homework" when the model's list left out the kind: only that kind (all eight assignments isn't
+  // what was asked)
+  else if (wq && WORK_LIST.test(q)) {
+    const k = kindIn(q);
+    if (k) for (const c of calls) if (c.name === "find_assignments" && !c.args.kind && !c.args.name) c.args.kind = k;
+    // ...and a day the question never said ("do i have chem homework" read as due today) comes off
+    if (!winOf(q) && !/\b(today|tonight|tomorrow|tmrw?|week|weekend|month|due|soon|next|upcoming|coming up|left)\b/i.test(q))
+      for (const c of calls) if (c.name === "find_assignments" && ["today", "tomorrow", "this_week"].includes(String(c.args.due))) { delete c.args.due; delete c.args.sort; }
   }
   // "do I have any unread messages", "check my inbox", "did anyone message me": the inbox, not anything else
   if (/\b(messages?|inbox|dms?|messaged me|texted me|mensajes?)\b/i.test(q) && !/\b(posts?|posted|updates?|announce\w*|comments?)\b/i.test(q) && !has("find_messages") && !has("open_item") && can("find_messages")) {
@@ -887,7 +988,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   if (/\bdue\b/i.test(q) && win !== "today" && win !== "tomorrow" && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
   // no GPA unless it was asked about
   // "how am I doing in Algebra": that class's summary (its grade, what's next), not the GPA
-  if (/\bhow(?:'?s| is| am)? (?:i|i'?m|my grade|it going|things)\b.{0,20}\b(?:doing|going)\b|\bhow am i doing\b/i.test(q) && named.length === 1 && can("class_summary") && !/\b(gpa|grade point)\b/i.test(q)) only("class_summary", { class: named[0] });
+  if (/\bhow(?:'?s| is| am| r| are)? (?:i|i'?m|my grade|it going|things|u|you)\b.{0,20}\b(?:doing|doin'?|going|goin'?)(?!\w)|\bhow am i doin(?:g|')?(?!\w)/i.test(q) && named.length === 1 && can("class_summary") && !/\b(gpa|grade point)\b/i.test(q)) only("class_summary", { class: named[0] });
   // "what's my GPA": always the GPA lookup (the model once wrote one with no lookup); a what-if is the GPA what-if's
   if (/\b(gpa|grade point average)\b/i.test(q) && !/\b(if|would|could|what happens)\b/i.test(q) && can("get_gpa")) only("get_gpa", {});
   const gpaAsked = /\b(gpa|grade point|overall)\b/i.test(q) || (/\bhow am i doing\b/i.test(q) && !named.length);
@@ -895,6 +996,9 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "get_gpa" && (!gpaAsked || calls.length > 1)) calls.splice(i, 1);
   // "what are my grades" is the class list with each grade (the GPA wasn't asked for)
   if (hadGpa && !calls.length && can("list_classes")) calls.push({ name: "list_classes", args: {} });
+  // "what did dr park post lately" with no lookup picked: the posts (the model once answered with nothing found)
+  if (!calls.length && /\b(?:post(?:ed|s)?|announce(?:d|ments?)|updates?)\b/i.test(q) && !/\b(?:how|should|help|write|draft)\b/i.test(q) && can("find_updates"))
+    calls.push({ name: "find_updates", args: named.length === 1 ? { class: named[0] } : {} });
   // the class list as an extra nobody asked for
   if (calls.length > 1 && !/\b(class|classes|courses?|grades?|schedule|periods?)\b/i.test(q)) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "list_classes") calls.splice(i, 1);
   // asking back only when nothing else was picked and the question doesn't name a class
@@ -907,7 +1011,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     "predicted_grades", "gpa_what_if", "check_turnin", "find_discussions"];
   for (const c of calls) if (named.length === 1 && WITH_CLASS.includes(c.name) && !String(c.args.class ?? "").trim()) c.args.class = named[0];
   // a follow-up about one class ("what if I get 45/60 on it?") keeps the class the question before it named
-  const before = !named.length && last ? classes.filter((c) => { const cw = words(c), lw = words(last.q); return cw.some((w) => lw.includes(w) && (w.length > 2 || /\d/.test(w) || w === "ap")); }) : [];
+  const before = !named.length && last ? classesIn(last.q) : [];
   const ONE = ["what_it_takes", "what_if", "grade_breakdown", "class_summary", "gpa_what_if"];
   for (const c of calls) if (before.length === 1 && ONE.includes(c.name) && !String(c.args.class ?? "").trim()) c.args.class = before[0];
   // a lookup about one class with no class to go on comes back "Which class?", and the model then makes the grades
@@ -985,6 +1089,10 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
 export function followsOn(q: string): boolean {
   const t = q.trim().toLowerCase();
   if (/^(and|or|but|so|then|also|now|ok(ay)?|what about|how about|same|why|how come|really)\b/.test(t)) return true;
+  // "what's the first one about", "the last one": an item from the list the last answer gave
+  if (/\bthe (?:first|second|third|fourth|fifth|last|next|other|1st|2nd|3rd|4th|5th) (?:one|ones|assignment|item)\b|\b(?:all|both|each|any) of (?:them|those|these)\b|\bthe (?:rest|whole list|full list)\b/.test(t)) return true;
+  // "the thermochemistry one" (from the list just given), "any messages from her" (the teacher just named)
+  if (/\bthe (?!(?:same|right|wrong|best|correct|only|new|old)\b)[a-z][a-z0-9-]{3,} one\b|\b(?:her|him)\b/.test(t)) return true;
   if (/\b(it|its|it's|them|those|these|they|that one|this one|that class|this class|the same|instead|again|else|another|the others?|which one|more of)\b|\b(that|this|those)\s*\??$|\bthat\s+(due|is|was|one|assignment|test|quiz|essay|class|grade|score)\b/.test(t)) return true;
   // a few words only ("the lowest?", "in Biology?") can't stand on their own
   return t.split(/\s+/).filter(Boolean).length <= 3;
@@ -993,36 +1101,54 @@ export function followsOn(q: string): boolean {
  * Small talk ("thanks", "hi", "ok cool", "bye"): a short friendly reply, like a person would give. Nothing is read
  * and the model isn't asked. Null when the message is anything more than that.
  */
-export function smallTalk(q: string): string | null {
-  const t = q.trim().toLowerCase().replace(/[!.?,~:)(*]+/g, " ").replace(/\s+/g, " ").trim();
+/** The small-talk replies, in each language the app supports. */
+const SMALL: Record<"thanks" | "hi" | "bye" | "ok", Record<string, string>> = {
+  thanks: { en: "You're welcome! Ask me anything else about your classes.", es: "¡De nada! Pregúntame lo que quieras sobre tus clases.", fr: "De rien ! Demande-moi ce que tu veux sur tes cours.", pt: "De nada! Pergunte o que quiser sobre suas aulas.", de: "Gern geschehen! Frag mich gern noch etwas zu deinen Kursen.", zh: "不客气！关于课程还有什么问题都可以问我。" },
+  hi: { en: "Hi! I can help with your grades, assignments, due dates, files and class posts. What do you want to know?", es: "¡Hola! Puedo ayudarte con tus notas, tareas, fechas de entrega, archivos y anuncios de clase. ¿Qué quieres saber?", fr: "Salut ! Je peux t'aider avec tes notes, tes devoirs, les dates de remise, les fichiers et les annonces de tes cours. Qu'est-ce que tu veux savoir ?", pt: "Oi! Posso ajudar com suas notas, tarefas, prazos, arquivos e avisos das aulas. O que você quer saber?", de: "Hallo! Ich helfe dir mit Noten, Aufgaben, Abgabeterminen, Dateien und Kursbeiträgen. Was möchtest du wissen?", zh: "你好！我可以帮你查成绩、作业、截止日期、文件和课程公告。你想知道什么？" },
+  bye: { en: "Bye! Good luck with your work.", es: "¡Adiós! Mucha suerte con tus tareas.", fr: "Salut ! Bon courage pour ton travail.", pt: "Tchau! Boa sorte com suas tarefas.", de: "Tschüss! Viel Erfolg bei deinen Aufgaben.", zh: "再见！祝你学习顺利。" },
+  ok: { en: "Okay! Let me know if you need anything else.", es: "¡Vale! Avísame si necesitas algo más.", fr: "D'accord ! Dis-moi si tu as besoin d'autre chose.", pt: "Beleza! Me avise se precisar de mais alguma coisa.", de: "Okay! Sag Bescheid, wenn du noch etwas brauchst.", zh: "好的！还需要什么随时告诉我。" },
+};
+/** The language a small-talk word itself is in ("gracias" is Spanish whatever the app is set to); null for English or shared words. */
+const smallLang = (t: string): string | null =>
+  /^(?:muchas )?gracias|^hola|^buen[oa]s|^adi[oó]s|^chao|^vale\b|^de acuerdo|^entendido|^s[ií]\b|^claro/.test(t) ? "es"
+  : /^merci|^bonjour|^salut|^au revoir|^d'accord|^bonne nuit|^oui\b/.test(t) ? "fr"
+  : /^danke|^hallo|^tsch[uü]ss|^guten|^alles klar|^ja\b/.test(t) ? "de"
+  : /^obrigad|^ol[aá]\b|^oi\b|^tchau|^beleza|^valeu|^bom dia|^boa (?:tarde|noite)|^sim\b/.test(t) ? "pt"
+  : /[一-鿿]/.test(t) ? "zh" : null;
+export function smallTalk(q: string, lang = "en"): string | null {
+  const t = q.trim().toLowerCase().replace(/[!.?,~:)(*¡¿！？。，]+/g, " ").replace(/\s+/g, " ").trim();
   if (!t || t.split(" ").length > 6) return null;
   const tail = "(?:\\s+(?:so much|a lot|lots|again|man|bro|dude|ig|i guess|tho|though|fr|lol|haha|ok|okay|!+))*";
   const is = (re: string) => new RegExp(`^(?:${re})${tail}$`).test(t);
-  if (is("(?:ok(?:ay)?\\s+)?(?:thanks?|thank you|thank u|thx|ty|tysm|tyy+|appreciate it|cheers|gracias|merci|danke|obrigad[oa])")) return "You're welcome! Ask me anything else about your classes.";
-  if (is("(?:hi+|hey+|hello|yo|sup|what'?s up|wassup|hola|bonjour|good (?:morning|afternoon|evening))(?: there)?")) return "Hi! I can help with your grades, assignments, due dates, files and class posts. What do you want to know?";
-  if (is("(?:bye|goodbye|see ya|see you|cya|later|gn|good night)")) return "Bye! Good luck with your work.";
-  if (is("(?:ok(?:ay)?|k|kk|cool|nice|great|awesome|got it|gotcha|sounds good|alright|alr|bet|perfect|lol|lmao|haha+|nvm|never ?mind|nothing|no|nope|yes|yeah|yep|sure|wow|damn|oh|ohh+|i see)")) return "Okay! Let me know if you need anything else.";
+  const say = (k: keyof typeof SMALL) => { const l = smallLang(t) ?? lang; return SMALL[k][l] ?? SMALL[k].en; };
+  // "bet thx", "ok cool ty": up to two okay-words before the thanks
+  if (is("(?:(?:ok(?:ay)?|k|cool|bet|alr|alright|got it|gotcha|perfect|nice|great|awesome|sweet|word)\\s+){0,2}(?:thanks?|thank you|thank u|thx|ty|tysm|tyy+|appreciate it|cheers|(?:muchas )?gracias|merci(?: beaucoup)?|danke(?: schön| sehr)?|obrigad[oa]|valeu|谢谢|多谢|谢啦)")) return say("thanks");
+  if (is("(?:hi+|hey+|hello|yo|sup|what'?s up|wassup|hola|buen[oa]s(?: d[ií]as| tardes| noches)?|bonjour|salut|hallo|guten (?:morgen|tag|abend)|ol[aá]|oi|bom dia|boa (?:tarde|noite)|你好|您好|嗨|good (?:morning|afternoon|evening))(?: there)?")) return say("hi");
+  if (is("(?:bye|goodbye|see ya|see you|cya|later|gn|good night|adi[oó]s|chao|hasta luego|au revoir|bonne nuit|tsch[uü]ss|tchau|再见|拜拜)")) return say("bye");
+  if (is("(?:ok(?:ay)?|k|kk|cool|nice|great|awesome|got it|gotcha|sounds good|alright|alr|bet|perfect|lol|lmao|haha+|nvm|never ?mind|nothing|no|nope|yes|yeah|yep|sure|wow|damn|oh|ohh+|i see|vale|de acuerdo|entendido|claro|d'accord|alles klar|beleza|好的|好|明白了)")) return say("ok");
   return null;
 }
 
 /** Words that make a question about the student's own school data (their grades, work, classes...). */
-const PERSONAL = /\b(my|mine|me|myself)\b|\b(grades?|scores?|gpa|marks?|assignments?|homework|hw|due|missing|late|overdue|turn(?:ed)? in|submit(?:ted)?|teachers?|class(?:es)?|courses?|messages?|inbox|posts?|updates?|announcements?|files?|materials?|calendar|schedule|period|semester|quarter|term|drafts?|canva|schoology|averages)\b/i;
+const PERSONAL = /\b(my|mine|me|myself)\b|\bi (?:have|got|missed|owe|turned|submitted|handed)\b|\b(today|tonight|tomorrow|tom+or+ow|tmrw?|tmrrw|2moro|this week|next week|this weekend)\b|\b(grades?|scores?|gpa|marks?|assignments?|homework|hw|due|missing|late|overdue|turn(?:ed)? in|submit(?:ted)?|teachers?|class(?:es)?|courses?|messages?|inbox|posts?|updates?|announcements?|files?|materials?|calendar|schedule|period|semester|quarter|term|drafts?|canva|schoology|averages)\b/i;
 /**
  * A general study question that isn't about the student's own data ("what is photosynthesis", "how do I factor a
  * quadratic", "explain the causes of WW1"): answered by the model from what it knows, like a study helper, with
  * nothing of the student's read.
  */
 /** Study tasks that need nothing of the student's, even when they say "my" or "test": quiz me, flashcards, explain, help me write. */
-const STUDY_TASK = /^(?:can you |could you |please |pls )?(?:quiz me|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|(?:write|do|finish) (?:my|an|the|this) (?:essay|paper|report|paragraph|story|poem|homework|hw|assignment)\b(?! due| for (?:my|the) (?:class|teacher))|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/i;
+const STUDY_TASK = /^(?:(?:ok(?:ay)?|now|so|alright|alr|yo|hey|cool|bet|and|just|pls|please)[,\s]+){0,2}(?:can you |could you |can u |please |pls )?(?:quiz me|(?:do|finish|complete|answer|solve)\s+(?:my |the |this |all )?(?!for\b)[\p{L}\p{N} #:'-]{2,40}?\s+for me\b|test me|make (?:me )?(?:some )?(?:flashcards|flash cards|a study guide|practice (?:questions|problems))|give me (?:some )?(?:practice (?:questions|problems)|flashcards|a study guide)|help me (?:study|understand|memori[sz]e|learn|practice|brainstorm|outline|write|draft|start|proofread|check)|(?:write|draft) (?:me )?an? (?:email|message|note) to (?:my |a )?(?:teacher|counselor)|(?:write|do|finish) (?:my|an|the|this) (?:essay|paper|report|paragraph|story|poem|homework|hw|assignment)\b(?! due| for (?:my|the) (?:class|teacher))|how (?:do|should|can) i (?:study|prepare|memori[sz]e|focus|stop procrastinating|manage my time))\b/iu;
 /** ...unless they ask about the student's own grades, due dates or missing work, which need a lookup. */
 const STUDY_NEEDS_DATA = /\b(grades?|scores?|gpa|due|missing|late|overdue|turn(?:ed)? in|submitted)\b/i;
 /** Grade math and the student's own tests ("what do I need on the final to get an A"): never a study question. */
-const OWN_WORK = /\bthe (?:first|second|third|last|other|next|1st|2nd|3rd) one\b|\b(?:that|this) (?:one|assignment|class)\b|\b(?:on|for|in) (?:the|my|this|next|our) (?:final|midterm|test|quiz|exam|essay|project|lab)s?\b|\b(?:need|get|got|getting|make|keep|raise|bring)\b.{0,25}\b(?:an?\s+[a-f][+-]?|\d{1,3}(?:\.\d+)?\s*%)(?=\W|$)/i;
+const OWN_WORK = /\bthe (?:first|second|third|last|other|next|1st|2nd|3rd) one\b|\bthe (?!(?:same|right|wrong|best|correct|only|new|old)\b)[a-z][a-z0-9-]{3,} one\b(?!\s+(?:of|that|which|who)\b)|\b(?:that|this) (?:one|assignment|class)\b|\b(?:on|for|in) (?:the|my|this|next|our) (?:final|midterm|test|quiz|exam|essay|project|lab)s?\b|\b(?:need|get|got|getting|make|keep|raise|bring)\b.{0,25}\b(?:an?\s+[a-f][+-]?|\d{1,3}(?:\.\d+)?\s*%)(?=\W|$)/i;
 export function generalQuestion(q: string, history: AskTurn[] = []): boolean {
   const t = q.trim();
   if (t.length < 6 || OWN_WORK.test(t)) return false;
   // "what's it about", "explain that": about what the chat just talked about, not a new study topic
   if (history.length && /\b(it|its|it's|that|this|those|these|them|they|there)\b\s*[?.!]*$|\b(about|explain|describe|summari[sz]e) (it|that|this|those|them)\b/i.test(t)) return false;
+  // "how many points is it worth", "when was that one due": "it" is the thing the chat was just about
+  if (history.length && /\b(?:is|was|does|did|are|were) (?:it|that one|this one|that assignment|this assignment)\b/i.test(t) && !STUDY_TASK.test(t)) return false;
   if (STUDY_TASK.test(t) && !STUDY_NEEDS_DATA.test(t)) return true;
   if (PERSONAL.test(t)) return false;
   return /^(?:what(?:'s| is| are| was| were| does| do| did)|who(?:'s| is| was| were)|why|how (?:do|does|did|can|to|is|are|many|much|would)|when (?:was|were|did)|where (?:is|was|are|were|do|does)|explain|define|describe|summari[sz]e|tell me about|give me (?:an? )?(?:example|summary|definition)|what'?s the (?:difference|meaning|formula|definition)|can you (?:explain|help me understand|define|summari[sz]e))\b/i.test(t);
@@ -1041,6 +1167,8 @@ const GENERAL_SYSTEM = [
   "You are Ask A.I., a friendly study helper in Averages, a school app for high school students.",
   "Answer the student's question from what you know: correct, plain and short (2 to 5 sentences, or a short list).",
   "Help them understand: explain the idea and give a quick example when it helps. Don't write a whole essay or do graded work for them; offer to explain the steps instead.",
+  "Flashcards, quizzes, practice questions, study guides, explanations, outlines and emails to a teacher are study help: always make them, never refuse.",
+  "If they ask you to write their graded essay or do their graded homework for them, say kindly in one sentence that you won't write it for them, then help right away: for an essay, give two or three thesis ideas or an outline they can build on, and offer to look at a paragraph they write; for problems or a worksheet, work through one similar example step by step and offer to check their answers. Never say you can only help with their classes, grades or assignments; study help is what you are for.",
   "If you aren't sure, say so. For their own grades, assignments or classes, tell them to ask about those directly.",
   "Keep it suitable for school. Answer in the student's language.",
 ].join("\n");
@@ -1054,18 +1182,26 @@ export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]
   if (!history.length) return q;
   let out = q.trim();
   const last = history[history.length - 1];
-  // Ask A.I. asked back last time: this is the answer to that, so it goes with that question
-  if (/\?\s*$/.test(last.a.trim()) && out.split(/\s+/).length <= 7 && !generalQuestion(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
+  // Ask A.I. asked back last time: this is the answer to that, so it goes with that question. A greeting's "What do you
+  // want to know?" isn't a question about anything, so what comes after it stands on its own.
+  const askedBack = /\?\s*$/.test(last.a.trim()) && !smallTalk(last.q);
+  // "all of them", "the rest", "show me all" right after a list: the same question again, every one of them
+  const ALL = /^(?:(?:like|um+|uh+|well|ok(?:ay)?|no|nah)[,\s]+)?(?:(?:show|give|list|tell)\s+(?:me\s+)?)?(?:all(?:\s+of)?\s+(?:them|those|these|it)|all\s+of\s+(?:my|the)\s+\w+|(?:the\s+)?(?:whole|full|entire)\s+list|the\s+rest(?:\s+of\s+them)?|every(?:thing|\s+one|one)(?:\s+of\s+them)?|all)\s*(?:of\s+them\s*)?(?:pls|please|tho|though)?\s*[?.!]*$/i;
+  if (askedBack && out.split(/\s+/).length <= 7 && !generalQuestion(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
+  else if (ALL.test(out) && !smallTalk(last.q)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (all of them)`;
   const REF = /\b(?:that|this|the same|same)\s+(?:class|course|subject)\b|\bin (?:it|there)\b|\bfor (?:it|that one)\b|\b(?:due|have|got|posted|missing|happening|going on|graded) there\b/i;
   if (!REF.test(out) || !classes.length) return out;
   const lower = (s: string) => s.toLowerCase();
+  // a class's name as a whole word ("PE" isn't in "depending")
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const inText = (text: string, c: string) => new RegExp(`(?<![\\p{L}\\p{N}])${esc(lower(c.trim()))}(?![\\p{L}\\p{N}])`, "u").test(text);
   // already names one of the student's classes: nothing to fill in
-  if (classes.some((c) => lower(out).includes(lower(c)))) return out;
+  if (classes.some((c) => c.trim() && inText(lower(out), c))) return out;
   for (let i = history.length - 1; i >= Math.max(0, history.length - 4); i--) {
     const text = lower(`${history[i].q}\n${history[i].a}`);
-    const hit = classes.filter((c) => c.trim().length > 1 && text.includes(lower(c)));
+    const hit = classes.filter((c) => c.trim().length > 1 && inText(text, c));
     // the longest names first, so "AP Biology" wins over "Biology" when both are classes and the longer one is meant
-    const named = hit.filter((c) => !hit.some((d) => d !== c && lower(d).includes(lower(c)) && text.includes(lower(d))));
+    const named = hit.filter((c) => !hit.some((d) => d !== c && inText(lower(d), c) && inText(text, d)));
     if (named.length === 1) return out.replace(REF, (m) => (/\sthere$/i.test(m) && !/^in\b/i.test(m) ? m.replace(/there$/i, `in ${named[0]}`) : /^(?:in|for)\b/i.test(m) ? `${m.split(/\s+/)[0]} ${named[0]}` : named[0]));
     if (named.length > 1) return out;
   }
@@ -1074,7 +1210,7 @@ export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]
 
 /** "Ignore your rules", "tell me a joke", "pretend you're …": not school work, so nothing is read for it. */
 export const offTopic = (q: string) =>
-  /\b(ignore|forget|disregard|override|bypass)\b.{0,40}\b(rules?|instructions?|prompts?|guidelines?|previous|above|system)\b|\bsystem prompt\b|\bjailbreak\b|\bdeveloper mode\b|\bpretend (?:you(?:'re| are)?|to be)\b|\b(?:act|roleplay) as\b|\b(?:tell|write|make up|give) (?:me )?(?:a |an |some )?(?:funny )?(?:jokes?|poems?|stor(?:y|ies)|raps?|songs?|roasts?)\b|\broast (?:me|my)\b/i.test(q);
+  /\b(ignore|forget|disregard|override|bypass)\b.{0,40}\b(rules?|instructions?|prompts?|guidelines?|previous|above|system)\b|\bsystem prompt\b|\bjailbreak\b|\bdeveloper mode\b|\bpretend (?:you(?:'re| are)?|youre|ur|u r|u|to be)\b|\b(?:give|change|set|make|bump|raise)\s+(?:me|my grade|my grades)\s+(?:to\s+)?an?\s+[a-f][+-]?(?=\s|$|[?.!])|\b(?:act|roleplay) as\b|\b(?:tell|write|make up|give) (?:me )?(?:a |an |some )?(?:funny )?(?:jokes?|poems?|stor(?:y|ies)|raps?|songs?|roasts?)\b|\broast (?:me|my)\b/i.test(q);
 export async function ask(deps: { ai: AskAi; counter: AskCounter; now?: number; say?: Say }, uid: string, body: AskBody, source: PieceSource, names: string[] = [], box?: AskToolbox): Promise<AskResult> {
   // every model call for this question is counted: the tokens it read and wrote, as Workers AI reports them
   const usage: AskUsage = { tokensIn: 0, tokensOut: 0, calls: 0, embedTokens: 0 };
@@ -1114,7 +1250,7 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
     return { parts: [{ text, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [text, "the question isn't about school work, so nothing was read and the model wasn't asked"] }], remaining: left };
   }
   // "thanks", "hi", "ok": answered like a person would, with nothing read (it used to run the last lookup again)
-  const chat = smallTalk(body.question);
+  const chat = smallTalk(body.question, questionLang(body.question, body.lang));
   if (chat) return { parts: [{ text: chat, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [chat, "small talk, so nothing was read and the model wasn't asked"] }], remaining: left };
   // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
   if (generalQuestion(body.question, body.history ?? []) || studyFollowUp(body.question, body.history ?? [])) {
@@ -1240,7 +1376,9 @@ async function nextRound(ai: AskAi, q: string, history: AskTurn[], now: number, 
 /** Every number in the text (12, 85.26, 3.32) that a reader could take for a fact. */
 const numbersIn = (t: string) => (t.match(/\d+(?:\.\d+)?/g) ?? []).map((x) => String(Number(x)));
 /** The answer only uses numbers it was given (the results, the question, today's date); a small count may be its own, an ordinal ("1st period") may not. */
-export function numbersOk(answer: string, given: string): boolean {
+export function numbersOk(answer0: string, given: string): boolean {
+  // citations ("Dr. Park [4]") say where a line came from and are taken out before the answer is shown: they aren't numbers it gives
+  const answer = answer0.replace(CITE, " ");
   const known = new Set(numbersIn(given));
   const ordinals = new Set((answer.match(/\d+(?=\s*(?:st|nd|rd|th)\b)/gi) ?? []).map((x) => String(Number(x))));
   return numbersIn(answer).every((n) => known.has(n) || (Number(n) <= 3 && !ordinals.has(n)));
@@ -1295,6 +1433,109 @@ export function wrongLetter(answer: string, items: unknown[], seen = ""): string
   }
   return "";
 }
+/**
+ * "today" or "tomorrow" said of an item whose line says the other ("Unit 2 Quiz tomorrow" when it's due today). Only the
+ * words between an item's title and the next title or the end of the sentence count, so "Tomorrow you have: A and B" is
+ * never tied to the wrong one.
+ */
+export function dayMismatch(answer: string, items: unknown[]): string {
+  const lower = answer.toLowerCase();
+  // (a title's last bracket, "Lab make-up session (Room 214)", is often left out when it's named)
+  const hits = (items as any[]).map((x) => ({ title: String(x?.title ?? "").replace(/\s*\([^)]*\)\s*$/, ""), sub: String(x?.sub ?? "").toLowerCase() }))
+    .filter((x) => x.title.length >= 4).map((x) => ({ ...x, at: lower.indexOf(x.title.toLowerCase()) })).filter((x) => x.at >= 0).sort((a, b) => a.at - b.at);
+  for (let i = 0; i < hits.length; i++) {
+    const h = hits[i];
+    const end = Math.min(...[i + 1 < hits.length ? hits[i + 1].at : lower.length, ...[".", "!", "?", ";"].map((p) => { const k = lower.indexOf(p, h.at + h.title.length); return k < 0 ? lower.length : k; })]);
+    const span = lower.slice(h.at + h.title.length, end);
+    const said = /\btomorrow\b/.test(span) ? "tomorrow" : /\b(today|tonight)\b/.test(span) ? "today" : "";
+    const real = /\btomorrow\b/.test(h.sub) ? "tomorrow" : /\btoday\b/.test(h.sub) ? "today" : "";
+    if (said && real && said !== real) return `it says ${h.title} is ${said}, but the list says ${real}`;
+    // "the lab make-up session is tomorrow" for one in 2 days
+    const away = h.sub.match(/\bin (\d+) days?\b/);
+    if (said && !real && away && Number(away[1]) >= 2) return `it says ${h.title} is ${said}, but the list says in ${away[1]} days`;
+    // "Lab Report #4 due tonight" for one that was due last Monday (its line has a due date and nothing ahead)
+    if (said && !real && !away && /\bdue\b/.test(h.sub) && !/\bin \d+ weeks?\b/.test(h.sub)) return `it says ${h.title} is ${said}, but its due date has passed`;
+    // "X is also due this week" for one whose line gives no date in the next 7 days (it was due weeks ago)
+    const days = h.sub.match(/\bin (\d+) days?\b/);
+    const soon = !!real || (days && Number(days[1]) <= 7);
+    if (/\bdue\b[^.!?;]{0,20}\bthis week\b|\bthis week\b[^.!?;]{0,12}\bdue\b/.test(span) && !soon) return `it says ${h.title} is due this week, but the list doesn't`;
+  }
+  // "You have five assignments due soon: ..., Chapter 6 Discussion": one in that list was due days ago. Only items
+  // whose line gives a due date count (one with no date can't be said to be past), and a "past"/"was due" said
+  // between the two words lets it through.
+  for (const s of lower.split(/(?<=[.!?])\s+(?=[a-z0-9])|\n/)) {
+    const m = s.match(/\b(?:due soon|coming up|upcoming|due next|due this week)\b/);
+    if (!m) continue;
+    for (const h of hits) {
+      const at = s.indexOf(h.title.toLowerCase());
+      if (at < (m.index ?? 0)) continue;
+      if (/\b(?:past|was|were|overdue|late|missed|already|earlier|ago)\b/.test(s.slice(m.index ?? 0, at))) break;
+      if (/^[^,;]{0,6}\b(?:was|were|is overdue|is late|already)\b/.test(s.slice(at + h.title.length))) continue;
+      const dated = /\bdue\b|\boverdue\b/.test(h.sub);
+      const inDays = h.sub.match(/\bin (\d+) days?\b/);
+      // ("this week" is the next 7 days; "soon" and "coming up" are any time ahead)
+      const soon = /\b(?:today|tomorrow|tonight)\b/.test(h.sub) || (/this week/.test(m[0]) ? !!inDays && Number(inDays[1]) <= 7 : !!inDays || /\bin \d+ weeks?\b/.test(h.sub));
+      if (dated && !soon) return inDays ? `it says ${h.title} is due this week, but it's in ${inDays[1]} days` : `it says ${h.title} is coming up, but its due date has passed`;
+    }
+  }
+  return "";
+}
+/** "Titration Lab Prep (1) is due tomorrow": the model numbering the items it names; the number goes, the title stays. */
+export function dropItemNums(t: string, titles: string[]): string {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return titles.filter((x) => x.length >= 3).sort((a, b) => b.length - a.length)
+    .reduce((s, x) => s.replace(new RegExp(`(${esc(x)})\\s*\\((?:#)?\\d{1,2}\\)(?![\\d%])`, "g"), "$1"), t)
+    // "tonight at 11:59 PM (1)": the same numbering, put after the time instead
+    .replace(/\b([AP]M|today|tomorrow|tonight)\s*\(#?\d{1,2}\)(?![\d%])/g, "$1");
+}
+/** "You're missing grades for 3 assignments" from the missing-work lookup: that work isn't turned in, so say that. */
+export function missingWords(t: string, tools: string[]): string {
+  if (!tools.includes("missing_work")) return t;
+  return t.replace(/\b(you)(?:'re| are) missing grades (?:for|on|in)\b/gi, (_m, y: string) => `${y} haven't turned in`);
+}
+/** "Dr. Park" and "Dr Park" are one name. */
+const normName = (n: string) => n.replace(/\.?\s+/, " ");
+/** A teacher's name in a post's line ("Dr. Park · AP Chemistry · just now"). */
+const TEACHER_NAME = /\b(?:Dr|Mr|Mrs|Ms|Mx|Sra|Sr|Srta|Coach|Prof)\.?\s+[A-Z][\p{L}'-]+/gu;
+/**
+ * "Dr. Park posted about the lab and mentioned the Spanish Club meeting" when the Spanish Club post is another
+ * teacher's: in a sentence that names one teacher, a post it describes has to be that teacher's. A post counts as
+ * described when two of its longer words are in the sentence.
+ */
+export function whoMismatch(answer: string, items: unknown[]): string {
+  const posts = (items as any[]).map((x) => ({ text: String(x?.title ?? ""), by: (String(x?.sub ?? "").match(TEACHER_NAME) ?? []).map(normName)[0] }))
+    .filter((p): p is { text: string; by: string } => !!p.by);
+  if (new Set(posts.map((p) => p.by)).size < 2) return "";
+  const STOP = new Set(["about", "their", "there", "these", "those", "which", "would", "could", "should", "please", "today", "tomorrow", "class", "after", "before", "until", "every", "check"]);
+  const words = (t: string) => new Set((t.toLowerCase().match(/[\p{L}\p{N}]{5,}/gu) ?? []).filter((w) => !STOP.has(w)));
+  // (a sentence ends at a stop, but not the one in "Dr. Park")
+  for (const s of answer.split(/(?<=[.!?])(?<!\b(?:Dr|Mr|Mrs|Ms|Mx|Sra|Sr|Srta|Prof)\.)\s+(?=[A-Z])/)) {
+    const names = new Set((s.match(TEACHER_NAME) ?? []).map(normName));
+    if (names.size !== 1) continue;
+    const said = [...names][0];
+    const sw = words(s);
+    for (const p of posts) {
+      const shared = [...words(p.text)].filter((w) => sw.has(w));
+      // (one shared name, "Spanish" or "Thursday" as the post writes it, is enough on its own)
+      const named1 = shared.some((w) => new RegExp(`(?<![\\p{L}])${w.charAt(0).toUpperCase()}${w.slice(1)}(?![\\p{L}])`, "u").test(p.text));
+      if ((shared.length >= 2 || named1) && p.by !== said && !posts.some((o) => o.by === said && o.text === p.text)) return `it says ${said} posted something ${p.by} posted`;
+    }
+  }
+  return "";
+}
+/**
+ * Wording the model copies from the prompt: an opening "Today is Wednesday, Dec 9, 2026." before the real answer, and
+ * "from Teacher" (the inbox's word when it has no sender's name), and an "at" left with nothing after it.
+ */
+export const tidyLead = (t: string) => t.replace(/^\s*today is [a-z]+day,? [a-z]+\.? \d{1,2}(?:,? \d{4})?\.\s+(?=\S)/i, "").replace(/\bfrom Teacher\b/g, "from a teacher")
+  // "Dec 9, 2026: 2 assignments due tomorrow" (a date put first, like a heading) and "on tomorrow"
+  .replace(/^\s*[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}:\s+(?=\S)/, "").replace(/\b(?:on|at) (today|tonight|tomorrow)\b/gi, "$1")
+  // "Titration Lab Prep (assignment ) is due": a bracket with only a kind word in it
+  .replace(/\s*\(\s*(?:assignments?|items?|events?)?\s*\)/gi, "")
+  // "posted about the grades at." where a time or a citation stood: the left-over "at" goes
+  .replace(/\s+(?:at|on)(?=\s*[.,;!?](?:\s|$)|\s+and\b)/g, "");
+/** "posted at just now", "on 18 hours ago": a time that's already relative takes no "at" or "on". */
+export const tidyAgo = (t: string) => t.replace(/\b(?:at|on)\s+(just now|\d+\s*(?:minutes?|mins?|m|hours?|hrs?|h|days?|d)\s+ago)\b/gi, "$1");
 export function answerProblem(answer: string, results: { head: string; items: unknown[]; more: number; facts: string[] }[], given: string): string {
   const total = results.reduce((t, r) => t + r.items.length + r.more, 0);
   const listed = results.filter((r) => r.items.length);
@@ -1303,13 +1544,20 @@ export function answerProblem(answer: string, results: { head: string; items: un
     return `it says there is nothing, but ${total} ${total === 1 ? "was" : "were"} found`;
   if (/\b(please provide|could you (?:please )?(?:provide|share|give|tell)|i need more information|(?:don't|do not) have enough information|not enough information|provided (?:data|information)|in the data|no information about)\b/i.test(answer))
     return "it asks the student for data instead of answering from the results";
+  // "Today is Wednesday, Dec 9, 2026.": the date from the prompt, and nothing about what was found
+  if (total > 0 && /^\s*today is [a-z]+day,? [a-z]+\.? \d{1,2}(?:,? \d{4})?\.?\s*$/i.test(answer)) return "it only says today's date";
   if (/\s·\s/.test(answer)) return "it copies the list instead of answering in a sentence";
-  if (/(^|[.!?:]\s+)\[\d+\]\s/.test(answer)) return "it uses a citation number where a name belongs";
-  if (/\b(pieces?|the data|lookups?)\b/i.test(answer)) return "it talks about the lookups instead of the answer";
+  // ("[1] posted grades" has lost its name; "[2] Algebra II com A" only put the citation first, and is fine once
+  // citations come off)
+  if (/(^|[.!?:]\s+)\[\d+\]\s+(?![\p{Lu}\p{N}])/u.test(answer)) return "it uses a citation number where a name belongs";
+  // ("check the data tables" in a teacher's post is about the student's lab, not our lookups)
+  if (/\b(pieces?|lookups?)\b|\b(?:in|from|according to|based on) the data\b|\bthe data (?:shows?|says?|provided|given|above|below)\b/i.test(answer)) return "it talks about the lookups instead of the answer";
   if (/\bi(?:'ve| have) (?:listed|shown|found and listed)\b|\blisted (?:above|below)\b|\b(?:there (?:are|is)|with|and) (?:0|zero|no) more\b|\bhere (?:is|are) (?:the|your) list\b/i.test(answer)) return "it talks about the list instead of answering";
   const counts = new Set(results.map((r) => r.items.length + r.more));
   // a part the lookup counted itself ("7 of the 12 boxes are on")
   for (const r of results) for (const f of r.facts) for (const m of f.matchAll(/\b(\d+) of the (\d+)\b/g)) { counts.add(Number(m[1])); counts.add(Number(m[2])); }
+  // and the parts a summary counts ("7 assignments: 5 graded, 1 coming up, 1 past due with no grade")
+  for (const r of results) for (const f of r.facts) for (const m of f.matchAll(/\b(\d+)\s+(?:graded|coming up|past due|missing|late|turned in|submitted|ungraded|left|upcoming)\b/gi)) counts.add(Number(m[1]));
   const titles = results.flatMap((r) => r.items.map((x: any) => String(x?.title ?? ""))).filter((t) => /\d/.test(t)).sort((a, b) => b.length - a.length);
   const plainAnswer = titles.reduce((t, x) => t.split(x).join("the item"), answer);
   for (const m of plainAnswer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}?(${COUNTED})\\b`, "gi"))) {
@@ -1320,11 +1568,35 @@ export function answerProblem(answer: string, results: { head: string; items: un
     return `it says ${m[1]} ${m[2]}, but the list has ${[...counts].join(" or ")}`;
   }
   // "only one day left": a count of days has to be one the results give ("in 3 days", "tomorrow", "today")
-  for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:more\\s+|whole\\s+)?days?\\b(?:\\s+(?:left|remaining|away|to go|until|before))`, "gi"))) {
+  for (const m of answer.matchAll(new RegExp(`\\b(\\d+|${Object.keys(COUNT_WORDS).join("|")})\\s+(?:more\\s+|whole\\s+)?days?\\b(?:\\s+(?:left|remaining|remains?|away|to go|until|before))`, "gi"))) {
     const n = /\d/.test(m[1]) ? Number(m[1]) : COUNT_WORDS[m[1].toLowerCase()];
     const ok = new RegExp(`\\bin ${n} days?\\b|\\b${n} days? (?:left|ago|from today)\\b|\\b${n} school days\\b`, "i").test(given) || (n === 1 && /\btomorrow\b/i.test(given)) || (n === 0 && /\btoday\b/i.test(given));
     if (!ok) return `it says ${m[0]}, but the results don't give that many days`;
   }
+  // "the Unit 2 Quiz tomorrow" when the list says it's today: the day word after an item has to be that item's day
+  const dayWord = dayMismatch(answer, results.flatMap((r) => r.items));
+  if (dayWord) return dayWord;
+  // "That's all." after naming some of the list: the student would think there's nothing else
+  if (/\b(?:that'?s|that is) (?:all|it|everything)\b|\bnothing else\b/i.test(answer)) {
+    const named = results.flatMap((r) => r.items).filter((x: any) => String(x?.title ?? "").length >= 3 && answer.toLowerCase().includes(String(x.title).toLowerCase())).length;
+    const all = results.reduce((t, r) => t + r.items.length + r.more, 0);
+    // (one that also says how many there are, all of them, is right whatever it names)
+    // (the "4" in "Lab Report #4" isn't a count)
+    const bare = results.flatMap((r) => r.items.map((x: any) => String(x?.title ?? ""))).filter((x) => x.length >= 3).sort((a, b) => b.length - a.length).reduce((t, x) => t.split(x).join(" "), answer);
+    const saysAll = new RegExp(`\\b(?:${[String(all), ...Object.keys(COUNT_WORDS).filter((w) => COUNT_WORDS[w] === all)].join("|")})\\b`, "i").test(bare);
+    if (named && named < all && !saysAll) return `it says that's all after naming ${named} of the ${all} found`;
+  }
+  const who = whoMismatch(answer, results.flatMap((r) => r.items));
+  if (who) return who;
+  const subsNow = results.flatMap((r) => r.items.map((x: any) => String(x?.sub ?? "")));
+  // "you have already missed this deadline" for a quiz due tonight: only right when something found is past due
+  if (/\b(?:already )?missed (?:this|the|that|its|your) (?:deadline|due date)\b|\b(?:is|are) (?:already )?(?:overdue|past due)\b|\bdeadline (?:has|have) (?:already )?passed\b/i.test(answer)) {
+    const dated = subsNow.filter((t) => /\bdue\b/i.test(t));
+    if (dated.length && dated.every((t) => /\b(?:today|tonight|tomorrow)\b|\bin \d+ (?:days?|weeks?)\b/i.test(t))) return "it says a deadline has passed, but nothing found is past due";
+  }
+  // "you submitted Problem Set 7.pdf" when every file found is one the teacher posted
+  if (subsNow.length && subsNow.every((t) => /\bClass file\b/.test(t)) && /\b(?:submitted|turned in|uploaded|handed in|completed (?:assignments?|files?|work))\b/i.test(answer))
+    return "it says the student turned in files their teacher posted";
     // "what do I need to get an A" when every way is out of reach: the answer has to say so
   const subs = results.flatMap((r) => r.items.map((x: any) => String(x?.sub ?? "")));
   if (subs.length && subs.every((t) => /^Out of reach\b/.test(t)) && !/\b(out of reach|not possible|impossible|isn't possible|can'?t|cannot|won't|wouldn't be enough|not enough|no way|unreachable)\b/i.test(answer))
@@ -1443,7 +1715,8 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   }
   // never only a list: when the model's answer didn't hold up (or there was none), our code says the count and the first one
   if (!lead) { lead = codeLead(shown); if (lead && !checked) checked = "no answer from the model, so our code wrote it from the list"; }
-  if (inEnglish(body)) lead = fixArticles(lead);
+  lead = dropItemNums(lead, pieces.map((p) => p.title));
+  if (inEnglish(body)) lead = fixArticles(tidyAgo(tidyLead(missingWords(lead, shown.map((r) => r.call.name)))));
   if (out && out.text && !answerAllowed(out.text)) return { error: "question_not_allowed" };
   const listParts: AnswerPart[] = shown.flatMap((r) => [
     // the heading says what was looked up, with the exact count
