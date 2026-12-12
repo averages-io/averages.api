@@ -63,12 +63,13 @@ console.log("the store");
   check("alarm: nothing left behind", s.map.size, 0);
 }
 
+check("Plus: about 100 questions a day (1,000 neurons)", DAILY_NEURONS, 1000);
 console.log("shared across Worker copies (the bug: each copy counted on its own)");
 {
   const { ns } = fakeNamespace();
   const copyA = storeCounter((uid) => ns.get(ns.idFromName(uid)), memoryCounter());
   const copyB = storeCounter((uid) => ns.get(ns.idFromName(uid)), memoryCounter());
-  await copyA.spend("111", DAY1, 15);
+  await copyA.spend("111", DAY1, DAILY_NEURONS - 5);
   check("another copy sees the same count", await copyB.take("111", DAY1), 5);
   await copyB.spend("111", DAY1, 6);
   check("used up on both", [await copyA.take("111", DAY1), await copyB.take("111", DAY1)], [-1, -1]);
@@ -77,7 +78,7 @@ console.log("shared across Worker copies (the bug: each copy counted on its own)
   // the old in-memory counter: what a second copy (or a restarted one) saw
   const oldA = memoryCounter(), oldB = memoryCounter();
   await oldA.spend("111", DAY1, 15);
-  check("old counter: a fresh copy forgot it (shows why it reset)", await oldB.take("111", DAY1), 20);
+  check("old counter: a fresh copy forgot it (shows why it reset)", await oldB.take("111", DAY1), DAILY_NEURONS);
 }
 
 console.log("a store that can't answer");
@@ -87,7 +88,7 @@ console.log("a store that can't answer");
   const c = storeCounter(() => broken, memoryCounter());
   const t = await c.take("111", DAY1), sp = await c.spend("111", DAY1, 4);
   console.error = orig;
-  check("falls back to this copy's own count", [t, sp], [20, { used: 4, left: 16, limit: 20 }]);
+  check("falls back to this copy's own count", [t, sp], [DAILY_NEURONS, { used: 4, left: DAILY_NEURONS - 4, limit: DAILY_NEURONS }]);
   check("logs the event name only", errs.every((e) => e === "ask_usage_unavailable"), true);
 }
 
@@ -105,9 +106,9 @@ console.log("GET /ai/usage reads the shared store");
     return { status: res.status, data: await res.json().catch(() => null) as any };
   };
   const r = await get(env);
-  check("left comes from the store", [r.status, r.data?.left, r.data?.limit], [200, 6, 20]);
+  check("left comes from the store", [r.status, r.data?.left, r.data?.limit], [200, DAILY_NEURONS - 14, DAILY_NEURONS]);
   const r2 = await get({ ...env, ASK_USAGE: undefined });
-  check("no store bound (local): still answers", [r2.status, r2.data?.limit], [200, 20]);
+  check("no store bound (local): still answers", [r2.status, r2.data?.limit], [200, DAILY_NEURONS]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
