@@ -13,6 +13,7 @@ import { adaptHistory, getHistory, submittedFiles, turnInAssignments, type Submi
 import type { Credentials } from "./oauth.ts";
 import { ACCESS_DENIED, readCmd } from "./shellCmd.ts";
 import { subjectClasses } from "./subjects.ts";
+import { mathEval, tidyExpr } from "./askMath.ts";
 
 type Raw = Record<string, any>;
 const DAY = 86_400_000;
@@ -142,8 +143,8 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
     text: { type: "string", description: "The words to look for" }, class: CLASS } },
   today: { description: "Today's date and weekday, and how many days until a date.", properties: {
     until: { type: "string", description: "A date to count to (2026-12-18, Dec 18)" } } },
-  calculate: { description: "Work out arithmetic exactly (+ - * / and parentheses), e.g. averages and percents.", properties: {
-    expression: { type: "string", description: "e.g. (18+15+20)/60*100" } } },
+  calculate: { description: "Work out math exactly: + - * / ^ %, parentheses, sqrt(), gcd(), lcm(), and factor(n) for a whole number's prime factors. Numbers only, no letters (no algebra).", properties: {
+    expression: { type: "string", description: "e.g. (18+15+20)/60*100, sqrt(50), factor(360), gcd(84,126)" } } },
   letter_for: { description: "The letter grade and GPA points for a percent.", properties: { percent: { type: "number" } } },
   ask_back: { description: "Ask the student a short question back, only when the question can't be answered without knowing something (which class, which assignment).", properties: {
     question: { type: "string" } } },
@@ -959,26 +960,10 @@ function neededIn(cats: GCat[], cat: GCat, target: number, pts: number): number 
   return (x / pts) * 100;
 }
 
-/** Arithmetic only: numbers, + - * / %, parentheses. Null when it isn't that. */
+/** A number from the calculator (askMath.ts): arithmetic, powers, square roots, percents, gcd and lcm. Null when it isn't one. */
 export function calc(expr: string): number | null {
-  const src = String(expr ?? "").replace(/×/g, "*").replace(/÷/g, "/").replace(/\s+/g, "");
-  if (!src || src.length > 200 || /[^0-9.+\-*/()%]/.test(src)) return null;
-  let i = 0;
-  const peek = () => src[i];
-  const numb = (): number => {
-    if (peek() === "(") { i++; const v = sum(); if (src[i++] !== ")") throw 0; return v; }
-    if (peek() === "-") { i++; return -numb(); }
-    if (peek() === "+") { i++; return numb(); }
-    const m = /^\d*\.?\d+/.exec(src.slice(i));
-    if (!m) throw 0;
-    i += m[0].length;
-    let v = Number(m[0]);
-    if (peek() === "%") { i++; v /= 100; }
-    return v;
-  };
-  const prod = (): number => { let v = numb(); while (peek() === "*" || peek() === "/") { const op = src[i++]; const r = numb(); v = op === "*" ? v * r : v / r; } return v; };
-  const sum = (): number => { let v = prod(); while (peek() === "+" || peek() === "-") { const op = src[i++]; const r = prod(); v = op === "+" ? v + r : v - r; } return v; };
-  try { const v = sum(); return i === src.length && Number.isFinite(v) ? v : null; } catch { return null; }
+  const r = mathEval(expr);
+  return r.ok ? r.value : null;
 }
 
 /** A date the student wrote ("2026-12-18", "Dec 18", "12/18") as UTC midnight, the next one from today. */
@@ -1066,10 +1051,12 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       return none(name, a, facts.join(" "), facts);
     }
     case "calculate": {
-      const v = calc(String(a.expression ?? ""));
-      if (v === null) return none(name, a, `That isn't arithmetic I can work out: "${plain(a.expression, 80)}".`);
-      const t = `${plain(a.expression, 120)} = ${Math.round(v * 10000) / 10000}`;
-      return none(name, a, t, [t]);
+      // our code says the result, or what it can't work out, as it is: the model doesn't write around it (it made
+      // up a number when told the calculator couldn't do something)
+      const r = mathEval(String(a.expression ?? ""));
+      if (!r.ok) return { ...none(name, a, r.why), answer: r.why };
+      const t = /^factor\(/i.test(tidyExpr(String(a.expression ?? ""))) ? r.text : `${plain(a.expression, 120)} = ${r.text}`;
+      return { ...none(name, a, t, [t]), answer: t };
     }
     case "letter_for": {
       const p = Number(a.percent);

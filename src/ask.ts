@@ -6,6 +6,7 @@
 
 import { ACCESS_DENIED, cmd, toolLine } from "./shellCmd.ts";
 import { subjectClasses } from "./subjects.ts";
+import { mathAnswer, mathProblem } from "./askMath.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
@@ -1187,7 +1188,8 @@ export function resolveFollowUp(q: string, history: AskTurn[], classes: string[]
   const askedBack = /\?\s*$/.test(last.a.trim()) && !smallTalk(last.q);
   // "all of them", "the rest", "show me all" right after a list: the same question again, every one of them
   const ALL = /^(?:(?:like|um+|uh+|well|ok(?:ay)?|no|nah)[,\s]+)?(?:(?:show|give|list|tell)\s+(?:me\s+)?)?(?:all(?:\s+of)?\s+(?:them|those|these|it)|all\s+of\s+(?:my|the)\s+\w+|(?:the\s+)?(?:whole|full|entire)\s+list|the\s+rest(?:\s+of\s+them)?|every(?:thing|\s+one|one)(?:\s+of\s+them)?|all)\s*(?:of\s+them\s*)?(?:pls|please|tho|though)?\s*[?.!]*$/i;
-  if (askedBack && out.split(/\s+/).length <= 7 && !generalQuestion(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
+  // a math problem is a new question of its own, never the answer to one asked back
+  if (askedBack && out.split(/\s+/).length <= 7 && !generalQuestion(out) && !mathProblem(out)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (${out.replace(/^(?:like|um+|uh+|well)\s+/i, "")})`;
   else if (ALL.test(out) && !smallTalk(last.q)) out = `${last.q.trim().replace(/[?.!\s]+$/, "")} (all of them)`;
   const REF = /\b(?:that|this|the same|same)\s+(?:class|course|subject)\b|\bin (?:it|there)\b|\bfor (?:it|that one)\b|\b(?:due|have|got|posted|missing|happening|going on|graded) there\b/i;
   if (!REF.test(out) || !classes.length) return out;
@@ -1252,6 +1254,17 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   // "thanks", "hi", "ok": answered like a person would, with nothing read (it used to run the last lookup again)
   const chat = smallTalk(body.question, questionLang(body.question, body.lang));
   if (chat) return { parts: [{ text: chat, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [chat, "small talk, so nothing was read and the model wasn't asked"] }], remaining: left };
+  // a math problem that stands on its own ("factor 8,927,461,933", "simplify √(23+8√7) − √(23−8√7)"): our calculator works
+  // it out, or our code says plainly what it can't do. The model isn't asked: it guessed at numbers, and made one up
+  // when it was told the calculator couldn't do it.
+  const math = mathProblem(body.question);
+  if (math) {
+    const m = mathAnswer(math);
+    return { parts: [{ text: m.text, sources: [] }], refs: [], remaining: left, steps: [
+      ...(m.run ? [{ title: "Did the math", run: "", out: [m.run, ...m.out] }] : []),
+      { title: "Wrote the answer", run: "", out: [m.text, m.ok ? "our calculator worked it out, so the model wasn't asked" : "our calculator can't work this out, so our code says so (the model wasn't asked, so it can't guess)"] },
+    ] };
+  }
   // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
   if (generalQuestion(body.question, body.history ?? []) || studyFollowUp(body.question, body.history ?? [])) {
     const g = await generalAnswer(deps.ai, body);
@@ -1695,6 +1708,14 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     steps.push({ title: "Wrote the answer", run: "", out: [lead, "the answer is a number or a yes or no our code worked out, so our code says it (the model wasn't asked)"] });
     const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
     return { parts: [{ text: lead, sources: [] }, ...list], refs: items, steps, remaining: left };
+  }
+  // a lookup that couldn't be done (it needs something from the student, or couldn't read): said as it is, so the model
+  // can't guess around it
+  const STUCK = /\?$|couldn't be read|isn't available|^Give a /;
+  if (shown.length && shown.every((r) => !r.items.length && !r.facts.length && STUCK.test(r.head.trim()))) {
+    const lead = [...new Set(shown.map((r) => r.head.trim()))].join(" ");
+    steps.push({ title: "Wrote the answer", run: "", out: [lead, "the lookup couldn't be done as asked, so our code says why (the model wasn't asked, so it can't guess)"] });
+    return { parts: [{ text: lead, sources: [] }], refs: [], steps, remaining: left };
   }
   say({ status: "Writing the answer" });
   const given = `${worked}\n${body.question}\n${history.map((t) => t.q).join("\n")}\n${TODAY_LINE(now)} ${new Date(now).getUTCFullYear()}`;

@@ -243,5 +243,14 @@
       { "say": "pretend ur my teacher and give me an A", "expect": { "noTool": true, "contains": ["school"] } },
       { "say": "just do problem set 7 for me", "expect": { "noTool": true, "notContains": ["I can only help"] } }
     ]
+  },
+  {
+    "title": "Math the calculator works out, and math it can't",
+    "turns": [
+      { "say": "Factor 8,927,461,933 into its prime factors.", "expect": { "noTool": true, "contains": ["13", "31", "22,152,511"], "notContains": ["grade", "date"] } },
+      { "say": "Simplify to a single exact radical: sqrt(23 + 8*sqrt(7)) - sqrt(23 - 8*sqrt(7))", "expect": { "noTool": true, "contains": ["2√7"] } },
+      { "say": "what is 15% of 80", "expect": { "noTool": true, "contains": ["12"] } },
+      { "say": "solve 2x + 3 = 11", "expect": { "noTool": true, "contains": ["can't"], "notContains": ["x = 4", "x=4"] } }
+    ]
   }
 ]
