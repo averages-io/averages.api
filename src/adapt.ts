@@ -702,7 +702,7 @@ export function projectGrade(input: ProjectInput): { predictedPct: number; trend
 }
 
 /**
- * Grade odds (Averages Plus): the rest of the term played out ODDS_RUNS times (1,000: about 1 ms a class). Each coming assignment scores at its
+ * Grade odds (Averages Plus): the rest of the term played out ODDS_RUNS times (1,000: well under 1 ms a class). Each coming assignment scores at its
  * category's rate (with the momentum, as projectGrade) give or take how much that category's scores vary, plus one
  * shared swing per run for a good or bad stretch. Each run is anchored to Schoology's grade the same way. The answer:
  * the middle 80% of where the grade lands (low to high) and the chance of each letter, most likely first (letters
@@ -742,28 +742,34 @@ export function gradeOdds(input: ProjectInput): GradeOdds | null {
   seed ^= Math.round(m.base * 100); seed = Math.imul(seed, 16777619) >>> 0;
   const rand = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const normal = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
-  const keys = new Set([...m.byCat.keys(), ...m.remaining.keys()]);
-  const done = new Map<string, { e: number; p: number }>();
-  for (const k of keys) done.set(k, { e: (m.byCat.get(k) ?? []).reduce((n, g) => n + g.e, 0), p: (m.byCat.get(k) ?? []).reduce((n, g) => n + g.p, 0) });
+  // the runs work on plain arrays, one slot per category (in the same order as before, so the numbers don't change);
+  // each category's rate is worked out once, not once per score (that made the odds about 4 ms a class)
+  const keys = [...new Set([...m.byCat.keys(), ...m.remaining.keys()])];
+  const K = keys.length, slot = new Map(keys.map((k, i) => [k, i] as [string, number]));
+  const doneE = new Float64Array(K), doneP = new Float64Array(K), weight = new Float64Array(K);
+  keys.forEach((k, i) => { const list = m.byCat.get(k) ?? []; doneE[i] = list.reduce((n, g) => n + g.e, 0); doneP[i] = list.reduce((n, g) => n + g.p, 0); weight[i] = m.cats.get(k) ?? 0; });
+  const cK = Int32Array.from(coming, (c) => slot.get(c.k)!), cP = Float64Array.from(coming, (c) => c.p);
+  const cRate = Float64Array.from(coming, (c) => m.rate(c.k)), cSpread = Float64Array.from(coming, (c) => spread.get(c.k) ?? all);
+  const addE = new Float64Array(K), addP = new Float64Array(K);
   const runs: number[] = [];
   for (let r = 0; r < ODDS_RUNS; r++) {
     const swing = normal() * all * 0.5;   // a good or bad stretch moves every coming score together
-    const add = new Map<string, { e: number; p: number }>();
-    for (const c of coming) {
-      const score = Math.max(0, Math.min(1.1, m.rate(c.k) + swing + normal() * (spread.get(c.k) ?? all)));
-      const a = add.get(c.k) ?? { e: 0, p: 0 }; a.e += score * c.p; a.p += c.p; add.set(c.k, a);
+    addE.fill(0); addP.fill(0);
+    for (let i = 0; i < cK.length; i++) {
+      const score = Math.max(0, Math.min(1.1, cRate[i] + swing + normal() * cSpread[i]));
+      addE[cK[i]] += score * cP[i]; addP[cK[i]] += cP[i];
     }
     let g: number | null;
     if (!m.weighted) {
       let e = 0, p = 0;
-      for (const k of keys) { const d = done.get(k)!, a = add.get(k); e += d.e + (a?.e ?? 0); p += d.p + (a?.p ?? 0); }
+      for (let k = 0; k < K; k++) { e += doneE[k] + addE[k]; p += doneP[k] + addP[k]; }
       g = p > 0 ? e / p : null;
     } else {
       let sum = 0, wsum = 0;
-      for (const k of keys) {
-        const w = m.cats.get(k) ?? 0;
+      for (let k = 0; k < K; k++) {
+        const w = weight[k];
         if (!(w > 0)) continue;
-        const d = done.get(k)!, a = add.get(k), e = d.e + (a?.e ?? 0), p = d.p + (a?.p ?? 0);
+        const e = doneE[k] + addE[k], p = doneP[k] + addP[k];
         if (p <= 0) continue;
         sum += w * (e / p); wsum += w;
       }
