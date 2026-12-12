@@ -169,7 +169,7 @@ import {
 import { canvaExportRoutes, contentDisposition } from "./canvaExport.ts";
 import { aiSearchCheck, downNow, healthMessage, healthStore, HEALTH_SERVICES, nextRecord, readHealth, runChecks, type HealthAnswer } from "./health.ts";
 import { capStream, DRIVE_FILE_ID_RE, DriveExportError, isDriveExportType, openDriveExport } from "./driveExport.ts";
-import { appFolder, canvaFolderRoutes, moveItem } from "./canvaFolders.ts";
+import { appFolder, canvaFolderRoutes, moveItem, CONTINUATION_RE } from "./canvaFolders.ts";
 import { answerUnlessSame, FP_HEADER } from "./fingerprint.ts";
 import { cleanStreak, deleteStreak, loadStreak, saveStreak, type StreakStoreLike } from "./streak.ts";
 import { parseSaveFile } from "./canvaSave.ts";
@@ -2993,7 +2993,7 @@ app.get("/canva/designs", requireSession, async (c) => {
   const session = c.get("session");
   c.header("Cache-Control", "private, no-store"); // thumbnails expire after 15 minutes
   const continuation = c.req.query("continuation");
-  if (continuation !== undefined && !/^[A-Za-z0-9_\-=.~+/]{1,512}$/.test(continuation)) {
+  if (continuation !== undefined && !CONTINUATION_RE.test(continuation)) {
     return c.json({ error: "bad_request" }, 400);
   }
   try {

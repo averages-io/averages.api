@@ -32,7 +32,8 @@ type C = Context<FolderEnv>;
 export const FOLDER_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;
 /** Designs and folders: the ids moved. */
 export const ITEM_ID_RE = /^[A-Za-z0-9_-]{1,50}$/;
-const CONTINUATION_RE = /^[A-Za-z0-9_\-=.~+/:]{1,1024}$/;
+/** Canva's "next page" token, as it's passed back to Canva (its tokens use colons between parts). */
+export const CONTINUATION_RE = /^[A-Za-z0-9_\-=.~+/:]{1,1024}$/;
 
 /** A folder name as Canva takes it: 1 to 255 characters, no line breaks or control characters. */
 export function cleanFolderName(value: unknown): string | null {
