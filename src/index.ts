@@ -99,6 +99,7 @@ import {
   updateSyncRecord,
   kvFromSyncStore,
   type KVLike,
+  type SyncRecord,
 } from "./sync.ts";
 import { cloudConfig } from "./cloud.ts";
 import { CLOUD_APPS, cloudConfigured, isCloudApp, statusForCloudCode, type CloudApp } from "./cloudConnect.ts";
@@ -1019,7 +1020,7 @@ app.put("/sync/settings", requireSession, async (c) => {
   // Incognito stores nothing on our servers. (DELETE stays allowed: deleting is always fine.)
   if (isIncognito(session)) return c.json({ error: "incognito_mode" }, 403);
 
-  let body: { settings?: unknown };
+  let body: { settings?: unknown; base?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -1028,6 +1029,10 @@ app.put("/sync/settings", requireSession, async (c) => {
   if (body.settings === undefined) {
     return c.json({ error: "missing_settings" }, 400);
   }
+  // The copy this device last had (its settingsUpdatedAt). When another device saved since, nothing is written:
+  // 409 with the account's copy, and the device puts its own changes on top of that one and sends again. A device
+  // with an old copy can't write over newer settings that way. Without base (older pages), it's saved as before.
+  const base = typeof body.base === "string" ? body.base.slice(0, 64) : null;
 
   /**
    * Bound what one account can park in KV.
@@ -1057,7 +1062,13 @@ app.put("/sync/settings", requireSession, async (c) => {
   // The seen notifications live beside the settings (sync.ts): a settings save keeps them as they are.
   const kv = syncKV(c.env, session.uid, c.req.url);
   const incoming = body.settings as any;
+  let stale: SyncRecord | null = null;
   const record = await updateSyncRecord(kv, session.uid, (before) => {
+    stale = null;
+    if (base !== null && before.settings != null && before.settingsUpdatedAt && before.settingsUpdatedAt !== base) {
+      stale = before;
+      return before;
+    }
     // The school calendar dates the student added: a device that has never had them (a new one, or a
     // page that doesn't handle them) sends settings without the field, and that keeps the account's list as it is.
     // A device that has them sends the field, an empty list included, and that's the list.
@@ -1082,6 +1093,10 @@ app.put("/sync/settings", requireSession, async (c) => {
       settingsUpdatedAt: now,
     };
   });
+  if (stale) {
+    const s = stale as SyncRecord;
+    return c.json({ error: "stale", settings: s.settings, settingsUpdatedAt: s.settingsUpdatedAt }, 409);
+  }
   return c.json(record);
 });
 

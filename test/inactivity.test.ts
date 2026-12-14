@@ -594,6 +594,24 @@ section("the one-time start for students from before");
   check("then their data is deleted", [sync.storageOf("4001").data.size, sync.storageOf("4002").data.size, media.data.has("u/4003/photo"), emails.has("4004")], [0, 0, false, false]);
 }
 
+// Sync across devices: a save from an old copy (base) doesn't write over a newer one
+{
+  const uid = "5150", ck = await cookieFor(uid);
+  const a = await call("/sync/settings", { method: "PUT", json: { settings: { settingsOptions: { x: 1 } } }, cookie: ck });
+  const stampA = a.data.settingsUpdatedAt;
+  await new Promise((r) => setTimeout(r, 3));
+  const b = await call("/sync/settings", { method: "PUT", json: { settings: { settingsOptions: { x: 2 } }, base: stampA }, cookie: ck });
+  check("a save from the account's own copy: saved", [b.status, b.data.settings.settingsOptions.x, b.data.settingsUpdatedAt !== stampA], [200, 2, true]);
+  const old = await call("/sync/settings", { method: "PUT", json: { settings: { settingsOptions: { x: 0 } }, base: stampA }, cookie: ck });
+  check("a save from an old copy: 409 with the account's copy, nothing written", [old.status, old.data.error, old.data.settings.settingsOptions.x, old.data.settingsUpdatedAt], [409, "stale", 2, b.data.settingsUpdatedAt]);
+  const now = await call("/sync/settings", { cookie: ck });
+  check("...the account's copy is unchanged", [now.data.settings.settingsOptions.x, now.data.settingsUpdatedAt], [2, b.data.settingsUpdatedAt]);
+  const noBase = await call("/sync/settings", { method: "PUT", json: { settings: { settingsOptions: { x: 3 } } }, cookie: ck });
+  check("no base (older pages): saved as before", [noBase.status, noBase.data.settings.settingsOptions.x], [200, 3]);
+  const fresh = await call("/sync/settings", { method: "PUT", json: { settings: { settingsOptions: { y: 1 } }, base: "" }, cookie: await cookieFor("5151") });
+  check("an account with no copy yet: any base saves", [fresh.status, fresh.data.settings.settingsOptions.y], [200, 1]);
+}
+
 Date.now = realNow;
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
