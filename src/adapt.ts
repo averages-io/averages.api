@@ -1059,6 +1059,8 @@ export interface CourseFile {
   at: number;
   /** Schoology has a PDF copy to preview it with (GET /data/attachment?as=pdf). Only sent when true. */
   preview?: true;
+  /** Its first page's pass for GET /data/preview (sealed: the download address inside isn't readable). Only for files that have one. */
+  t?: string;
 }
 
 export const MAX_COURSE_FILES = 1000;
@@ -1088,6 +1090,32 @@ export function attachedFiles(raw: Raw): { id: string; name: string; ext: string
       return { id: String(f?.id ?? ""), name, ext, size: num(f?.filesize) ?? 0, at, ...(pdfPreviewPath(f) ? { preview: true as const } : {}) };
     })
     .filter((f) => /^\d{1,20}$/.test(f.id));
+}
+
+/** Biggest file whose first page is drawn (GET /data/preview): bigger ones show their file type's icon. */
+export const PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+/**
+ * Where each class file's first page can be drawn from (Worker only, never sent as it is): a PDF's own file, or
+ * Schoology's PDF copy of another kind. Keyed "<kind>:<parent>:<file id>", like the Files list's items. Files over
+ * PREVIEW_MAX_BYTES are left out.
+ */
+export function previewSources(bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }>): Map<string, { path: string; size: number }> {
+  const out = new Map<string, { path: string; size: number }>();
+  for (const lists of Object.values(bySection)) {
+    for (const [kind, list] of [["document", lists.documents ?? []], ["assignment", lists.assignments ?? []]] as const) {
+      for (const item of list) {
+        const parent = String(item?.id ?? "");
+        if (!/^\d{1,20}$/.test(parent)) continue;
+        for (const f of nestedList(item?.attachments?.files, "file")) {
+          const id = String(f?.id ?? ""), size = num(f?.filesize) ?? 0;
+          if (!/^\d{1,20}$/.test(id) || size > PREVIEW_MAX_BYTES) continue;
+          const path = fileNameOf(f).ext === "pdf" ? String(f?.download_path ?? "") : pdfPreviewPath(f);
+          if (/^https:\/\/api\.schoology\.com\//.test(path)) out.set(`${kind}:${parent}:${id}`, { path, size });
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**

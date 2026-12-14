@@ -217,6 +217,24 @@ console.log("\nassignment, attachments, files");
   const lab = data.files.find((f: any) => f.id === "7400000001");
   check("an attachment's entry", [lab.name, lab.ext, lab.course, lab.kind, lab.parent, lab.parentTitle], ["Lab Report #4 Instructions.pdf", "pdf", CHEM, "assignment", LAB4, "Lab Report #4"]);
 }
+{
+  // first-page pictures: a pass in the Files list, one read to draw it, its own rate limit
+  const { data } = await call("/data/files", { cookie });
+  const lab = data.files.find((f: any) => f.id === "7400000001"), png = data.files.find((f: any) => f.id === "7400000002");
+  check("a PDF gets a preview pass; a picture doesn't", [typeof lab.t, lab.t.length > 40, png.t], ["string", true, undefined]);
+  check("the pass doesn't show where the file is", [lab.t.includes("sandbox"), lab.t.includes("attachment")], [false, false]);
+  const before = outgoing.length;
+  const r = await call(`/data/preview?t=${encodeURIComponent(lab.t)}`, { cookie });
+  const head = new TextDecoder().decode((await r.res.arrayBuffer()).slice(0, 8));
+  check("the preview: inline PDF bytes", [r.res.status, r.res.headers.get("Content-Type"), r.res.headers.get("Content-Disposition")?.startsWith("inline;"), head.startsWith("%PDF")], [200, "application/pdf", true, true]);
+  check("nothing went to the network", outgoing.length, before);
+  const bad = await call(`/data/preview?t=${encodeURIComponent(lab.t.slice(0, -4) + "AAAA")}`, { cookie });
+  check("a changed pass: refused", bad.res.status, 403);
+  const none = await call(`/data/preview?t=`, { cookie });
+  check("no pass: 400", none.res.status, 400);
+  const out = await call(`/data/preview?t=${encodeURIComponent(lab.t)}`, {});
+  check("signed out: 401", out.res.status, 401);
+}
 
 console.log("\nper-page extras");
 {

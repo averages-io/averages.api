@@ -52,11 +52,13 @@ check("the numbers", Object.values(RATE_RULES).map((r) => [r.name, r.limit, r.wi
   ["ask", 10, 60000, "student"],
   ["csp", 30, 60000, "ip"],
   ["links", 60, 60000, "student"],
+  ["previews", 120, 60000, "student"],
 ]);
 check("onboarding's email codes too (2026-11-06)", [name("POST", "/email/code"), name("POST", "/email/verify")], ["emailCode", "emailVerify"]);
 check("Advanced translation's server fallback has its own limit", name("POST", "/translate"), "translate");
 check("Ask A.I. has its own limit", name("POST", "/ai/ask"), "ask");
 check("2026-11-23 sweep: link previews and the email check are limited", [name("GET", "/links/preview"), name("GET", "/links/image"), name("POST", "/email/check")], ["links", "links", "data"]);
+check("file pictures have their own lane; opening a file is still data", [name("GET", "/data/preview"), name("GET", "/data/attachment"), name("GET", "/data/previews")], ["previews", "data", "data"]);
 
 console.log("\nsliding window");
 {

@@ -56,6 +56,8 @@ import {
   freshenUpdated,
   assignmentTypesSeen,
   adaptCourseFiles,
+  previewSources,
+  PREVIEW_MAX_BYTES,
   adaptCourses,
   adaptMessages,
   adaptRecentGrades,
@@ -2432,9 +2434,50 @@ app.get("/data/files", async (c) => {
     const folders: { id: string; title: string; color: string; course: string }[] = [];
     await Promise.all(Array.from({ length: Math.min(4, courses.length) }, worker));
     const { files, partial } = adaptCourseFiles(bySection);
+    // each file whose first page can be drawn gets a pass for it, so drawing it is one Schoology request (GET /data/preview)
+    const sources = previewSources(bySection);
+    if (c.env.SESSION_SECRET) await Promise.all(files.map(async (f) => {
+      const src = sources.get(`${f.kind}:${f.parent}:${f.id}`);
+      if (src) f.t = await sealValue({ u: session.uid, p: src.path, z: src.size }, c.env.SESSION_SECRET, PREVIEW_PURPOSE, PREVIEW_PASS_SECONDS);
+    }));
     return c.json({ courses, files, folders, partial });
   } catch (error) {
     if (error instanceof SchoologyError) return c.json({ error: "schoology_error", status: error.status }, 502);
+    return c.json({ error: "unexpected_error" }, 500);
+  }
+});
+
+/** A file preview pass (GET /data/files hands them out): whose it is, the PDF to read, its size. Lasts 6 hours. */
+const PREVIEW_PURPOSE = "file-preview";
+const PREVIEW_PASS_SECONDS = 6 * 60 * 60;
+
+/**
+ * A class file's first page, to draw its little picture: the PDF its pass names (the file itself, or Schoology's PDF
+ * copy of it), read straight from Schoology. One request, not two: the pass already says where the file is, so its
+ * assignment or document isn't read again. Its own rate limit ("previews"), so pictures never use up the one grades and
+ * assignments need. When Schoology says to slow down, the app is told how long to wait (Retry-After).
+ */
+app.get("/data/preview", async (c) => {
+  const session = await sessionFrom(c);
+  if (!session) return c.json({ error: "not_authenticated" }, 401);
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  c.header("Cache-Control", "private, no-store");
+  const token = c.req.query("t") ?? "";
+  if (!token || token.length > 2000 || !c.env.SESSION_SECRET) return c.json({ error: "bad_request" }, 400);
+  const pass = await openValue(token, c.env.SESSION_SECRET, PREVIEW_PURPOSE) as { u?: unknown; p?: unknown; z?: unknown } | null;
+  if (!pass || pass.u !== session.uid || typeof pass.p !== "string") return c.json({ error: "bad_pass" }, 403);
+  if (Number(pass.z) > PREVIEW_MAX_BYTES) return c.json({ error: "too_big" }, 413);
+  try {
+    const upstream = await openAttachment(pass.p, session);
+    return viewResponse(upstream, "preview.pdf") ?? c.json({ error: "no_preview" }, 404);
+  } catch (error) {
+    if (error instanceof SchoologyError) {
+      if (error.status === 429) {
+        const wait = Math.max(1, Math.min(120, Math.ceil((error.retryAfterMs ?? 10000) / 1000)));
+        return c.json({ error: "schoology_busy" }, 429, { "Retry-After": String(wait) });
+      }
+      return c.json({ error: "schoology_error", status: error.status }, 502);
+    }
     return c.json({ error: "unexpected_error" }, 500);
   }
 });

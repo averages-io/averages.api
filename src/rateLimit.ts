@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "csp";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "previews" | "csp";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -39,6 +39,9 @@ export const RATE_RULES: Record<RateRule["name"], RateRule> = {
   // the app's CSP reports (POST /csp-report): no session, so per address; a page with many violations sends a burst
   csp: { name: "csp", limit: 30, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_SIGNIN" },
   links: { name: "links", limit: 60, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_LINKS" },
+  // files' first-page pictures (GET /data/preview): one Schoology request each, kept apart from "data" so scrolling
+  // the Files page never uses up what grades and assignments need. The app draws them one at a time.
+  previews: { name: "previews", limit: 120, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_PREVIEW" },
 };
 
 function under(path: string, prefix: string): boolean {
@@ -63,6 +66,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (path === "/auth/me" || under(path, "/sync")) return RATE_RULES.data;
   if (under(path, "/messages")) return method === "POST" ? RATE_RULES.send : RATE_RULES.data;
   if (method === "POST" && path === "/data/join") return RATE_RULES.send;
+  if (method === "GET" && path === "/data/preview") return RATE_RULES.previews;
   if (under(path, "/data")) return RATE_RULES.data;
   if (under(path, "/account")) return method === "GET" ? RATE_RULES.data : RATE_RULES.send;
   if (under(path, "/submit")) return RATE_RULES.submit;

@@ -589,7 +589,10 @@ export async function openAttachment(downloadPath: string, creds: Credentials): 
     res = await get(url);
   }
   if (!res.ok) {
-    throw new SchoologyError(`Schoology returned ${res.status} for an attachment`, res.status);
+    const err = new SchoologyError(`Schoology returned ${res.status} for an attachment`, res.status);
+    // how long Schoology said to wait, for the app's file pictures (GET /data/preview passes it on)
+    if (res.status === 429) err.retryAfterMs = retryAfterMs(res.headers.get("Retry-After"));
+    throw err;
   }
   return res;
 }
