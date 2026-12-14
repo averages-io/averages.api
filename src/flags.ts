@@ -34,10 +34,15 @@ export const DEFAULTS = {
   // Off = only the Averages.io school (same list as server-translate); on = every student. Turn on in Flagship,
   // or with FEATURES_ON="ai-ask". Stays off until the privacy policy and App Center listing are updated.
   "ai-ask": false,
+  // Read-only tools for A.I. agents in the student's own browser (Chrome's WebMCP, the app's averages-webmcp.js):
+  // what's due, grades, categories, files and more, answered from what the page already loaded. Off = only the
+  // Averages.io school (same list as server-translate); on = every student. Never in Incognito. Turn on in Flagship,
+  // or with FEATURES_ON="webmcp". Stays off until the privacy policy says agents see what the student sees.
+  webmcp: false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
-export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "ai-ask", "windowed-themes"];
+export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "ai-ask", "windowed-themes", "webmcp"];
 
 export type FeatureKey = keyof typeof DEFAULTS;
 export type Features = Record<FeatureKey, boolean>;
