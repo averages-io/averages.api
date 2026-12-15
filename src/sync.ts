@@ -188,6 +188,19 @@ export function withoutSyncFlag(settings: unknown): unknown {
   return { ...(settings as object), settingsOptions: rest };
 }
 
+/**
+ * Windowed's old uploaded backgrounds are gone (its themes replaced them): a copy's `appearance.background` is dropped
+ * when read and when saved, and PUT /sync/settings deletes the picture itself (index.ts). The other appearance fields
+ * (accent, theme, bubblyBg) stay.
+ */
+export function withoutOldBackground(settings: unknown): unknown {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return settings;
+  const a = (settings as { appearance?: unknown }).appearance;
+  if (!a || typeof a !== "object" || Array.isArray(a) || !("background" in a)) return settings;
+  const { background: _drop, ...rest } = a as Record<string, unknown>;
+  return { ...(settings as object), appearance: rest };
+}
+
 function readRecord(raw: unknown): SyncRecord {
   if (!raw || typeof raw !== "object") return emptyRecord();
   const record = raw as Partial<SyncRecord>;
@@ -195,7 +208,7 @@ function readRecord(raw: unknown): SyncRecord {
   // `gpaHistory` (see the top of this file) is left behind, so the next save
   // writes the record without it.
   return {
-    settings: withoutSyncFlag(record.settings ?? null),
+    settings: withoutOldBackground(withoutSyncFlag(record.settings ?? null)),
     updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : "",
     // Missing on any record written before this field existed — that's the
     // exact "old, untimestamped record" case settings.html's pull logic
@@ -217,7 +230,7 @@ export async function saveSyncRecord(
 /** Exactly these fields, whatever else the object passed in carries. */
 function cleanRecord(record: SyncRecord): SyncRecord {
   const seen = cleanSeen(record.seen), kept = pruneSeen(seen, seenDays(seen, record.seenAt));
-  return { settings: withoutSyncFlag(record.settings), updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
+  return { settings: withoutOldBackground(withoutSyncFlag(record.settings)), updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
 }
 
 /**

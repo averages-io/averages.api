@@ -1,19 +1,20 @@
-// Profile photos and uploaded backgrounds in R2.
+// Profile photos in R2. (Windowed's uploaded backgrounds were removed: see LEGACY_KINDS.)
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { isDemoSession, isIncognitoSession, type SessionData } from "./session.ts";
 
-export const MEDIA_KINDS = ["photo", "background"] as const;
+export const MEDIA_KINDS = ["photo"] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
+/** Kinds that can no longer be saved or read, only deleted: what's left of them goes (DELETE /media/:kind). */
+export const LEGACY_KINDS = ["background"] as const;
+/** Where a legacy picture was kept. */
+export function legacyKey(uid: string, kind: (typeof LEGACY_KINDS)[number]): string {
+  return `u/${uid}/${kind}`;
+}
 
-/**
- * Size caps. The photo is a 256 px square from the app (20 to 40 KB), but an
- * animated GIF goes up untouched, so it gets room. Backgrounds are the app's
- * 1600 px crops, a few hundred KB.
- */
+/** Size cap. The photo is a 256 px square from the app (20 to 40 KB), but an animated GIF goes up untouched, so it gets room. */
 export const MAX_MEDIA_BYTES: Record<MediaKind, number> = {
   photo: 1024 * 1024,
-  background: 4 * 1024 * 1024,
 };
 
 /**
@@ -463,13 +464,13 @@ export function mediaRoutes(deps: MediaDeps) {
     c.header("Cache-Control", "private, no-store");
     const blocked = deps.fromOurApp(c);
     if (blocked) return blocked;
-    if (!isMediaKind(kind)) return c.json({ error: "unknown_kind" }, 404);
+    if (!isMediaKind(kind) && !(LEGACY_KINDS as readonly string[]).includes(kind)) return c.json({ error: "unknown_kind" }, 404);
     const session = c.get("session");
     if (isDemoSession(session)) return c.json({ error: "not_available_in_demo" }, 403);
     // Allowed in Incognito, like DELETE /sync/settings: deleting is always fine.
     if (!c.env.MEDIA) return c.json({ ok: true });
     try {
-      await c.env.MEDIA.delete(mediaKey(session.uid, kind));
+      await c.env.MEDIA.delete(isMediaKind(kind) ? mediaKey(session.uid, kind) : legacyKey(session.uid, kind as (typeof LEGACY_KINDS)[number]));
       if (kind === "photo") await photoChanged(c.env.MEDIA, session.uid);
     } catch (err) {
       console.error("media_delete_failed", err);

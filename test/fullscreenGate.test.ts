@@ -83,8 +83,8 @@ async function wt(env: any, session?: any) {
   const res = await worker.fetch(new Request("https://api.averages.io/config/features", { headers }), env, CTX);
   return (await res.json() as any).features["windowed-themes"];
 }
-check("windowed-themes off: another school no, the Averages.io school yes", [await wt(PUB, school("14", "exampleusd.schoology.com")), await wt(PUB, school("15", "app.schoology.com"))], [false, true]);
-check("windowed-themes on: every school", await wt({ ...PUB, FEATURES_ON: "windowed-themes" }, school("16", "exampleusd.schoology.com")), true);
+check("windowed-themes: on for every school by default (2026-12-15)", [await wt(PUB, school("14", "exampleusd.schoology.com")), await wt(PUB, school("15", "app.schoology.com"))], [true, true]);
+check("windowed-themes off: off for everyone, the Averages.io school too", [await wt({ ...PUB, FEATURES_OFF: "windowed-themes" }, school("16", "exampleusd.schoology.com")), await wt({ ...PUB, FEATURES_OFF: "windowed-themes" }, school("17", "app.schoology.com"))], [false, false]);
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);

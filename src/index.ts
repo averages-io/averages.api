@@ -157,7 +157,7 @@ import { pushConfigured } from "./pushStore.ts";
 import { forgetPush, pushRoutes } from "./push.ts";
 import { submitRoutes } from "./submitRoutes.ts";
 import { commentsRoutes } from "./comments.ts";
-import { addSharedPhotos, deleteAllMedia, mediaRoutes, syncShareSections, type MediaBucket } from "./media.ts";
+import { addSharedPhotos, deleteAllMedia, legacyKey, mediaRoutes, syncShareSections, type MediaBucket } from "./media.ts";
 import {
   adaptHistory,
   findSubmittedFile,
@@ -1105,6 +1105,10 @@ app.put("/sync/settings", requireSession, async (c) => {
     const s = stale as SyncRecord;
     return c.json({ error: "stale", settings: s.settings, settingsUpdatedAt: s.settingsUpdatedAt }, 409);
   }
+  // Windowed's old uploaded background (removed: its themes replaced it): the copy no longer points to it
+  // (sync.ts withoutOldBackground), and the picture goes with the student's next save. R2 deletes cost nothing.
+  const media = (c.env as { MEDIA?: MediaBucket }).MEDIA;
+  if (media) c.executionCtx.waitUntil(media.delete(legacyKey(session.uid, "background")).catch(() => {}));
   return c.json(record);
 });
 
@@ -1696,7 +1700,7 @@ app.delete("/sync/settings", requireSession, async (c) => {
     return c.json({ error: "not_available_in_demo" }, 403);
   }
   await deleteSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid);
-  // The profile photo and background in R2 (src/media.ts) are Sync data too.
+  // The profile photo in R2 (src/media.ts) is Sync data too (and any old background left there).
   await deleteAllMedia(c.env.MEDIA as unknown as MediaBucket | undefined, session.uid);
   return c.json({ ok: true });
 });
@@ -3506,7 +3510,7 @@ app.route("/calendar", calendarRoutes({ requireSession, fromOurApp: notFromOurAp
   return st ? st.calendarDates ?? [] : [];
 } }) as any);
 
-/** Profile photo and background for Sync Across Devices, in R2 (src/media.ts). */
+/** The profile photo for Sync Across Devices, in R2 (src/media.ts). */
 app.route("/media", mediaRoutes({
   requireSession,
   fromOurApp: notFromOurApp,

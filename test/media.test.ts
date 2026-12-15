@@ -1,4 +1,4 @@
-// Profile photo and background in R2, through the real Worker routes with an in-memory bucket.
+// Profile photo in R2 (and what's left of Windowed's old backgrounds), through the real Worker routes with an in-memory bucket.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/media.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
@@ -131,8 +131,11 @@ console.log("\nputting and getting");
   check("another student can't see it: their own (empty) photo is 404", [res.status, (await json(res))?.error], [404, "not_found"]);
 }
 {
+  // Windowed's uploaded backgrounds are gone (its themes replaced them): nothing new can go up or come back
   const res = await call("PUT", "/media/background", { cookie: alice, body: WEBP, type: "image/webp" });
-  check("PUT background (WebP)", [res.status, MEDIA.objects.get("u/1001/background")?.type], [200, "image/webp"]);
+  check("PUT background: no longer a kind (404)", [res.status, MEDIA.objects.has("u/1001/background")], [404, false]);
+  MEDIA.objects.set("u/1001/background", { bytes: JPEG.slice(), type: "image/jpeg", etag: "old1" });   // one saved before they went
+  check("GET an old background: 404", (await call("GET", "/media/background", { cookie: alice })).status, 404);
   const gif = await call("PUT", "/media/photo", { cookie: bob, body: GIF, type: "image/gif" });
   check("an animated GIF photo goes up as it is", [gif.status, MEDIA.objects.get("u/1002/photo")?.type], [200, "image/gif"]);
 }
@@ -155,8 +158,6 @@ console.log("\nphotos are kept small");
   check("PUT a 160 KB photo: 413 too_large", [res.status, (await json(res))?.maxBytes], [413, 150 * 1024]);
   res = await call("PUT", "/media/photo", { cookie: bob, body: WEBP_LOSSY, type: "image/webp" });
   check("PUT the app's small WebP: 200", res.status, 200);
-  res = await call("PUT", "/media/background", { cookie: bob, body: wide, type: "image/png" });
-  check("backgrounds keep their own rules (a 600 px one is fine)", res.status, 200);
 }
 
 console.log("\nrefusals");
@@ -168,11 +169,6 @@ console.log("\nrefusals");
   const big = new Uint8Array(2 * 1024 * 1024 + 1); big.set(PNG);
   const tooBig = await call("PUT", "/media/photo", { cookie: alice, body: big, type: "image/png" });
   check("photo over 2 MB refused (413)", [tooBig.status, (await json(tooBig))?.error], [413, "too_large"]);
-  const bigBg = new Uint8Array(4 * 1024 * 1024 + 1); bigBg.set(JPEG);
-  const tooBigBg = await call("PUT", "/media/background", { cookie: alice, body: bigBg, type: "image/jpeg" });
-  check("background over 4 MB refused (413)", tooBigBg.status, 413);
-  const okBg = new Uint8Array(3 * 1024 * 1024); okBg.set(JPEG);
-  check("a 3 MB background is fine", (await call("PUT", "/media/background", { cookie: alice, body: okBg, type: "image/jpeg" })).status, 200);
   const kind = await call("PUT", "/media/avatar", { cookie: alice, body: PNG, type: "image/png" });
   check("unknown kind: 404", [kind.status, (await json(kind))?.error], [404, "unknown_kind"]);
   const none = await call("PUT", "/media/photo", { body: PNG, type: "image/png" });
@@ -197,14 +193,14 @@ console.log("\nrefusals");
 console.log("\ndeleting");
 {
   const del = await call("DELETE", "/media/background", { cookie: alice });
-  check("DELETE background", [del.status, MEDIA.objects.has("u/1001/background"), MEDIA.objects.has("u/1001/photo")], [200, false, true]);
+  check("DELETE an old background still works", [del.status, MEDIA.objects.has("u/1001/background"), MEDIA.objects.has("u/1001/photo")], [200, false, true]);
   const again = await call("DELETE", "/media/background", { cookie: alice });
   check("deleting what isn't there is fine", again.status, 200);
   const inc = await call("DELETE", "/media/photo", { cookie: kid });
   check("Incognito may delete", inc.status, 200);
 }
 {
-  await call("PUT", "/media/background", { cookie: alice, body: JPEG, type: "image/jpeg" });
+  MEDIA.objects.set("u/1001/background", { bytes: JPEG.slice(), type: "image/jpeg", etag: "old2" });
   await call("PUT", "/media/photo", { cookie: bob, body: PNG, type: "image/png" });
   const off = await call("DELETE", "/sync/settings", { cookie: alice });
   check("turning Sync off deletes all of this student's pictures", [off.status, [...MEDIA.objects.keys()].filter((k) => k.startsWith("u/1001/"))], [200, []]);
@@ -291,6 +287,19 @@ console.log("\nthe synced copy never carries syncAcrossDevices: Classic always s
   check("and another device reads it without the field", b?.settings?.settingsOptions && "syncAcrossDevices" in b.settings.settingsOptions, false);
   const e = await json(await call("GET", "/account/export", { cookie: bob }));
   check("Download your data doesn't have it either", JSON.stringify(e).includes("syncAcrossDevices"), false);
+}
+
+console.log("\nWindowed's old backgrounds: the copy drops them, and the next save deletes the picture (2026-12-15)");
+{
+  const put = async (settings: unknown) => json(await call("PUT", "/sync/settings", { cookie: bob, type: "application/json", body: new TextEncoder().encode(JSON.stringify({ settings })) }));
+  MEDIA.objects.set("u/1002/background", { bytes: JPEG.slice(), type: "image/jpeg", etag: "old3" });
+  const a = await put({ settingsOptions: {}, appearance: { accent: "#b8352f", background: "r2:background:old3", theme: "bubbly", bubblyBg: "s_r2c7" } });
+  check("a save with one: the copy keeps the rest of appearance, not the background", a?.settings?.appearance, { accent: "#b8352f", theme: "bubbly", bubblyBg: "s_r2c7" });
+  await new Promise((r) => setTimeout(r, 20));
+  check("and the stored picture is deleted", MEDIA.objects.has("u/1002/background"), false);
+  check("the photo is untouched", MEDIA.objects.has("u/1002/photo"), true);
+  const g = await json(await call("GET", "/sync/settings", { cookie: bob }));
+  check("another device never gets it", g?.settings?.appearance && "background" in g.settings.appearance, false);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
