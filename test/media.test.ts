@@ -264,5 +264,23 @@ console.log("\nsynced settings carry Ask A.I.'s Authorize choices (2026-12-04)")
   check("and another device reads it back", d?.settings?.askAi, { on: false, perms: [] });
 }
 
+console.log("\nsynced settings carry the pages' own choices, one entry at a time (2026-12-15)");
+{
+  const put = async (settings: unknown) => json(await call("PUT", "/sync/settings", { cookie: bob, type: "application/json", body: new TextEncoder().encode(JSON.stringify({ settings })) }));
+  const home = { fsmock_order: { left: ["grades", "due"], right: ["updates"] }, fsmock_shortcuts2: [["grades", "ask"]] };
+  const a = await put({ settingsOptions: {}, prefs: home });
+  check("a device with choices: saved", a?.settings?.prefs, home);
+  const b = await put({ settingsOptions: { potatoMode: true } });
+  check("a page without the field (Windowed Settings): all kept", [b?.settings?.prefs, b?.settings?.settingsOptions?.potatoMode], [home, true]);
+  const c = await put({ settingsOptions: {}, prefs: { averages_default_editor: "gdrive" } });
+  check("a device with only some: those change, the rest are kept", c?.settings?.prefs, { ...home, averages_default_editor: "gdrive" });
+  const d = await put({ settingsOptions: {}, prefs: { fsmock_shortcuts2: [["files"]] } });
+  check("a change to one: only that one changes", [d?.settings?.prefs?.fsmock_shortcuts2, d?.settings?.prefs?.fsmock_order, d?.settings?.prefs?.averages_default_editor], [[["files"]], home.fsmock_order, "gdrive"]);
+  const e = await put({ settingsOptions: {}, prefs: "not an object" });
+  check("a bad field: the account's are kept", e?.settings?.prefs?.averages_default_editor, "gdrive");
+  const g = await json(await call("GET", "/sync/settings", { cookie: bob }));
+  check("and another device reads them back", g?.settings?.prefs?.fsmock_shortcuts2, [["files"]]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

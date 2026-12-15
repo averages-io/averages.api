@@ -1083,6 +1083,14 @@ app.put("/sync/settings", requireSession, async (c) => {
     if (settings && typeof settings === "object" && !Array.isArray(settings) && !("askAi" in settings) && keptAsk !== undefined) {
       settings = { ...settings, askAi: keptAsk };
     }
+    // The pages' own choices (Home layout, shortcuts, "Open in", folders, pins: AvPrefs in averages-install.js): one
+    // entry per choice. Each entry the save leaves out keeps the account's (a page or device that doesn't have it),
+    // and a save without the field keeps them all.
+    const keptPrefs = (before.settings as any)?.prefs;
+    if (settings && typeof settings === "object" && !Array.isArray(settings) && keptPrefs && typeof keptPrefs === "object" && !Array.isArray(keptPrefs)) {
+      const mine = (settings as any).prefs;
+      settings = { ...settings, prefs: mine && typeof mine === "object" && !Array.isArray(mine) ? { ...keptPrefs, ...mine } : keptPrefs };
+    }
     return {
       settings,
       seen: before.seen,
