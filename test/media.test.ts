@@ -282,5 +282,16 @@ console.log("\nsynced settings carry the pages' own choices, one entry at a time
   check("and another device reads them back", g?.settings?.prefs?.fsmock_shortcuts2, [["files"]]);
 }
 
+console.log("\nthe synced copy never carries syncAcrossDevices: Classic always syncs (2026-12-15)");
+{
+  const put = async (settings: unknown) => json(await call("PUT", "/sync/settings", { cookie: bob, type: "application/json", body: new TextEncoder().encode(JSON.stringify({ settings })) }));
+  const a = await put({ settingsOptions: { syncAcrossDevices: false, potatoMode: true }, calendarDates: [{ id: "x1", t: "Break", kind: "off", date: "2026-12-21" }] });
+  check("a save that says false: the field is dropped, the rest kept", [a?.settings?.settingsOptions && "syncAcrossDevices" in a.settings.settingsOptions, a?.settings?.settingsOptions?.potatoMode], [false, true]);
+  const b = await json(await call("GET", "/sync/settings", { cookie: bob }));
+  check("and another device reads it without the field", b?.settings?.settingsOptions && "syncAcrossDevices" in b.settings.settingsOptions, false);
+  const e = await json(await call("GET", "/account/export", { cookie: bob }));
+  check("Download your data doesn't have it either", JSON.stringify(e).includes("syncAcrossDevices"), false);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -1277,8 +1277,8 @@ app.post("/ai/ask", requireSession, async (c) => {
   if (req.perms.includes("calendar")) {
     let dates = req.calendarDates;
     if (!dates && c.env.SYNC) {
-      const st = (await loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => null))?.settings as { calendarDates?: unknown; settingsOptions?: { syncAcrossDevices?: unknown } } | null | undefined;
-      if (st && st.settingsOptions?.syncAcrossDevices !== false && Array.isArray(st.calendarDates)) dates = st.calendarDates;
+      const st = (await loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => null))?.settings as { calendarDates?: unknown } | null | undefined;
+      if (st && Array.isArray(st.calendarDates)) dates = st.calendarDates;
     }
     const opened = dates ? await openPass(pass, c.env.SESSION_SECRET).catch(() => null) : null;
     if (opened && dates) keepSchoolDates(opened.id, cleanSchoolDates(dates) ?? []);
@@ -3502,8 +3502,8 @@ app.route("/stripe", stripeWebhookRoutes({ storeFor: billingStore, onPlusEnded }
 app.route("/calendar", calendarRoutes({ requireSession, fromOurApp: notFromOurApp, addedDates: async (env: any, uid: string, url: string) => {
   if (!env.SYNC) return [];
   const record = await loadSyncRecord(syncKV(env, uid, url), uid);
-  const st = record.settings as { calendarDates?: unknown; settingsOptions?: { syncAcrossDevices?: unknown } } | null;
-  return st && st.settingsOptions?.syncAcrossDevices !== false ? st.calendarDates ?? [] : [];
+  const st = record.settings as { calendarDates?: unknown } | null;
+  return st ? st.calendarDates ?? [] : [];
 } }) as any);
 
 /** Profile photo and background for Sync Across Devices, in R2 (src/media.ts). */

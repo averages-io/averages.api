@@ -174,6 +174,20 @@ export async function loadSyncRecord(kv: KVLike, uid: string): Promise<SyncRecor
   return readRecord(await kv.get(syncKey(uid), "json"));
 }
 
+/**
+ * A synced copy only exists in Classic mode (switching to Incognito deletes it), so it never carries
+ * `settingsOptions.syncAcrossDevices`: dropped when read and when saved. A copy that said false (left over from an
+ * Incognito round trip on one device) made a device that took it in stop syncing, and the calendar feed leave out
+ * the school dates the student added.
+ */
+export function withoutSyncFlag(settings: unknown): unknown {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return settings;
+  const o = (settings as { settingsOptions?: unknown }).settingsOptions;
+  if (!o || typeof o !== "object" || Array.isArray(o) || !("syncAcrossDevices" in o)) return settings;
+  const { syncAcrossDevices: _drop, ...rest } = o as Record<string, unknown>;
+  return { ...(settings as object), settingsOptions: rest };
+}
+
 function readRecord(raw: unknown): SyncRecord {
   if (!raw || typeof raw !== "object") return emptyRecord();
   const record = raw as Partial<SyncRecord>;
@@ -181,7 +195,7 @@ function readRecord(raw: unknown): SyncRecord {
   // `gpaHistory` (see the top of this file) is left behind, so the next save
   // writes the record without it.
   return {
-    settings: record.settings ?? null,
+    settings: withoutSyncFlag(record.settings ?? null),
     updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : "",
     // Missing on any record written before this field existed — that's the
     // exact "old, untimestamped record" case settings.html's pull logic
@@ -203,7 +217,7 @@ export async function saveSyncRecord(
 /** Exactly these fields, whatever else the object passed in carries. */
 function cleanRecord(record: SyncRecord): SyncRecord {
   const seen = cleanSeen(record.seen), kept = pruneSeen(seen, seenDays(seen, record.seenAt));
-  return { settings: record.settings, updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
+  return { settings: withoutSyncFlag(record.settings), updatedAt: record.updatedAt, settingsUpdatedAt: record.settingsUpdatedAt, seen: kept.seen, seenAt: kept.seenAt };
 }
 
 /**
