@@ -10,6 +10,7 @@ import {
   statusForCode,
 } from "./canva.ts";
 import type { SessionData } from "./session.ts";
+import { readJson } from "./util.ts";
 
 export interface CanvaFolderStore {
   status(uid: string): Promise<{ connected: boolean; name: string }>;
@@ -70,14 +71,6 @@ export function adaptFolderItems(json: any): { items: FolderItem[]; continuation
   }
   const continuation = typeof json?.continuation === "string" && CONTINUATION_RE.test(json.continuation) ? json.continuation : undefined;
   return { items, continuation };
-}
-
-async function readJson(res: Response): Promise<any> {
-  try {
-    return await res.json();
-  } catch {
-    return {};
-  }
 }
 
 /** A failed folder call, as an error code the app knows. */

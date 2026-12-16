@@ -192,6 +192,7 @@ export { AskUsage } from "./askUsage.ts";
 export { InactivityStore } from "./inactivity.ts";
 import { forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
 import { storeCounter, type UsageStub } from "./askUsage.ts";
+import { isLocalRequest } from "./util.ts";
 
 type Bindings = {
   /** Random high-entropy string. Set with: npx wrangler secret put SESSION_SECRET */
@@ -278,16 +279,6 @@ type Bindings = {
   /** Workers AI, for Advanced translation's server fallback (src/translate.ts). */
   AI?: AiBinding;
 };
-
-/** True only when this Worker is being reached on localhost (`wrangler dev`). */
-function isLocalRequest(requestUrl: string): boolean {
-  try {
-    const { hostname } = new URL(requestUrl);
-    return hostname === "localhost" || hostname === "127.0.0.1";
-  } catch {
-    return false; // unparseable: treat as production, the safe default
-  }
-}
 
 function syncKV(env: Bindings, uid: string, requestUrl: string): KVLike {
   return kvFromSyncStore(() => {

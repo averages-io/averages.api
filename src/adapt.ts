@@ -16,6 +16,7 @@
  */
 
 import { periodNumber, termScope, type Term } from "./terms.ts";
+import { asArray, extOf } from "./util.ts";
 
 /**
  * The muted per-course palette the app already uses (see home.html/courses.html).
@@ -427,12 +428,6 @@ export function assignmentScore(gradeSections: Raw[], sectionId: string, assignm
     }
   }
   return null;
-}
-
-function asArray(value: unknown): Raw[] {
-  if (Array.isArray(value)) return value as Raw[];
-  if (value && typeof value === "object") return [value as Raw];
-  return [];
 }
 
 function latestGradeTime(gradeEntry: Raw | undefined): number | undefined {
@@ -964,11 +959,6 @@ function nestedList(container: unknown, inner: string): Raw[] {
     if (value !== undefined) return asArray(value);
   }
   return [];
-}
-
-function extOf(name: string): string {
-  const m = name.toLowerCase().match(/\.([a-z0-9]{1,8})$/);
-  return m ? m[1] : "";
 }
 
 /**

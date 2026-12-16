@@ -9,6 +9,7 @@ import { safeTimeZone } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { hasPlusNow, plusRequired, type PlusEnv, type PlusStoreFor } from "./plus.ts";
 import { featureOn } from "./flags.ts";
+import { isLocalRequest } from "./util.ts";
 
 export const CALENDAR_PURPOSE = "calendar-credential";
 export const CALENDAR_LINK_PURPOSE = "calendar-link";
@@ -52,15 +53,6 @@ export class CalendarStore extends DurableObject {
   }
   async remove(): Promise<void> {
     await this.ctx.storage.deleteAll();
-  }
-}
-
-function isLocalRequest(requestUrl: string): boolean {
-  try {
-    const { hostname } = new URL(requestUrl);
-    return hostname === "localhost" || hostname === "127.0.0.1";
-  } catch {
-    return false;
   }
 }
 

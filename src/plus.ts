@@ -2,6 +2,7 @@
 
 import { billingConfigured, hasPlus, type BillingEnv, type BillingStatus } from "./billing.ts";
 import { featureOn } from "./flags.ts";
+import { isLocalRequest } from "./util.ts";
 
 export type PlusEnv = BillingEnv & { BILLING?: DurableObjectNamespace; FEATURES?: unknown };
 
@@ -10,16 +11,6 @@ export interface PlusAccount {
   status(): Promise<BillingStatus>;
 }
 export type PlusStoreFor = (env: PlusEnv, uid: string, requestUrl: string) => PlusAccount;
-
-/** True only when this Worker is being reached on localhost (`wrangler dev`). Same rule as index.ts. */
-function isLocalRequest(requestUrl: string): boolean {
-  try {
-    const { hostname } = new URL(requestUrl);
-    return hostname === "localhost" || hostname === "127.0.0.1";
-  } catch {
-    return false;
-  }
-}
 
 /**
  * This student's BillingStore, in the "us" jurisdiction (local dev excepted,

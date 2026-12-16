@@ -1,0 +1,15 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "files": { "includes": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.mjs"] },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": { "noExplicitAny": "off", "noControlCharactersInRegex": "off" },
+      "style": { "noNonNullAssertion": "off", "useTemplate": "off" },
+      "complexity": { "useLiteralKeys": "off" }
+    }
+  }
+}

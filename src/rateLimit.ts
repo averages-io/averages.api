@@ -51,7 +51,7 @@ function under(path: string, prefix: string): boolean {
 /** Which rule a request counts against, or null for one that's never limited. */
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
-  if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/google/start" || path === "/auth/google/callback" || path === "/auth/schoology/start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
+  if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/schoology/start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;
   // The email check looks the domain up (DNS)

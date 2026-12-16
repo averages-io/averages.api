@@ -2,6 +2,7 @@
 
 import { b64url, b64urlDecode, codeChallenge, safeAppPath, STATE_RE, type CanvaStorage } from "./canva.ts";
 import { GOOGLE_CLIENT_ID_RE, MS_CLIENT_ID_RE, pick } from "./cloud.ts";
+import { nowS, readJson } from "./util.ts";
 
 export type CloudApp = "gdrive" | "onedrive";
 export const CLOUD_APPS: readonly CloudApp[] = ["gdrive", "onedrive"];
@@ -33,8 +34,6 @@ const CONNECT_TTL_S = 10 * 60;
 /** A cached access token is handed out only while it has more than 5 minutes left. */
 const SKEW_S = 300;
 export const FORCED_REFRESH_GAP_MS = 30_000;
-
-const nowS = () => Math.floor(Date.now() / 1000);
 
 export interface CloudConnectEnv {
   GOOGLE_CLIENT_ID?: string;
@@ -129,14 +128,6 @@ async function cloudFetch(url: string, init: RequestInit): Promise<Response> {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     throw new CloudError("cloud_unavailable", 502);
-  }
-}
-
-async function readJson(res: Response): Promise<any> {
-  try {
-    return await res.json();
-  } catch {
-    return {};
   }
 }
 

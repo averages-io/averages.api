@@ -24,6 +24,7 @@ import {
   type Observation,
   type SchoologyRaw,
 } from "./notify.ts";
+import { isLocalRequest } from "./util.ts";
 
 /** sealValue purpose for the stored sign-in. */
 export const PUSH_PURPOSE = "push-credential";
@@ -78,16 +79,6 @@ export function vapidFrom(env: PushEnv): VapidConfig | null {
 export function pushConfigured(env: PushEnv): boolean {
   const secret = env.PUSH_SECRET ?? "";
   return !!vapidFrom(env) && secret.length > 0 && secret !== (env.SESSION_SECRET ?? "");
-}
-
-/** True only when this Worker is being reached on localhost (`wrangler dev`). Same rule as index.ts. */
-function isLocalRequest(requestUrl: string): boolean {
-  try {
-    const { hostname } = new URL(requestUrl);
-    return hostname === "localhost" || hostname === "127.0.0.1";
-  } catch {
-    return false;
-  }
 }
 
 /**

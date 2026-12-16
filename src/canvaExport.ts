@@ -12,6 +12,7 @@ import {
 } from "./canva.ts";
 import { openValue, sealValue, type SessionData } from "./session.ts";
 import { MAX_UPLOAD_BYTES } from "./submit.ts";
+import { readJson } from "./util.ts";
 
 /** What these routes need from the student's CanvaStore (its RPC stub has these). */
 export interface CanvaExportStore {
@@ -90,14 +91,6 @@ export async function openExport(token: string, secret: string): Promise<ExportC
 }
 
 /* ── calls to Canva ────────────────────────────────────────────────── */
-
-async function readJson(res: Response): Promise<any> {
-  try {
-    return await res.json();
-  } catch {
-    return {};
-  }
-}
 
 /**
  * A failed export call. 401 (token no good) and 403 (the token can't export:

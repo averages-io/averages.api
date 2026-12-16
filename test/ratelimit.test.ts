@@ -21,9 +21,9 @@ function check(name: string, actual: unknown, expected: unknown) {
 
 console.log("\nwhich rule");
 const name = (m: string, p: string) => ruleFor(m, p)?.name ?? null;
-check("sign-in by IP", [name("POST", "/auth/session"), name("GET", "/auth/google/start"), ruleFor("POST", "/auth/session")?.by], ["signin", "signin", "ip"]);
+check("sign-in by IP", [name("POST", "/auth/session"), name("GET", "/auth/schoology/start"), ruleFor("POST", "/auth/session")?.by], ["signin", "signin", "ip"]);
 check("not limited: preflights, health, sign-out, public config", [name("OPTIONS", "/data/bundle"), name("GET", "/"), name("DELETE", "/auth/session"), name("GET", "/config/cloud"), name("GET", "/config/schools"), name("GET", "/push/config")], [null, null, null, null, null, null]);
-check("/auth/me and /sync/* count as data; the Google callback as sign-in", [name("GET", "/auth/me"), name("GET", "/sync/settings"), name("PUT", "/sync/settings"), name("GET", "/auth/google/callback")], ["data", "data", "data", "signin"]);
+check("/auth/me and /sync/* count as data; the Schoology callback as sign-in", [name("GET", "/auth/me"), name("GET", "/sync/settings"), name("PUT", "/sync/settings"), name("GET", "/auth/schoology/callback")], ["data", "data", "data", "signin"]);
 check("checking on a Canva export has its own rule; starting one is canva", [name("GET", "/canva/exports/JOB1"), name("GET", "/canva/exports/JOB1/file"), name("POST", "/canva/designs/D1/export")], ["canvaPoll", "canva", "canva"]);
 check("data: /data/* and reading messages", [name("GET", "/data/bundle"), name("GET", "/data/people"), name("GET", "/messages"), name("GET", "/messages/thread"), name("GET", "/messages/recipients")], ["data", "data", "data", "data", "data"]);
 check("send: POST /messages*", [name("POST", "/messages"), name("POST", "/messages/reply")], ["send", "send"]);

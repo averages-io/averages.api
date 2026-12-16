@@ -1,3 +1,4 @@
+import { nowS, readJson } from "./util.ts";
 // Canva Connect integration.
 
 export const CANVA_API = "https://api.canva.com/rest/v1";
@@ -77,15 +78,6 @@ export async function canvaFetch(url: string, init: RequestInit = {}): Promise<R
   } catch (error) {
     const timedOut = error instanceof DOMException && error.name === "TimeoutError";
     throw new CanvaError(timedOut ? "canva_timeout" : "canva_unreachable", 504);
-  }
-}
-
-/** Error pages may not be JSON; read them as {} so the status check still says something useful. */
-async function readJson(res: Response): Promise<any> {
-  try {
-    return await res.json();
-  } catch {
-    return {};
   }
 }
 
@@ -264,8 +256,6 @@ const RETURN_TTL_S = 24 * 60 * 60;
 const MAX_DRAFTS = 200;
 /** Refresh five minutes before the access token actually expires. */
 const SKEW_S = 300;
-
-const nowS = () => Math.floor(Date.now() / 1000);
 
 function prune<T extends { exp?: number }>(map: Record<string, T> | undefined, keep: number): Record<string, T> {
   const now = nowS();

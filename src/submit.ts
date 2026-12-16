@@ -5,6 +5,7 @@ import { forgetReads, isSchoologyApiUrl, listOf, schoologyGet, SchoologyError, S
 import { isSandboxCreds, sandboxFetch } from "./reviewSandbox.ts";
 import { findAttachment, isOutsideTool, toPlainText } from "./adapt.ts";
 import { openValue, sealValue } from "./session.ts";
+import { extOf } from "./util.ts";
 
 /** Biggest file we pass on: 95 MB, under the Free plan's 100 MB request body limit. */
 export const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
@@ -71,11 +72,6 @@ export function uploadContentType(header: string | null | undefined, filename: s
   const given = String(header ?? "").split(";")[0].trim().toLowerCase();
   if (given && given.length <= 127 && /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(given)) return given;
   return MIME_BY_EXT[extOf(filename)] ?? "application/octet-stream";
-}
-
-function extOf(name: string): string {
-  const m = name.toLowerCase().match(/\.([a-z0-9]{1,8})$/);
-  return m ? m[1] : "";
 }
 
 const MIME_BY_EXT: Record<string, string> = Object.assign(Object.create(null), {

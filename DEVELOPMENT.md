@@ -12,7 +12,8 @@ what it keeps, see [README.md](README.md).
 
 ```bash
 npm install
-npm test          # every test file, run directly with node --experimental-strip-types
+npm test          # every test file (scripts/run-tests.mjs); npm test -- ask runs only matching files
+npm run lint      # report-only checks (Biome); see CONVENTIONS.md
 npm run build     # TypeScript check (tsc --noEmit)
 npm run dev       # local Worker on http://localhost:8787
 ```
@@ -21,6 +22,8 @@ The tests need no framework and no build step. Route tests run the real Worker i
 with `test/cf-loader.mjs` standing in for `cloudflare:workers` and Schoology, Canva,
 Google, Microsoft and Stripe faked. The keys in the tests are public example values or
 made-up strings.
+
+How code here is written (files, routes, error codes, tests): [CONVENTIONS.md](CONVENTIONS.md).
 
 **Local development:** put secrets in `.dev.vars` (already in `.gitignore`) and point
 redirect addresses at `http://localhost:8787/...`. Local Durable Objects can't be pinned

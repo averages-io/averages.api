@@ -1,5 +1,6 @@
 import { schoologyGet } from "./schoology.ts";
 import type { Credentials } from "./oauth.ts";
+import { asArray } from "./util.ts";
 
 /**
  * Grading terms (Schoology's grading periods: quarters, semesters, a trimester). A school with more than one gets
@@ -28,12 +29,6 @@ const MOST = 4000;
 /** At most this many terms asked about in one request (the rest wait for the next one). */
 const ASK_AT_MOST = 8;
 const INFO = new Map<string, { v: Raw | null; at: number }>();
-
-function asArray(value: unknown): Raw[] {
-  if (Array.isArray(value)) return value as Raw[];
-  if (value && typeof value === "object") return [value as Raw];
-  return [];
-}
 
 /** The plain period id from either form ("p1179188" or 1179188), or "" when it isn't one. */
 export function periodNumber(id: unknown): string {
