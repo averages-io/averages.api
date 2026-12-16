@@ -267,6 +267,24 @@ function nearest(list: Term[], today: string): Term {
   return list.slice().sort((a, b) => a.start.localeCompare(b.start) || daysOf(a) - daysOf(b))[0];
 }
 
+/**
+ * Everything the pages need about terms, in one step: each term's details looked up (only with more than one term),
+ * teachers' copies made one, then the list and the current one. The bundle, the live grade check and Ask A.I. all
+ * use this, so they always agree. `lookup` is periodInfo (wrapped by callers that need a time limit).
+ */
+export async function loadTerms(
+  grades: Raw[],
+  sections: Raw[],
+  lookup: (ids: string[]) => Promise<Map<string, Raw>>,
+  now = Date.now(),
+  tz = "UTC"
+): Promise<{ grades: Raw[]; alias: Map<string, string>; TERMS: Term[]; TERM: string }> {
+  const ids = periodIdsOf(sections, grades);
+  const info = ids.length > 1 ? await lookup(ids) : new Map<string, Raw>();
+  const merged = mergeTerms(grades, info, sections);
+  return { grades: merged.grades, alias: merged.alias, ...adaptTerms(merged.grades, merged.info, now, tz) };
+}
+
 /** The terms whose work counts in this one: itself and the terms inside it. null means every term (the whole course). */
 export function termScope(terms: Term[], id: string): Set<string> | null {
   if (!id || id === "final") return null;

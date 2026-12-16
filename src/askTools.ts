@@ -4,7 +4,7 @@
 // (a question about one class reads that class). Every Schoology request a tool makes is noted for the steps.
 
 import type { AskRef, Perm } from "./ask.ts";
-import { adaptTerms, mergeTerms, periodIdsOf, periodInfo, type Term } from "./terms.ts";
+import { loadTerms, periodInfo, type Term } from "./terms.ts";
 import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
 import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
 import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, parseFolder, teacherRows } from "./extras.ts";
@@ -327,10 +327,8 @@ export function reader(ctx: ToolContext) {
     terms() {
       return once("terms", async () => {
         const [secs, g] = await Promise.all([this.sections(), this.grades()]);
-        const ids = periodIdsOf(secs, g);
-        const info = ids.length > 1 ? await ctx.patient(() => periodInfo(ids, ctx.creds)) : new Map<string, Raw>();
-        const merged = mergeTerms(g, info, secs);
-        return { grades: merged.grades, ...adaptTerms(merged.grades, merged.info, ctx.now, "UTC") };   // ctx.now is the student's own clock
+        const t = await loadTerms(g, secs, (ids) => ctx.patient(() => periodInfo(ids, ctx.creds)), ctx.now, "UTC");   // ctx.now is the student's own clock
+        return { grades: t.grades, TERMS: t.TERMS, TERM: t.TERM };
       }) as Promise<{ grades: Raw[]; TERMS: Term[]; TERM: string }>;
     },
     /**

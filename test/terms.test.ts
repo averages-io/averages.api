@@ -1,5 +1,5 @@
 // Grading terms (src/terms.ts) and each class's grade in each term (src/adapt.ts adaptCourses).
-import { adaptTerms, aliasWork, currentTerm, mergeTerms, periodIdsOf, periodNames, periodSummary, periodTitleIn, termAliases, termScope, type Term } from "../src/terms.ts";
+import { adaptTerms, aliasWork, currentTerm, loadTerms, mergeTerms, periodIdsOf, periodNames, periodSummary, periodTitleIn, termAliases, termScope, type Term } from "../src/terms.ts";
 import { adaptCourses, adaptRecentGrades, adaptSchoologyGradebook, addHistoryTitles } from "../src/adapt.ts";
 
 let passed = 0, failed = 0;
@@ -151,6 +151,16 @@ console.log("teachers' own copies of a term");
   check("no dates: by name", [...termAliases(named, new Map()).entries()], [["51", "41"]]);
   check("ids compared as numbers", [...termAliases([{ period: [{ period_id: "p100", period_title: "Q1" }, { period_id: "p99", period_title: "Q1" }] }], new Map()).entries()], [["100", "99"]]);
   check("names by term id", periodNames(m.grades), { p21: "Q1", p22: "Q2" });
+
+  // loadTerms: the same steps in one call (the bundle, the live grade check and Ask A.I. all use it)
+  const asked: string[][] = [];
+  const L = await loadTerms(g, [], async (ids) => { asked.push([...ids].sort()); return info; }, at("2026-12-01"));
+  check("loadTerms: looks up every term once", asked, [["21", "22", "31", "32"]]);
+  check("loadTerms: same list and current term as the steps one by one", [L.TERMS, L.TERM], [T.TERMS, T.TERM]);
+  check("loadTerms: same merged grades and copies", [L.grades, [...L.alias]], [m.grades, [...m.alias]]);
+  let calls = 0;
+  const one = await loadTerms([{ section_id: "1", period: [{ period_id: "p21", period_title: "Q1", assignment: [] }], final_grade: [{ period_id: "p21", grade: 90 }] }], [], async () => { calls++; return info; }, at("2026-12-01"));
+  check("loadTerms: one term asks Schoology nothing and has no picker", [calls, one.TERMS, one.TERM], [0, [], "p21"]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

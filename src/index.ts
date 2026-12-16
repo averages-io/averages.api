@@ -1,6 +1,6 @@
 // api.averages.io — Averages.io's Schoology proxy.
 
-import { adaptTerms, aliasWork, mergeTerms, periodIdsOf, periodInfo, periodNames, periodNumber, periodSummary, periodTitleIn, type Term } from "./terms.ts";
+import { aliasWork, loadTerms, periodIdsOf, periodInfo, periodNames, periodNumber, periodSummary, periodTitleIn, type Term } from "./terms.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -1999,13 +1999,11 @@ app.get("/data/bundle", requireSession, async (c) => {
     let grades = gradesRaw;
     let termAlias = new Map<string, string>();
     try {
-      await periodsP;
-      const ids = periodIdsOf(sections, grades);
-      const info = ids.length > 1 ? await periodInfo(ids, session) : new Map<string, any>();
-      const merged = mergeTerms(gradesRaw, info, sections);
-      grades = merged.grades;
-      termAlias = merged.alias;
-      terms = adaptTerms(grades, merged.info, Date.now(), await zoneP);   // today, where the student is
+      await periodsP;   // started early, so the lookup below is usually already kept
+      const loaded = await loadTerms(gradesRaw, sections, (ids) => periodInfo(ids, session), Date.now(), await zoneP);   // today, where the student is
+      grades = loaded.grades;
+      termAlias = loaded.alias;
+      terms = { TERMS: loaded.TERMS, TERM: loaded.TERM };
     } catch (error) {
       console.error("bundle_terms_failed", error instanceof Error ? error.message : String(error));
     }
@@ -2100,14 +2098,13 @@ app.get("/data/grades", requireSession, async (c) => {
     const grades = await getGrades(session.uid, session);
     // the same current term as the bundle's, so a live check never swaps the class grade for another term's
     let terms: { TERMS: Term[]; TERM: string } = { TERMS: [], TERM: "" };
-    const periodIds = periodIdsOf([], grades);
     let termGrades = grades;
     // only with more than one term: a school with one costs nothing extra here (teachers' copies made one, as in the bundle)
-    if (periodIds.length > 1) {
+    if (periodIdsOf([], grades).length > 1) {
       try {
-        const merged = mergeTerms(grades, await periodInfo(periodIds, session));
-        terms = adaptTerms(merged.grades, merged.info, Date.now(), await schoologyZone(session, studentTimeZone(c)));
-        termGrades = merged.grades;
+        const loaded = await loadTerms(grades, [], (ids) => periodInfo(ids, session), Date.now(), await schoologyZone(session, studentTimeZone(c)));
+        terms = { TERMS: loaded.TERMS, TERM: loaded.TERM };
+        termGrades = loaded.grades;
       } catch { /* one term, as before */ }
     }
     return c.json({ generatedAt: new Date().toISOString(), next: liveEvery(plus), COURSES: liveCourses(termGrades, terms) });
