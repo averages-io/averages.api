@@ -3,6 +3,7 @@
 import { adaptCourses, adaptSchoologyGradebook, clip, discussionsAsWork, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
 import type { GradebookCategory } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
+import { photoAddress, realPhoto } from "./photos.ts";
 import { getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
 
 type Raw = Record<string, any>;
@@ -52,11 +53,13 @@ export async function schoologyCourses(uid: string, creds: Credentials): Promise
 export interface Teacher {
   id: string;
   name: string;
+  /** Their Schoology picture when it's a real upload (src/photos.ts), or "". */
+  photo?: string;
 }
 
 export interface PeopleAnswer {
   platform: "schoology";
-  TEACHERS: Record<string, { name: string; course: string; color: string }>;
+  TEACHERS: Record<string, { name: string; course: string; color: string; photo: string }>;
   CONTACTS: {
     id: string;
     name: string;
@@ -66,6 +69,8 @@ export interface PeopleAnswer {
     email: string;
     phone: string;
     color: string;
+    /** Their Schoology picture when it's a real upload, not a default or built-in avatar (src/photos.ts), or "". */
+    photo: string;
     category: "myTeachers";
     courses: string[];
   }[];
@@ -92,7 +97,7 @@ export function teacherRows(enrollments: Raw[], me: string): Teacher[] {
     const id = String(e?.uid ?? "");
     if (!SCHOOLOGY_ID_RE.test(id) || id === me || out.some((t) => t.id === id)) continue;
     const name = clip(toPlainText(e?.name_display ?? "") || toPlainText(`${e?.name_first ?? ""} ${e?.name_last ?? ""}`), 120) || "Teacher";
-    out.push({ id, name });
+    out.push({ id, name, photo: photoAddress(e?.picture_url) });
   }
   return out;
 }
@@ -118,9 +123,9 @@ export function adaptPeople(platform: "schoology", courses: ExtraCourse[], byCou
     for (const t of teachers) {
       let contact = contacts.get(t.id);
       if (!contact) {
-        contact = { id: t.id, name: t.name, role: "Teacher", dept: "", school: "", email: "", phone: "", color: course.color, category: "myTeachers", courses: [], names: [] };
+        contact = { id: t.id, name: t.name, role: "Teacher", dept: "", school: "", email: "", phone: "", color: course.color, photo: t.photo || "", category: "myTeachers", courses: [], names: [] };
         contacts.set(t.id, contact);
-        TEACHERS[t.id] = { name: t.name, course: course.id, color: course.color };
+        TEACHERS[t.id] = { name: t.name, course: course.id, color: course.color, photo: t.photo || "" };
       }
       if (!contact.courses.includes(course.id)) {
         contact.courses.push(course.id);
@@ -132,7 +137,16 @@ export function adaptPeople(platform: "schoology", courses: ExtraCourse[], byCou
   return { platform, TEACHERS, CONTACTS, courseTeachers, needsPermission, partial };
 }
 
-export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts: { emails?: boolean } = {}): Promise<PeopleAnswer> {
+/** Ids of a section's teachers (its active admins), or an empty set when Schoology won't say. */
+export async function sectionTeacherIds(sectionId: string, creds: Credentials & { uid?: string }): Promise<Set<string>> {
+  try {
+    return new Set(teacherRows(await getAdminEnrollments(sectionId, creds), String(creds.uid ?? "")).map((t) => t.id));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts: { emails?: boolean; photos?: boolean } = {}): Promise<PeopleAnswer> {
   const courses = await schoologyCourses(uid, creds);
   const byCourse: Record<string, Teacher[] | null> = {};
   await runPool(courses, SCHOOLOGY_CONCURRENCY, async (course) => {
@@ -143,6 +157,12 @@ export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts
     }
   });
   const answer = adaptPeople("schoology", courses, byCourse);
+  // Faculty pictures (a Plus perk while billing is on: src/photos.ts facultyPhotosOn). A built-in avatar looks like a
+  // real upload by its address, so each PNG is checked once (cached).
+  await runPool(answer.CONTACTS.filter((c) => c.photo), SCHOOLOGY_CONCURRENCY, async (c) => {
+    c.photo = opts.photos === false ? "" : await realPhoto(c.photo);
+    if (answer.TEACHERS[c.id]) answer.TEACHERS[c.id].photo = c.photo;
+  });
   // Teachers' school emails: Schoology shows a student their teachers' primary email on the profile (GET /users/{id}),
   // when the teacher's privacy allows it. Only what Schoology already shows them; empty otherwise. (Ask A.I. skips these
   // reads unless the question asks how to reach a teacher.)
@@ -166,7 +186,7 @@ export function schoolEmail(value: unknown): string {
 export interface Classmate {
   id: string;
   name: string;
-  /** Their Schoology picture (https, on schoology.com), or "" for the default one. */
+  /** "" from Schoology (students' Schoology pictures aren't shown); a photo they share on Averages.io, when they do. */
   photo: string;
 }
 
@@ -176,21 +196,6 @@ export const MAX_CLASSMATES = 200;
 export async function getMemberEnrollments(sectionId: string, creds: Credentials): Promise<Raw[]> {
   const payload = await schoologyGet(`/sections/${sectionId}/enrollments`, creds, { type: "member", limit: MAX_CLASSMATES });
   return listOf(payload, "enrollment");
-}
-
-/** A profile picture we're willing to show: https on schoology.com (or its CDN), not the generic default. */
-export function safePhoto(url: unknown): string {
-  if (typeof url !== "string" || url.length > 600) return "";
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return "";
-  }
-  if (u.protocol !== "https:" || u.username || u.password || u.port) return "";
-  if (!/(^|\.)schoology\.com$/i.test(u.hostname)) return "";
-  if (/default|user-?default|\/pictures\/?$/i.test(u.pathname)) return "";
-  return u.href;
 }
 
 /** A section's students from its enrollments: not admins, active ones, never the student themself. */
@@ -203,7 +208,7 @@ export function classmateRows(enrollments: Raw[], me: string): Classmate[] {
     if (!SCHOOLOGY_ID_RE.test(id) || id === me || out.some((t) => t.id === id)) continue;
     const name = clip(toPlainText(e?.name_display ?? "") || toPlainText(`${e?.name_first ?? ""} ${e?.name_last ?? ""}`), 120).trim();
     if (!name) continue;
-    out.push({ id, name, photo: safePhoto(e?.picture_url) });
+    out.push({ id, name, photo: "" });   // never a student's Schoology picture: a photo they share on Averages.io fills in (src/media.ts)
   }
   out.sort((a, b) => a.name.localeCompare(b.name));
   return out.slice(0, MAX_CLASSMATES);

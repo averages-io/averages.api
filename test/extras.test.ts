@@ -19,7 +19,6 @@ import {
   parseRange,
   refused,
   runPool,
-  safePhoto,
   schoologyEvent,
   teacherRows,
 } from "../src/extras.ts";
@@ -194,18 +193,18 @@ console.log("\nHome's message senders");
 console.log("\npeople");
 {
   const enrollments = [
-    { uid: "5001", name_display: "Mr. Cho", admin: "1", status: "1" },
+    { uid: "5001", name_display: "Mr. Cho", admin: "1", status: "1", picture_url: "https://asset-cdn.schoology.com/system/files/imagecache/profile_reg/pictures/picture-ab12_cd34.jpeg" },
     { uid: "7001", name_display: "Sam Classmate", name_first: "Sam", name_last: "Classmate", admin: "0", status: "1" },
     { uid: "7002", name_display: "Riley Student", admin: 0 },
-    { uid: "5003", name_first: "Dana", name_last: "Lee", admin: 1 },
+    { uid: "5003", name_first: "Dana", name_last: "Lee", admin: 1, picture_url: "https://app.schoology.com/sites/all/themes/schoology_theme/images/user-default.svg" },
     { uid: "5004", name_display: "Former Teacher", admin: "1", status: "5" },
     { uid: "1001", name_display: "Me Myself", admin: "1" },
     { uid: "../x", name_display: "Bad Id", admin: "1" },
   ];
   const teachers = teacherRows(enrollments, "1001");
   check("admins only (never students), active, not the student, ids digits only", teachers, [
-    { id: "5001", name: "Mr. Cho" },
-    { id: "5003", name: "Dana Lee" },
+    { id: "5001", name: "Mr. Cho", photo: "https://asset-cdn.schoology.com/system/files/imagecache/profile_reg/pictures/picture-ab12_cd34.jpeg" },
+    { id: "5003", name: "Dana Lee", photo: "" },
   ]);
   check("no student name anywhere in the result", JSON.stringify(teachers).includes("Classmate") || JSON.stringify(teachers).includes("Riley"), false);
 
@@ -216,18 +215,18 @@ console.log("\npeople");
     { id: "104", name: "Art", color: "#8a6ba1" },
   ];
   const people = adaptPeople("schoology", courses, {
-    "101": [{ id: "5001", name: "Mr. Cho" }, { id: "5003", name: "Dana Lee" }, { id: "5009", name: "Third" }],
+    "101": [{ id: "5001", name: "Mr. Cho", photo: "https://asset-cdn.schoology.com/pictures/picture-1.png" }, { id: "5003", name: "Dana Lee" }, { id: "5009", name: "Third" }],
     "102": [{ id: "5001", name: "Mr. Cho" }],
     "103": null,
     "104": [],
   });
   check("TEACHERS keyed by id, first class's color", people.TEACHERS, {
-    "5001": { name: "Mr. Cho", course: "101", color: "#6b8f5e" },
-    "5003": { name: "Dana Lee", course: "101", color: "#6b8f5e" },
-    "5009": { name: "Third", course: "101", color: "#6b8f5e" },
+    "5001": { name: "Mr. Cho", course: "101", color: "#6b8f5e", photo: "https://asset-cdn.schoology.com/pictures/picture-1.png" },
+    "5003": { name: "Dana Lee", course: "101", color: "#6b8f5e", photo: "" },
+    "5009": { name: "Third", course: "101", color: "#6b8f5e", photo: "" },
   });
   check("a teacher of two classes is one contact with both in dept", people.CONTACTS[0], {
-    id: "5001", name: "Mr. Cho", role: "Teacher", dept: "English 10, Journalism", school: "", email: "", phone: "", color: "#6b8f5e", category: "myTeachers", courses: ["101", "102"],
+    id: "5001", name: "Mr. Cho", role: "Teacher", dept: "English 10, Journalism", school: "", email: "", phone: "", color: "#6b8f5e", photo: "https://asset-cdn.schoology.com/pictures/picture-1.png", category: "myTeachers", courses: ["101", "102"],
   });
   check("courseTeachers: up to two names", people.courseTeachers, { "101": "Mr. Cho, Dana Lee", "102": "Mr. Cho" });
   check("a class that failed: partial; refused (empty): not", [people.partial, people.needsPermission, people.platform], [true, false, "schoology"]);
@@ -354,15 +353,7 @@ console.log("\nclassmates");
     { uid: "7005", name_display: "", admin: 0 },
   ], "1001");
   check("students only, active, not me, digits only, sorted by name, tags stripped", rows.map((r) => [r.id, r.name]), [["7002", "Riley Student"], ["7001", "Sam Classmate"], ["7004", "Tag Kid"]]);
-  check("pictures: https on schoology.com only", rows.map((r) => r.photo), ["https://asset-cdn.schoology.com/system/files/imagecache/profile_reg/pictures/picture-1.jpg", "", ""]);
-  check("safePhoto refuses defaults, ports, credentials, other hosts", [
-    safePhoto("https://app.schoology.com/sites/all/themes/schoology_theme/images/user-default.gif"),
-    safePhoto("https://x.schoology.com:8443/p.jpg"),
-    safePhoto("https://a:b@x.schoology.com/p.jpg"),
-    safePhoto("https://schoology.com.evil.net/p.jpg"),
-    safePhoto("javascript:alert(1)"),
-    safePhoto(42),
-  ], ["", "", "", "", "", ""]);
+  check("never a classmate's Schoology picture, even a real upload", rows.map((r) => r.photo), ["", "", ""]);
 }
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */

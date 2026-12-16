@@ -379,8 +379,9 @@ function schoology(c: Call): Response | Promise<Response> {
   }
   if (p === "/v1/sections/111/submissions/602/4242/comments") return json({}, 404);
   if (p === "/v1/sections/111/submissions/603/4242/comments" && c.method === "POST") return json({}, 403);
-  if (p === "/v1/users/7001") return json({ uid: 7001, name_display: "Ms. <i>Rivera</i>", picture_url: "https://asset-cdn.schoology.com/pictures/x.jpg" });
+  if (p === "/v1/users/7001") return json({ uid: 7001, name_display: "Ms. <i>Rivera</i>", picture_url: "https://asset-cdn.schoology.com/system/files/imagecache/profile_reg/pictures/picture-x_y.jpg" });
   if (p === "/v1/users/7003") return json({ uid: 9999, name_display: "Someone else" });
+  if (p === "/v1/sections/111/enrollments") return json({ enrollment: [{ uid: 7001, name_display: "Ms. Rivera", admin: 1, status: 1 }, { uid: 7002, name_display: "Sam Rivera", admin: 0, status: 1 }] });
   if (p === "/v1/sections/111/submissions/602/4242") return json({}, 404);
   return json({ error: "unexpected" }, 500);
 }
@@ -616,7 +617,7 @@ console.log("\nGET /submit/comments");
     ["995", "7003", false, "", 1],
   ]]);
   check("times in the student's zone", [data.comments[0].created, data.comments[0].when], [(AT + 60) * 1000, "Oct 6, 2:06 PM"]);
-  check("names and photos for the others only; a /users answer for someone else is ignored", data.people, { "7001": { name: "Ms. Rivera", photo: "https://asset-cdn.schoology.com/pictures/x.jpg" } });
+  check("names and photos for the others only; a /users answer for someone else is ignored", data.people, { "7001": { name: "Ms. Rivera", photo: "https://asset-cdn.schoology.com/system/files/imagecache/profile_reg/pictures/picture-x_y.jpg" } });
   check("asked for this student's own comments", calls[0].url.origin + calls[0].url.pathname, "https://api.schoology.com/v1/sections/111/submissions/601/4242/comments");
   check("never looked up the student themself", calls.some((x) => x.url.pathname === "/v1/users/4242"), false);
   check("nothing there yet (404): empty", (await call("/submit/comments?section=111&assignment=602", { cookie: student })).data, { comments: [], people: {} });

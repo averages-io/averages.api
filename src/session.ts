@@ -2,6 +2,7 @@
 
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
 import type { Credentials } from "./oauth.ts";
+import { photoAddress, realPhoto } from "./photos.ts";
 
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 15; // 15 days
 /** Sessions sealed while sign-ins lasted 30 days carry no `v`. */
@@ -48,10 +49,21 @@ export function profileFrom(me: {
   const p: SessionProfile = { n: text(me.name_display) || text(me.name_first) || "Student", f: text(me.name_first) };
   const em = text(me.primary_email);
   if (em) p.em = em;
-  const pic = typeof me.picture_url === "string" ? me.picture_url : "";
-  if (pic && pic.length <= PROFILE_PIC_MAX && /^https:\/\//.test(pic)) p.pic = pic;
+  const pic = photoAddress(me.picture_url);   // a real upload only; built-in avatars are checked at sign-in (src/photos.ts)
+  if (pic && pic.length <= PROFILE_PIC_MAX) p.pic = pic;
   const sid = studentIdFrom(me.school_uid);
   if (sid) p.sid = sid;
+  return p;
+}
+
+/** profileFrom, with the picture checked against Schoology's built-in avatars too (one small read, cached). */
+export async function profileChecked(me: Parameters<typeof profileFrom>[0]): Promise<SessionProfile> {
+  const p = profileFrom(me);
+  if (p.pic) {
+    const pic = await realPhoto(p.pic);
+    if (pic) p.pic = pic;
+    else delete p.pic;
+  }
   return p;
 }
 

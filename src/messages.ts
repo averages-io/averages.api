@@ -80,8 +80,8 @@ export async function searchPeople(creds: Credentials & { uid?: string }, query:
     if (out.length >= 20) break;
     const name = personName(row);
     if (!name) continue;
-    const pic = typeof row?.picture_url === "string" && /^https:\/\//.test(row.picture_url) && !/user-default/.test(row.picture_url) ? row.picture_url.slice(0, 600) : "";
-    out.push({ id, name, school: clip(toPlainText(row?.school ?? ""), 120), picture: pic });
+    // no pictures here: a search finds students too (teachers' come from /data/people)
+    out.push({ id, name, school: clip(toPlainText(row?.school ?? ""), 120), picture: "" });
   }
   return out;
 }

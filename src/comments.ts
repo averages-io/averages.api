@@ -5,7 +5,7 @@ import { isDemoSession, type SessionData } from "./session.ts";
 import { listOf, schoologyGet, SchoologyError } from "./schoology.ts";
 import { safeTimeZone } from "./timeZone.ts";
 import { cleanDescription, commentText, epochMs, formatWhen, ID_RE, schoologyPostJson } from "./submit.ts";
-import { commenters } from "./submitRoutes.ts";
+import { commenters, photoFaculty } from "./submitRoutes.ts";
 
 /** Most comments one assignment shows (the newest). */
 export const MAX_CLASS_COMMENTS = 200;
@@ -137,7 +137,7 @@ export function commentsRoutes(deps: CommentsDeps) {
       if (error instanceof SchoologyError && error.status === 404) return c.json({ comments: [], people: {} });
       return failure(c, error);
     }
-    const people = await commenters(session, comments.filter((x) => !x.mine).map((x) => x.uid), MAX_CLASS_PEOPLE);
+    const people = await commenters(session, comments.filter((x) => !x.mine).map((x) => x.uid), MAX_CLASS_PEOPLE, await photoFaculty(c, session, section));
     return c.json({ comments, people });
   });
 

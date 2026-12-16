@@ -334,7 +334,7 @@ freshCalls();
   const res = await call("/data/people", { cookie: schoologySession });
   const p = await json(res);
   const text = JSON.stringify(p);
-  check("teachers from admin enrollments", [res.status, p.platform, p.TEACHERS, p.courseTeachers], [200, "schoology", { "5001": { name: "Mr. Cho", course: "101", color: p.TEACHERS["5001"]?.color } }, { "101": "Mr. Cho" }]);
+  check("teachers from admin enrollments", [res.status, p.platform, p.TEACHERS, p.courseTeachers], [200, "schoology", { "5001": { name: "Mr. Cho", course: "101", color: p.TEACHERS["5001"]?.color, photo: "" } }, { "101": "Mr. Cho" }]);
   check("contacts", p.CONTACTS.map((c: any) => [c.id, c.name, c.role, c.dept, c.category, c.courses]), [["5001", "Mr. Cho", "Teacher", "AP Chemistry", "myTeachers", ["101"]]]);
   check("a student's name never leaks (admin = 0)", [text.includes("Sam"), text.includes("Classmate"), text.includes("7001")], [false, false, false]);
   check("a refused class (403) is no names, not partial; needsPermission false", [p.partial, p.needsPermission], [false, false]);

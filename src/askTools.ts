@@ -835,7 +835,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
 
   if (name === "find_teachers") {
     // the teachers' emails are one more request each: only when the question wants them
-    const people = await ctx.patient(() => fetchSchoologyPeople(ctx.uid, ctx.creds, { emails: a.with_email === true }));
+    const people = await ctx.patient(() => fetchSchoologyPeople(ctx.uid, ctx.creds, { emails: a.with_email === true, photos: false }));
     const cs = showNames ? await rd.classes(false) : [];
     const want = showNames && a.class ? classesNamed(cs, a.class) : null;
     if (want?.unknown) return unknownClass(cs);

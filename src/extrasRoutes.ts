@@ -3,6 +3,7 @@
 import { answerUnlessSame } from "./fingerprint.ts";
 import { Hono } from "hono";
 import { schoologyZone } from "./sourceZone.ts";
+import { facultyPhotosOn } from "./photos.ts";
 import {
   fetchSchoologyClassmates,
   fetchSchoologyEvents,
@@ -73,7 +74,8 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
   app.get("/people", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
     try {
-      return c.json(await fetchSchoologyPeople(session.uid, session));
+      const photos = await facultyPhotosOn(c.env, session.uid, c.req.url);
+      return c.json(await fetchSchoologyPeople(session.uid, session, { photos }));
     } catch (error) {
       return schoologyFailure(c, error);
     }

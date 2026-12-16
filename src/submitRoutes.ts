@@ -3,7 +3,8 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { isDemoSession, type SessionData } from "./session.ts";
 import { schoologyGet, SchoologyError } from "./schoology.ts";
-import { safePhoto } from "./extras.ts";
+import { sectionTeacherIds } from "./extras.ts";
+import { realPhoto, facultyPhotosOn } from "./photos.ts";
 import { toPlainText } from "./adapt.ts";
 import { safeTimeZone } from "./timeZone.ts";
 import {
@@ -94,17 +95,23 @@ const MAX_PEOPLE = 8;
 
 /**
  * Names and photos for the people who commented, by Schoology's GET /users/{id} (a student may read
- * a teacher's). Anyone it won't answer for is left out; the app shows them as "Your teacher".
+ * a teacher's). Anyone it won't answer for is left out; the app shows them as "Your teacher". A photo only for the
+ * class's faculty (`teachers`, from sectionTeacherIds; null while faculty photos are off), never a student's.
  */
-export async function commenters(session: SessionData, uids: string[], max = MAX_PEOPLE): Promise<Record<string, { name: string; photo: string }>> {
+export async function commenters(session: SessionData, uids: string[], max = MAX_PEOPLE, teachers: Set<string> | null = null): Promise<Record<string, { name: string; photo: string }>> {
   const out: Record<string, { name: string; photo: string }> = {};
   await Promise.all([...new Set(uids)].filter((id) => ID_RE.test(id)).slice(0, max).map(async (id) => {
     const u: any = await schoologyGet(`/users/${id}`, session).catch(() => null);
     if (!u || String(u.uid ?? u.id ?? "") !== id) return;
     const name = Array.from(toPlainText(u.name_display ?? "") || toPlainText(`${u.name_first ?? ""} ${u.name_last ?? ""}`)).slice(0, 120).join("").trim();
-    if (name) out[id] = { name, photo: safePhoto(u.picture_url) };
+    if (name) out[id] = { name, photo: teachers?.has(id) ? await realPhoto(u.picture_url) : "" };
   }));
   return out;
+}
+
+/** The people whose photos a comment list may show: this class's faculty (its admins), when this student gets faculty photos. */
+export async function photoFaculty(c: Context<any>, session: SessionData, section: string): Promise<Set<string> | null> {
+  return (await facultyPhotosOn(c.env, session.uid, c.req.url)) ? await sectionTeacherIds(section, session) : null;
 }
 
 export function submitRoutes(deps: SubmitDeps) {
@@ -291,7 +298,7 @@ export function submitRoutes(deps: SubmitDeps) {
       if (error instanceof SchoologyError && error.status === 403) return c.json({ error: "comments_not_allowed" }, 403);
       return schoologyFailure(c, error);
     }
-    const people = await commenters(session, comments.filter((x) => !x.mine).map((x) => x.uid));
+    const people = await commenters(session, comments.filter((x) => !x.mine).map((x) => x.uid), undefined, await photoFaculty(c, session, section));
     return c.json({ comments, people });
   });
 

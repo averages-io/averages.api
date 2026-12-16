@@ -27,8 +27,10 @@ import {
   resealSession,
   sessionCookies,
   clearSessionCookies,
+  profileChecked,
   type SessionData,
 } from "./session.ts";
+import { photoAddress } from "./photos.ts";
 import {
   downloadAttachment,
   getAssignment,
@@ -901,7 +903,7 @@ app.get("/auth/schoology/callback", async (c) => {
     const uid = sandbox ? REVIEW_UID : String(me.uid ?? me.id ?? "");
     if (!uid) return signinBack(c, "no_user_id");
     if (!sandbox && (await isFacultyAccount(me, creds))) return signinBack(c, "teacher_account");
-    const p = profileFrom(me);
+    const p = await profileChecked(me);
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
     const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
     setSession(c, session);
@@ -950,7 +952,7 @@ app.get("/auth/me", requireSession, async (c) => {
       name: p.n,
       firstName: p.f,
       email: p.em ?? "",
-      pictureUrl: p.pic ?? "",
+      pictureUrl: photoAddress(p.pic),   // a session sealed before src/photos.ts can still carry a default
       // The school's ID for the student, for the report card PDF. "" when the school has none,
       // and for a session sealed before this field existed (it fills in at the next sign-in).
       studentId: p.sid ?? "",
@@ -969,7 +971,7 @@ app.get("/auth/me", requireSession, async (c) => {
   } catch {
     return c.json({ error: "schoology_unreachable" }, 502);
   }
-  const p = profileFrom(me);
+  const p = await profileChecked(me);
   const left = session.exp - nowSeconds();
   if (left > 0) {
     const value = await sealValue({ uid: session.uid, exp: session.exp, p }, c.env.SESSION_SECRET, PROFILE_PURPOSE, left);
@@ -1752,6 +1754,8 @@ app.get("/account/export", requireSession, async (c) => {
     plus: billing,
     connectedApps: { googleDriveAndOneDrive: cloud, canva },
     drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
+    // read from Schoology each time and never kept: said here so the download covers it (src/photos.ts)
+    facultyPhotos: "Your classes' faculty profile pictures come from Schoology each time and aren't kept. To tell Schoology's built-in avatars from real photos, our server reads each picture once and keeps only the yes-or-no answer, by the picture's address, for up to 30 days. Students' Schoology pictures aren't shown.",
     lastUsed: lastUsed ? { day: new Date(lastUsed.day).toISOString().slice(0, 10), deletedAfter: lastUsed.alarm ? new Date(lastUsed.alarm).toISOString().slice(0, 10) : null } : null,
   });
 });
