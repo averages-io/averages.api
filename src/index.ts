@@ -905,7 +905,8 @@ app.get("/auth/schoology/callback", async (c) => {
     if (!sandbox && (await isFacultyAccount(me, creds))) return signinBack(c, "teacher_account");
     const p = await profileChecked(me);
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
-    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
+    const si = schoolIdsOf(me);
+    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(si.length ? { si } : {}), ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
     setSession(c, session);
     console.log(JSON.stringify({ event: "schoology_signin_ok" }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);
@@ -1163,6 +1164,7 @@ export function unlimitedSchools(env: { UNLIMITED_ASK_SCHOOLS?: string }): strin
 export async function unlimitedAsk(env: any, session: SessionData, me: (s: SessionData) => Promise<any> = getMe, now = Date.now()): Promise<boolean> {
   const list = unlimitedSchools(env);
   if (!list.length || isDemo(session) || isIncognito(session) || !/^\d{1,20}$/.test(String(session.uid))) return false;
+  if (Array.isArray(session.si)) return session.si.some((id) => list.includes(String(id)));
   let hit = SCHOOL_OF.get(session.uid);
   if (!hit || now - hit.at >= SCHOOL_KEEP_MS) {
     try {
@@ -2633,21 +2635,38 @@ app.get("/config/cloud", (c) => {
   return c.json(cfg);
 });
 
+/** A Schoology user's school and building ids (users/me), as kept in the session (`si`). */
+export function schoolIdsOf(me: any): string[] {
+  return [...new Set([me?.school_id, me?.building_id].map((x) => String(x ?? "")).filter((x) => /^\d{1,20}$/.test(x)))];
+}
 /**
- * Who sees Fullscreen while FULLSCREEN_PUBLIC is "0": students signed in through the app.schoology.com sandbox/dev
- * school, and API-key sign-ins (testers and the reviewer account). Not demo.
+ * The Averages.io school's Schoology school id(s): AVERAGES_SCHOOL_IDS, else UNLIMITED_ASK_SCHOOLS (the same school,
+ * already set in the dashboard for Ask A.I.). Comma separated digits.
  */
-export function fullscreenTester(session: SessionData | null, extra = ""): boolean {
+export function averagesSchoolIds(env: { AVERAGES_SCHOOL_IDS?: string; UNLIMITED_ASK_SCHOOLS?: string }): string[] {
+  const raw = String(env?.AVERAGES_SCHOOL_IDS ?? "").trim() || String(env?.UNLIMITED_ASK_SCHOOLS ?? "");
+  return raw.split(",").map((x) => x.trim()).filter((x) => /^\d{1,20}$/.test(x));
+}
+/**
+ * The Averages.io school: who gets a SCHOOL_WHEN_OFF switch while it's off, and Fullscreen while FULLSCREEN_PUBLIC
+ * is "0". Not demo.
+ *   - With the school's ids set: a student Schoology places in one of them (school_id or building_id, kept in the
+ *     session at sign-in). Many schools sign in at app.schoology.com, so the address alone can't say.
+ *   - Sessions from before the ids were kept (no `si`: they run out within 15 days), the reviewer's and API-key
+ *     sign-ins, or no ids set: the old rule, by the address signed in through (app.schoology.com, FULLSCREEN_SCHOOLS),
+ *     and sessions with no address at all (API keys, the reviewer) count.
+ */
+export function fullscreenTester(session: SessionData | null, env: { AVERAGES_SCHOOL_IDS?: string; UNLIMITED_ASK_SCHOOLS?: string; FULLSCREEN_SCHOOLS?: string } = {}): boolean {
   if (!session || isDemo(session)) return false;
-  // Sign-ins from before the school was kept in the session (no `sd`) all came through the app.schoology.com
-  // install, the only school Sign in with Schoology works for so far: they count as testers until they sign in again.
+  const ids = averagesSchoolIds(env);
+  if (ids.length && Array.isArray(session.si)) return session.si.some((id) => ids.includes(String(id)));
   if (typeof session.sd !== "string") return true;
-  const testers = ["app.schoology.com", "www.schoology.com", "schoology.com", ...String(extra).split(",").map((d) => d.trim().toLowerCase()).filter(Boolean)];
+  const testers = ["app.schoology.com", "www.schoology.com", "schoology.com", ...String(env?.FULLSCREEN_SCHOOLS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean)];
   return testers.includes(session.sd.toLowerCase());
 }
-/** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "windowed-themes"): on = every student; off = only the Averages.io school (fullscreenTester). */
+/** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "ai-ask", "webmcp"): on = every student; off = only the Averages.io school (fullscreenTester). */
 export function schoolFeature(env: any, key: FeatureKey, session: SessionData | null): boolean {
-  return featureOn(env, key) || fullscreenTester(session, env.FULLSCREEN_SCHOOLS ?? "");
+  return featureOn(env, key) || fullscreenTester(session, env);
 }
 export function serverTranslateFor(env: any, session: SessionData | null): boolean {
   return schoolFeature(env, "server-translate", session);
@@ -2670,7 +2689,7 @@ app.get("/config/features", async (c) => {
   const trPerStudent = schoolKeys.length > 0;
   const perStudent = fsPerStudent || trPerStudent;
   const who = perStudent ? await sessionFrom(c) : null;
-  if (fsPerStudent) features.fullscreen = fullscreenTester(who, c.env.FULLSCREEN_SCHOOLS ?? "");
+  if (fsPerStudent) features.fullscreen = fullscreenTester(who, c.env as any);
   for (const k of schoolKeys) features[k] = schoolFeature(c.env, k, who);
   // an outage is told to everyone, whether or not they use the part that is down
   const auto = healthMessage(downList);

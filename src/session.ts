@@ -20,6 +20,11 @@ export interface SessionData extends Credentials {
   inc?: true;
   /** The school's Schoology address signed in through (Sign in with Schoology only). */
   sd?: string;
+  /**
+   * The student's Schoology school and building ids (users/me school_id, building_id), kept at sign-in: who the
+   * Averages.io school is (index.ts fullscreenTester). Missing on sessions from before it was kept.
+   */
+  si?: string[];
   p?: SessionProfile;
 }
 

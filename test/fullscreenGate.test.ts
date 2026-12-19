@@ -24,8 +24,20 @@ check("testers", [
   fullscreenTester({ ...base, key: "demo", secret: "demo", uid: "__demo__" }),
   fullscreenTester({ ...base, key: "k", secret: "s", token: "t", tokenSecret: "x" }),
   fullscreenTester({ ...base, key: "k", secret: "s", token: "t", tokenSecret: "x", sd: "www.schoology.com" }),
-  fullscreenTester({ ...base, key: "k", secret: "s", token: "t", tokenSecret: "x", sd: "exampleusd.schoology.com" }, "exampleusd.schoology.com"),
+  fullscreenTester({ ...base, key: "k", secret: "s", token: "t", tokenSecret: "x", sd: "exampleusd.schoology.com" }, { FULLSCREEN_SCHOOLS: "exampleusd.schoology.com" }),
 ], [false, true, false, true, false, true, true, true]);
+
+// the Averages.io school by its Schoology school id (2026-12-19): many schools sign in at app.schoology.com
+{
+  const ids = { UNLIMITED_ASK_SCHOOLS: "7001,7002" };
+  const tok = { ...base, key: "k", secret: "s", token: "t", tokenSecret: "x", sd: "app.schoology.com" };
+  check("ids set: a student Schoology places in the school (school or building id) counts", [fullscreenTester({ ...tok, si: ["7001"] }, ids), fullscreenTester({ ...tok, si: ["9000", "7002"] }, ids)], [true, true]);
+  check("ids set: another school signing in at app.schoology.com doesn't", fullscreenTester({ ...tok, si: ["8123"] }, ids), false);
+  check("ids set: a session from before the ids were kept uses the address (until it runs out)", [fullscreenTester(tok, ids), fullscreenTester({ ...tok, sd: "exampleusd.schoology.com" }, ids)], [true, false]);
+  check("AVERAGES_SCHOOL_IDS wins over UNLIMITED_ASK_SCHOOLS", fullscreenTester({ ...tok, si: ["7001"] }, { ...ids, AVERAGES_SCHOOL_IDS: "5555" }), false);
+  check("no ids set: the address, as before", fullscreenTester({ ...tok, si: ["8123"] }, {}), true);
+  check("demo never", fullscreenTester({ ...base, key: "demo", secret: "demo", uid: "__demo__", si: ["7001"] } as any, ids), false);
+}
 
 async function features(env: any, session?: any) {
   const headers = new Headers({ Origin: "https://app.averages.io" });
@@ -85,6 +97,13 @@ async function wt(env: any, session?: any) {
 }
 check("windowed-themes: on for every school by default (2026-12-15)", [await wt(PUB, school("14", "exampleusd.schoology.com")), await wt(PUB, school("15", "app.schoology.com"))], [true, true]);
 check("windowed-themes off: off for everyone, the Averages.io school too", [await wt({ ...PUB, FEATURES_OFF: "windowed-themes" }, school("16", "exampleusd.schoology.com")), await wt({ ...PUB, FEATURES_OFF: "windowed-themes" }, school("17", "app.schoology.com"))], [false, false]);
+
+// through /config/features: the Averages.io school by id while ai-ask is off
+{
+  const env = { ...PUB, UNLIMITED_ASK_SCHOOLS: "7001" };
+  const mine = await ai(env, { ...school("20", "app.schoology.com"), si: ["7001"] }), other = await ai(env, { ...school("21", "app.schoology.com"), si: ["8123"] });
+  check("ai-ask off, ids set: our school yes, another app.schoology.com school no", [mine.on, other.on], [true, false]);
+}
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);
