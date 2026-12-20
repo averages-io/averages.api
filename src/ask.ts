@@ -1306,7 +1306,7 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
 }
 
 /** Where the student turns on what Ask A.I. may read (Settings > A.I. Models > Ask A.I.). */
-export const ASK_SETTINGS_URL = "https://app.averages.io/IS/settings?section=ai&model=ask-ai";
+export const ASK_SETTINGS_URL = "https://app.averages.io/settings?section=ai&model=ask-ai";
 /** The answer when a question needs boxes that are off: which ones, and a link to turn them on. */
 export function turnOnAnswer(refusals: string[]): AnswerPart {
   const labels = [...new Set(refusals.flatMap((t) => [...t.matchAll(/"(Read your [^"]+)"/g)].map((m) => m[1])))];
@@ -1867,7 +1867,7 @@ export function piecesFrom(
     out.push({
       id: `c${c.id}`, kind: "class", title: String(c.name),
       text: !may("grades") ? "A class you take." : graded ? `Current grade: ${String(c.grade)}${pct}.` : "No grade yet.",
-      href: `/IS/course-hub?course=${enc(String(c.id))}${may("grades") ? "#grades" : ""}`,
+      href: `/course-hub?course=${enc(String(c.id))}${may("grades") ? "#grades" : ""}`,
       tags: String(c.name),
       sub: graded ? `Current grade ${String(c.grade)}${pct}` : "Class",
       graded,
@@ -1886,7 +1886,7 @@ export function piecesFrom(
       out.push({
         id: `a${aid || title}`, kind: "assignment", title,
         text: [cls ? `${cls}.` : "", d ? `Due ${String(a.due).slice(0, 16)}.` : "", may("grades") ? (sc ? `Score: ${scTxt}.` : "Not graded yet.") : "", desc].filter(Boolean).join(" "),
-        href: aid ? `/IS/course-hub?course=${enc(sid)}&a=${enc(aid)}` : `/IS/course-hub?course=${enc(sid)}`,
+        href: aid ? `/course-hub?course=${enc(sid)}&a=${enc(aid)}` : `/course-hub?course=${enc(sid)}`,
         tags: cls,
         sub: [cls, d ? `Due ${d.label}` : "", scTxt].filter(Boolean).join(" · ") || "Assignment",
         due: d?.ms,

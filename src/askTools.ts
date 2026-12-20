@@ -209,7 +209,7 @@ export const TOOL_TITLE: Record<ToolName, string> = {
 };
 
 /** Where the boxes are (Settings > A.I. Models > Ask A.I.). Same as ask.ts ASK_SETTINGS_URL. */
-const SETTINGS_URL = "https://app.averages.io/IS/settings?section=ai&model=ask-ai";
+const SETTINGS_URL = "https://app.averages.io/settings?section=ai&model=ask-ai";
 /** What each box lets Ask A.I. read, in the student's words (Settings' Authorize list). */
 const PERM_WHAT: Record<Perm | "messages", string> = {
   courses: "class names, periods, teachers and each class's grade", grades: "scores, letter grades for each grading period, category weights and teachers' comments",
@@ -486,7 +486,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const inTerm = tm.label && a.term ? (tm.id === "final" ? " for the whole course" : ` for ${tm.label}`) : "";
     const answer = only1 ? (graded(only1) ? `You ${inTerm && tm.ended ? "got" : "have"} ${/^[AEF]/.test(only1.grade) ? "an" : "a"} ${only1.grade} (${num(only1.pct)}%) in ${only1.name}${inTerm}.` : `${only1.name} has no grade${inTerm || " yet"}.`) : undefined;
     return { ...result(name, a, `${cs.length < every.length ? cs.map((c) => c.name).join(", ") : sort === "grade_lowest" ? "Your classes, lowest grade first" : sort === "grade_highest" ? "Your classes, highest grade first" : "Your classes"}${grades ? "" : " (grades not shared)"}`,
-      list.map((c: any) => ({ title: c.name, href: `/IS/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `${tm.label && a.term ? tm.label : "Current"} grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20), ...(answer ? { answer } : {}) };
+      list.map((c: any) => ({ title: c.name, href: `/course-hub?course=${enc(c.id)}${grades ? "#grades" : ""}`, kind: "class", sub: grades ? (graded(c) ? `${tm.label && a.term ? tm.label : "Current"} grade ${c.grade} (${num(c.pct)}%)` : "No grade yet") : "Class" })), noGrades, 20), ...(answer ? { answer } : {}) };
   }
 
   if (name === "find_assignments") {
@@ -539,7 +539,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
       if (typeof a.score_at_least === "number" && !(pct !== undefined && pct >= a.score_at_least)) continue;
       const scTxt = sc ? (sc.possible > 0 ? `${num(sc.earned)}/${num(sc.possible)} (${num(pct!)}%)` : `${num(sc.earned)} points`) : "";
       (kindOk ? rows : notTests).push({
-        ref: { title, href: aid ? `/IS/course-hub?course=${enc(c.id)}&a=${enc(aid)}` : `/IS/course-hub?course=${enc(c.id)}`, kind: "assignment",
+        ref: { title, href: aid ? `/course-hub?course=${enc(c.id)}&a=${enc(aid)}` : `/course-hub?course=${enc(c.id)}`, kind: "assignment",
           sub: [className(c.id, all), dms !== undefined ? `Due ${whenLabel(dms)}${dms >= today ? ` (${fromNow(dms, now)})` : ""}` : "", scTxt, nAtt ? `${nAtt} ${nAtt === 1 ? "attachment" : "attachments"}` : ""].filter(Boolean).join(" · ") || "Assignment" },
         due: dms, pct, graded: !!sc, ...(sc && sc.possible > 0 ? { e: sc.earned, p: sc.possible } : {}),
       });
@@ -597,7 +597,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     if (!ev.length) return none(name, a, `Nothing on your calendar ${label}.`);
     return result(name, a, `On your calendar ${label}`, ev.map((e) => ({
       title: e.title, kind: e.assignmentId ? "assignment" : "class",
-      href: e.assignmentId && /^\d+$/.test(e.source) ? `/IS/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/IS/calendar?course=${enc(e.source)}` : "/IS/calendar",
+      href: e.assignmentId && /^\d+$/.test(e.source) ? `/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/calendar?course=${enc(e.source)}` : "/calendar",
       sub: [dayLabel(Date.parse(e.date + "T00:00:00Z")), e.allDay ? "" : e.time ?? "", className(e.source, all)].filter(Boolean).join(" · "),
     })));
   }
@@ -636,7 +636,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
           if (last < from || first >= to || !hit(r.t)) continue;
           const span = r.days.length > 1 ? `${dayLabel(first)} to ${dayLabel(last)} · ${r.days.length} school days` : `${WD[new Date(first).getUTCDay()]}, ${dayLabel(first)}`;
           const now_ = first <= today && today <= last ? "going on now" : away(first);
-          rows.push({ ms: first, ref: { title: r.t, kind: "event", href: "/IS/calendar", sub: [span, r.kind === "off" ? "No school" : "School event", now_, "School calendar"].join(" · ") } });
+          rows.push({ ms: first, ref: { title: r.t, kind: "event", href: "/calendar", sub: [span, r.kind === "off" ? "No school" : "School event", now_, "School calendar"].join(" · ") } });
         }
       }
     }
@@ -661,7 +661,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         if (ms < from || ms >= to || !hit(e.title)) continue;
         rows.push({ ms: ms + (e.allDay ? 0 : 1), ref: {
           title: e.title, kind: e.assignmentId ? "assignment" : "event",
-          href: e.assignmentId && /^\d+$/.test(e.source) ? `/IS/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/IS/calendar?course=${enc(e.source)}` : "/IS/calendar",
+          href: e.assignmentId && /^\d+$/.test(e.source) ? `/course-hub?course=${enc(e.source)}&a=${enc(e.assignmentId)}` : /^\d+$/.test(e.source) ? `/calendar?course=${enc(e.source)}` : "/calendar",
           sub: [`${WD[new Date(ms).getUTCDay()]}, ${dayLabel(ms)}`, e.allDay ? "" : e.time ?? "", { test: "Test", event: "Event", assignment: "Due" }[k], away(ms), className(e.source, all)].filter(Boolean).join(" · "),
         } });
       }
@@ -696,7 +696,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         const [documents, assignments] = await Promise.all([rd.documents(c.id).catch(() => null), rd.assignments(c.id).catch(() => null)]);
         bySection[c.id] = { documents, assignments };
       }));
-      for (const f of adaptCourseFiles(bySection).files) if (nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))) rows.push({ at: f.at, ref: { title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
+      for (const f of adaptCourseFiles(bySection).files) if (nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))) rows.push({ at: f.at, ref: { title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
         sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", "Class file", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") } });
     }
     // the student's own Canva designs and Google Drive files (Drafts): our own storage, no Schoology request
@@ -711,7 +711,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
           if ((app !== "any" && d.app !== app) || !nameHit(d.name, a.name) || !inList(d.section)) continue;
           const [kind, t] = d.app === "canva" ? ["Canva design", "image"] : DK[d.ext] ?? ["Google Drive file", ""];
           if (a.type && a.type !== "any" && a.type !== t) continue;
-          rows.push({ at: d.editedAt || d.createdAt, ref: { title: d.name, kind: "file" as any, type: d.app === "canva" ? "canva" : d.ext, href: `/IS/course-hub?course=${enc(d.section)}&a=${enc(d.assignment)}`,
+          rows.push({ at: d.editedAt || d.createdAt, ref: { title: d.name, kind: "file" as any, type: d.app === "canva" ? "canva" : d.ext, href: `/course-hub?course=${enc(d.section)}&a=${enc(d.assignment)}`,
             sub: [kind, className(d.section, all), d.editedAt ? `edited ${dayLabel(d.editedAt)}` : ""].filter(Boolean).join(" · ") } });
         }
       }
@@ -747,7 +747,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         const t = plain(title);
         if (!t || seen.has(`${kind}|${t.toLowerCase()}`)) return;
         seen.add(`${kind}|${t.toLowerCase()}`);
-        if (nameHit(t, a.name) || (where && nameHit(where, a.name))) out.push({ title: t, kind: "material" as any, type: type || ICON_TYPE[kind] || "", href: `/IS/course-hub?course=${enc(c.id)}#materials`,
+        if (nameHit(t, a.name) || (where && nameHit(where, a.name))) out.push({ title: t, kind: "material" as any, type: type || ICON_TYPE[kind] || "", href: `/course-hub?course=${enc(c.id)}#materials`,
           sub: [className(c.id, all), LABEL[kind] ?? "Item", where ? `in ${where}` : ""].filter(Boolean).join(" · ") });
       };
       const queue: { id: string; path: string; depth: number }[] = [];
@@ -788,7 +788,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const answer = `Your ${tm.label && a.term ? (tm.id === "final" ? "whole-course " : tm.label + " ") : ""}GPA is ${gpa.toFixed(2)} (unweighted 4.0 scale, from ${graded.length} graded ${graded.length === 1 ? "class" : "classes"})${projected ? `, and your predicted grades put it at ${projected.toFixed(2)}` : ""}.`;
     if (!showNames) return { ...none(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` · projected ${projected.toFixed(2)}` : ""}`, facts), answer };
     return { answer, ...result(name, a, `Estimated GPA ${gpa.toFixed(2)}${projected ? ` (projected ${projected.toFixed(2)})` : ""} · graded classes`, graded.map((c: any) => ({
-      title: c.name, kind: "class", href: `/IS/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20) };
+      title: c.name, kind: "class", href: `/course-hub?course=${enc(c.id)}`, sub: `${c.grade} = ${GPA_SCALE[c.grade].toFixed(1)}${c.predicted && c.predicted !== "—" ? ` · on track for ${c.predicted}` : ""}` })), facts, 20) };
   }
 
   if (name === "find_turnins") {
@@ -814,7 +814,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         const newest = adaptHistory(h, ctx.uid, ctx.zone ?? "UTC").find((r) => !r.draft);
         if (!newest || newest.created < since || (a.late_only === true && !newest.late)) return;
         files.push(...submittedFiles(h, ctx.uid, t).filter((f) => f.at >= since));
-        turned.push({ at: newest.created, ref: { title: t.title || "Untitled", kind: "assignment", href: `/IS/course-hub?course=${enc(t.course)}&a=${enc(t.id)}`,
+        turned.push({ at: newest.created, ref: { title: t.title || "Untitled", kind: "assignment", href: `/course-hub?course=${enc(t.course)}&a=${enc(t.id)}`,
           sub: [className(t.course, all), newest.created ? `Turned in ${dayLabel(newest.created)}` : "Turned in", newest.late ? "late" : "", newest.files.length ? `${newest.files.length} ${newest.files.length === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · ") } });
       } catch (e) { if ((e as { status?: number })?.status !== 404) unread++; }
     }));
@@ -825,7 +825,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     if (a.files_only === true) {
       files.sort((x, y) => y.at - x.at);
       if (!files.length) return none(name, a, "No files turned in.", facts);
-      return result(name, a, "Files you turned in, newest first", files.map((f) => ({ title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}&a=${enc(f.assignment)}`,
+      return result(name, a, "Files you turned in, newest first", files.map((f) => ({ title: f.name, kind: "file" as any, href: `/course-hub?course=${enc(f.course)}&a=${enc(f.assignment)}`,
         sub: [`on ${f.assignmentTitle || "an assignment"}`, className(f.course, all), f.at ? `Turned in ${dayLabel(f.at)}` : "", f.late ? "late" : ""].filter(Boolean).join(" · ") })), facts);
     }
     turned.sort((x, y) => y.at - x.at);
@@ -842,7 +842,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const ids = want ? new Set(want.list.map((c) => c.id)) : null;
     const list = people.CONTACTS.filter((p) => !ids || p.courses.some((c) => ids.has(c)));
     if (!list.length) return none(name, a, "No teachers found.");
-    return result(name, a, "Your teachers", list.map((p) => ({ title: p.name, kind: "person" as any, href: `/IS/contacts?person=${enc(p.id)}`,
+    return result(name, a, "Your teachers", list.map((p) => ({ title: p.name, kind: "person" as any, href: `/contacts?person=${enc(p.id)}`,
       sub: [p.role, p.courses.map((c) => className(c, cs)).filter(Boolean).join(", "), p.email].filter(Boolean).join(" · ") })));
   }
 
@@ -855,7 +855,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const ups = COURSE_UPDATES.filter((u) => ids.has(u.courseId) && u.at >= since);
     if (!ups.length) return none(name, a, "No posts from your teachers.");
     return result(name, a, "Posts from your teachers, newest first", ups.map((u) => ({ title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any,
-      href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, className(u.courseId, all), u.when].filter(Boolean).join(" · ") })),
+      href: `/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, className(u.courseId, all), u.when].filter(Boolean).join(" · ") })),
       ups.slice(0, 8).map((u) => `Post by ${u.from} (${u.when}): ${u.body}`));
   }
 
@@ -873,7 +873,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
     const who1 = String(a.from).replace(/^\p{L}/u, (c) => c.toUpperCase());
     const said = unnamed ? { answer: `Your inbox doesn't show who sent each message, so I can't tell which are from ${who1}. Here ${ms.length === 1 ? "is your 1 message" : `are all ${ms.length} of your messages`}.` } : {};
     return { ...said, ...result(name, a, a.unread_only ? "Unread messages" : "Your messages, newest first", ms.map((m) => ({ title: m.subject || m.preview || "(No subject)", kind: "message" as any,
-      href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, m.time, m.unread ? "unread" : ""].filter(Boolean).join(" · ") })),
+      href: `/messages?thread=${enc(m.id)}`, sub: [m.from, m.time, m.unread ? "unread" : ""].filter(Boolean).join(" · ") })),
       [...(unnamed ? [`The inbox doesn't say who sent each message, so these are all your messages, not only ones from ${String(a.from)}. Don't say who sent any of them.`] : []),
         ...ms.slice(0, 8).map((m) => `Message from ${m.from} (${m.time}): ${m.subject ? m.subject + " — " : ""}${m.preview}`)]) };
   }
@@ -985,8 +985,8 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
   const now = ctx.now, today = now - (now % DAY);
   const showNames = rd.may("courses");
   const cname = (id: string, cs: { id: string; name: string }[]) => (showNames ? cs.find((c) => c.id === id)?.name ?? "" : "");
-  const classHref = (id: string, tab = "") => `/IS/course-hub?course=${enc(id)}${tab}`;
-  const workHref = (sid: string, aid: string) => `/IS/course-hub?course=${enc(sid)}&a=${enc(aid)}`;
+  const classHref = (id: string, tab = "") => `/course-hub?course=${enc(id)}${tab}`;
+  const workHref = (sid: string, aid: string) => `/course-hub?course=${enc(sid)}&a=${enc(aid)}`;
   const pick = async (withGrades = false) => {
     const all = await rd.classes(withGrades);
     const { list, unknown } = classesNamed(all, showNames ? a.class : "");
@@ -1162,7 +1162,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         for (const x of xs) { const d = x.due! - (x.due! % DAY); by.set(d, [...(by.get(d) ?? []), x]); }
         const daysList = [...by.entries()].sort((p, q) => q[1].length - p[1].length || p[0] - q[0]);
         return result(name, a, `How much is due each day in the next ${days} days, busiest first`, daysList.map(([d, ws]) => ({ title: `${whenLabel(d)} (${fromNow(d, now)}): ${ws.length} due`, kind: "event" as any,
-          href: "/IS/calendar", sub: ws.map((w) => `${w.title}${pts(w.raw) ? ` (${pts(w.raw)} pts)` : ""}`).join(", ") })), [`${xs.length} things due in the next ${days} days.`]);
+          href: "/calendar", sub: ws.map((w) => `${w.title}${pts(w.raw) ? ` (${pts(w.raw)} pts)` : ""}`).join(", ") })), [`${xs.length} things due in the next ${days} days.`]);
       }
       if (name === "study_plan") {
         // bigger work starts earlier: 100+ points 3 days ahead, 30+ two days, the rest the day before
@@ -1340,14 +1340,14 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       if (!parts.length) {
         const dirs: [string, Need[]][] = [["classes", ["courses"]], ["calendar", ["calendar"]], ["messages", ["messages"]], ["turnins", ["turnins"]], ["teachers", ["contacts"]], ["gpa", ["gpa"]]];
         const open = dirs.filter(([, n]) => allows(n, ctx.perms, ctx.messages));
-        return { name, args: a, head: `/ (${open.length})`, items: open.map(([d]) => ({ title: `/${d}`, kind: "class", href: d === "classes" ? "/IS/courses" : `/IS/${d === "turnins" ? "files" : d === "teachers" ? "contacts" : d === "gpa" ? "grades" : d}`, sub: "Folder" })), more: 0, facts: [] };
+        return { name, args: a, head: `/ (${open.length})`, items: open.map(([d]) => ({ title: `/${d}`, kind: "class", href: d === "classes" ? "/courses" : `/${d === "turnins" ? "files" : d === "teachers" ? "contacts" : d === "gpa" ? "grades" : d}`, sub: "Folder" })), more: 0, facts: [] };
       }
       const [top, cls, sub] = parts;
       if (top === "classes" && !cls) return go("list_classes", {});
       if (top === "classes" && cls && !sub) {
         const subs: [string, ToolName][] = [["assignments", "find_assignments"], ["grades", "grade_breakdown"], ["files", "find_files"], ["materials", "find_materials"], ["posts", "find_updates"], ["teachers", "find_teachers"], ["discussions", "find_discussions"]];
         const open = subs.filter(([, t]) => allows(TOOL_PERM[t], ctx.perms, ctx.messages));
-        return { name, args: a, head: `/classes/${cls} (${open.length})`, items: open.map(([d]) => ({ title: `/classes/${cls}/${d}`, kind: "class", href: "/IS/courses", sub: "Folder" })), more: 0, facts: [] };
+        return { name, args: a, head: `/classes/${cls} (${open.length})`, items: open.map(([d]) => ({ title: `/classes/${cls}/${d}`, kind: "class", href: "/courses", sub: "Folder" })), more: 0, facts: [] };
       }
       const map: Record<string, ToolName> = { assignments: "find_assignments", grades: "grade_breakdown", files: "find_files", materials: "find_materials", posts: "find_updates", updates: "find_updates", teachers: "find_teachers", discussions: "find_discussions" };
       if (top === "classes" && map[sub]) return go(map[sub], { class: cls });
@@ -1366,7 +1366,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         const ups = (await rd.updates()).COURSE_UPDATES.filter((u) => ids.has(u.courseId) && nameHit(`${u.body} ${u.from}`, a.name));
         if (!ups.length) return none(name, a, "No post like that.");
         const u = ups[0];
-        return { name, args: a, head: `Post by ${u.from}${cname(u.courseId, all) ? ` in ${cname(u.courseId, all)}` : ""}`, items: [{ title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, u.when].filter(Boolean).join(" · ") }], more: 0, facts: [`The whole post: ${u.body}`] };
+        return { name, args: a, head: `Post by ${u.from}${cname(u.courseId, all) ? ` in ${cname(u.courseId, all)}` : ""}`, items: [{ title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, u.when].filter(Boolean).join(" · ") }], more: 0, facts: [`The whole post: ${u.body}`] };
       }
       if (kind === "message") {
         if (!ctx.messages) return none(name, a, `Ask A.I. isn't allowed to read this: "${PERM_LABEL.messages}" is off in Settings > A.I. Models, so nothing was read.`);
@@ -1375,7 +1375,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         const m = ms[0];
         const rows = (await rd.thread(String(m.id)).catch(() => null)) ?? [];
         const lines = rows.slice(-6).map((r: Raw) => `${plain(r?.author_name ?? r?.name_display, 60) || "Someone"}: ${plain(r?.message, 500)}`);
-        return { name, args: a, head: `Message: ${m.subject || "(No subject)"}`, items: [{ title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, m.time].filter(Boolean).join(" · ") }], more: 0,
+        return { name, args: a, head: `Message: ${m.subject || "(No subject)"}`, items: [{ title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/messages?thread=${enc(m.id)}`, sub: [m.from, m.time].filter(Boolean).join(" · ") }], more: 0,
           facts: lines.length ? lines.map((l: string) => `In the conversation: ${l}`) : [`Message from ${m.from}: ${m.preview}`] };
       }
       // an assignment: everything about it
@@ -1420,12 +1420,12 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       }
       if (ctx.messages && room() > 1) {
         looked.push("messages");
-        for (const m of adaptMessages(await rd.inbox().catch(() => [])) as Raw[]) add(`${m.subject} ${m.preview} ${m.from}`, { title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/IS/messages?thread=${enc(m.id)}`, sub: [m.from, "Message", m.time].filter(Boolean).join(" · ") });
+        for (const m of adaptMessages(await rd.inbox().catch(() => [])) as Raw[]) add(`${m.subject} ${m.preview} ${m.from}`, { title: m.subject || m.preview || "(No subject)", kind: "message" as any, href: `/messages?thread=${enc(m.id)}`, sub: [m.from, "Message", m.time].filter(Boolean).join(" · ") });
       }
       if (rd.may("updates") && room() > list.length) {
         looked.push("teachers' posts");
         const ids = new Set(list.map((c) => c.id));
-        for (const u of (await rd.updates().catch(() => ({ COURSE_UPDATES: [] as any[] }))).COURSE_UPDATES) if (ids.has(u.courseId)) add(`${u.body} ${u.from}`, { title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/IS/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, cname(u.courseId, all), "Post"].filter(Boolean).join(" · ") });
+        for (const u of (await rd.updates().catch(() => ({ COURSE_UPDATES: [] as any[] }))).COURSE_UPDATES) if (ids.has(u.courseId)) add(`${u.body} ${u.from}`, { title: u.body.length > 90 ? u.body.slice(0, 88) + "…" : u.body, kind: "post" as any, href: `/course-hub?course=${enc(u.courseId)}&update=${enc(u.id)}#updates`, sub: [u.from, cname(u.courseId, all), "Post"].filter(Boolean).join(" · ") });
       }
       if ((rd.may("files") || rd.may("materials")) && room() > list.length) {
         looked.push(rd.may("files") ? "files" : "materials");
@@ -1433,7 +1433,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         if (rd.may("files")) {
           const bySection: Record<string, { documents: Raw[] | null; assignments: Raw[] | null }> = {};
           for (const c of list) bySection[c.id] = { documents: await rd.documents(c.id).catch(() => null), assignments: await rd.assignments(c.id).catch(() => null) };
-          for (const f of adaptCourseFiles(bySection).files) add(f.name, { title: f.name, kind: "file" as any, href: `/IS/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`, sub: [cname(f.course, all), "File", f.parentTitle ? `on ${f.parentTitle}` : ""].filter(Boolean).join(" · ") });
+          for (const f of adaptCourseFiles(bySection).files) add(f.name, { title: f.name, kind: "file" as any, href: `/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`, sub: [cname(f.course, all), "File", f.parentTitle ? `on ${f.parentTitle}` : ""].filter(Boolean).join(" · ") });
         }
       }
       if (!looked.length) return none(name, a, "Nothing that search can read was allowed in Settings > A.I. Models.");

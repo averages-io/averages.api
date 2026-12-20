@@ -190,8 +190,8 @@ console.log("\nfind_drafts");
   const go = async (args: Record<string, unknown>, perms: readonly string[] = [...ALL, "drafts"], list: typeof rows | null = rows) => { const { ctx, rd } = mk(perms); (ctx as any).drafts = async () => { if (!list) throw new Error("down"); return list; }; return runTool("find_drafts", args, ctx, rd); };
   const r = await go({});
   check("drafts: newest edit first, with the assignment and class", r.items.map((x) => [x.title, x.sub, x.href]), [
-    ["Unit 3 Essay (my draft)", "Google Doc · for Unit 3 Essay · AP Human Geog A · Due Tue, Dec 8 · 11:59 PM (in 4 days) · edited yesterday", "/IS/course-hub?course=11&a=1102"],
-    ["Vocab poster", "Canva design · for Vocab Worksheet · Spanish 2A · Due Sat, Dec 5 · 11:59 PM (tomorrow) · edited 3 days ago", "/IS/course-hub?course=13&a=1301"]]);
+    ["Unit 3 Essay (my draft)", "Google Doc · for Unit 3 Essay · AP Human Geog A · Due Tue, Dec 8 · 11:59 PM (in 4 days) · edited yesterday", "/course-hub?course=11&a=1102"],
+    ["Vocab poster", "Canva design · for Vocab Worksheet · Spanish 2A · Due Sat, Dec 5 · 11:59 PM (tomorrow) · edited 3 days ago", "/course-hub?course=13&a=1301"]]);
   check("drafts: only Canva's", titles(await go({ app: "canva" })), ["Vocab poster"]);
   check("drafts: one class", titles(await go({ class: "spanish" })), ["Vocab poster"]);
   check("drafts: none says what drafts are", (await go({}, [...ALL, "drafts"], [])).head.startsWith("No drafts. Drafts are the Canva designs"), true);

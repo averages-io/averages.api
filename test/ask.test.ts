@@ -89,9 +89,9 @@ check("messages and the rest never read: nothing from any piece but the ticked k
 check("courses and assignments: the class name is in the work", only(["courses", "assignments"]).map((x) => x[1]), ["A class you take.", "Chemistry. Due 2026-12-11 08:00. Covers moles"]);
 const SCORE = (_g: any[], sid: string, aid: string) => (sid === "1" && aid === "9" ? { earned: 18, possible: 24 } : null);
 const full = piecesFrom(courses, work, ["courses", "grades", "assignments"], [{}], SCORE);
-check("links: a class opens its own grades", full[0].href, "/IS/course-hub?course=1#grades");
-check("links: an assignment opens that very assignment", full[1].href, "/IS/course-hub?course=1&a=9");
-check("links: without grades, the class page itself", piecesFrom(courses, work, ["courses"])[0].href, "/IS/course-hub?course=1");
+check("links: a class opens its own grades", full[0].href, "/course-hub?course=1#grades");
+check("links: an assignment opens that very assignment", full[1].href, "/course-hub?course=1&a=9");
+check("links: without grades, the class page itself", piecesFrom(courses, work, ["courses"])[0].href, "/course-hub?course=1");
 check("grades and assignments: the assignment's score is read", [full[1].text.includes("Score: 18/24 (75%)."), full[1].graded], [true, true]);
 check("cards: class name, due date and score under the title", full[1].sub, "Chemistry · Due Dec 11 · 18/24 (75%)");
 const aOnly = piecesFrom(courses, work, ["assignments", "grades"], [{}], SCORE)[0];
@@ -101,8 +101,8 @@ check("calendar, files, materials, GPA, turn-ins, contacts: nothing read yet", o
 
 console.log("\nthe answer");
 const pcs: Piece[] = [
-  { id: "a1", kind: "assignment", title: "Chem quiz", text: "Chemistry. Due Friday. Covers moles", href: "/IS/assignments", tags: "Chemistry" },
-  { id: "a2", kind: "assignment", title: "History essay", text: "History. Due Monday.", href: "/IS/assignments", tags: "History" },
+  { id: "a1", kind: "assignment", title: "Chem quiz", text: "Chemistry. Due Friday. Covers moles", href: "/assignments", tags: "Chemistry" },
+  { id: "a2", kind: "assignment", title: "History essay", text: "History. Due Monday.", href: "/assignments", tags: "History" },
 ];
 check("word match favours the chem piece", wordScore("chem quiz friday", pcs[0]) > wordScore("chem quiz friday", pcs[1]), true);
 check("rows not in the student's data are dropped", verifyRows(["Chem quiz", "Forged row"], pcs).map((p) => p.id), ["a1"]);
@@ -218,7 +218,7 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
   check("answer: a wrong count is caught", answerProblem("You have two assignments with attachments.", [R("Assignments with attachments", 6, [], "2 attachments")], "Assignments with attachments (6)\n- x (2 attachments)") !== "", true);
   {
     // run 5, Q17: "solid B grades in ... Spanish 2A" when Spanish is a C+
-    const gpa = (title: string, sub: string) => ({ title, kind: "class", sub, href: "/IS/course-hub?course=1" });
+    const gpa = (title: string, sub: string) => ({ title, kind: "class", sub, href: "/course-hub?course=1" });
     const five = [gpa("AP Human Geog A", "B = 3.0 · on track for B+"), gpa("Algebra 2A", "A = 4.0 · on track for A"), gpa("English 101", "B = 3.0 · on track for B"), gpa("Hon Biology", "A = 4.0 · on track for B+"), gpa("Spanish 2A", "C+ = 2.3 · on track for B")];
     const q17 = "You're doing great overall! Your estimated GPA is 3.26, projected to rise to 3.32. You're excelling in Algebra 2A and Hon Biology with A grades, and maintaining solid B grades in AP Human Geography, English 101, and Spanish 2A.";
     check("letter: Q17's B for a C+ class is caught", wrongLetter(q17, five), "it says B for Spanish 2A, but the results show C+");
@@ -280,7 +280,7 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
   check("fix5: best score marks the model's lookup graded", fx("what's my best score in spanish", [{ name: "find_assignments", args: { class: "Spanish 2A" } }])[0].args, { class: "Spanish 2A", sort: "highest", status: "graded" });
   check("answer: a citation where a name belongs", answerProblem("Your teachers left comments. [1] on your essay praised it.", [{ head: "Comments (3)", items: [{}, {}, {}], more: 0, facts: [] }], "") , "it uses a citation number where a name belongs");
   const t = turnOnAnswer(['Ask A.I. isn\'t allowed to read this: "Read your turn-ins" is off in Settings > A.I. Models, so nothing was read.']);
-  check("off: names the box and links to its settings", [t.text, t.sources[0].href], ['To answer this, Ask A.I. needs "Read your turn-ins", which is off, so nothing was read. Turn it on in Ask A.I. settings, then ask again.', "https://app.averages.io/IS/settings?section=ai&model=ask-ai"]);
+  check("off: names the box and links to its settings", [t.text, t.sources[0].href], ['To answer this, Ask A.I. needs "Read your turn-ins", which is off, so nothing was read. Turn it on in Ask A.I. settings, then ask again.', "https://app.averages.io/settings?section=ai&model=ask-ai"]);
   check("off: two boxes", turnOnAnswer(['… "Read your grades" and "Read your assignments" are off …']).text, 'To answer this, Ask A.I. needs "Read your grades" and "Read your assignments", which are off, so nothing was read. Turn them on in Ask A.I. settings, then ask again.');
   check("off: the link's words are in the text, so the app links them", t.text.includes(t.sources[0].title) && ASK_SETTINGS_URL.startsWith("https://app.averages.io/"), true);
 }
