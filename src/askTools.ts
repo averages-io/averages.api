@@ -240,6 +240,8 @@ const ABILITIES: { title: string; tools: ToolName[]; ask: string }[] = [
   { title: "Your Schoology messages", tools: ["find_messages"], ask: "do I have any unread messages?" },
   { title: "Your Canva and Google Drive drafts", tools: ["find_drafts"], ask: "what drafts do I have open?" },
   { title: "Search everything, and open any assignment, post or message", tools: ["search", "open_item"], ask: "what are the instructions for the Unit 3 essay?" },
+  // answered by our code from src/askHelp.ts; the tool named here only marks it as needing no box
+  { title: "How to use Averages: settings, turning in, connected apps", tools: ["list_tools"], ask: "how do I turn on dark mode?" },
 ];
 
 export interface ToolResult {

@@ -7,6 +7,7 @@
 import { ACCESS_DENIED, cmd, toolLine } from "./shellCmd.ts";
 import { subjectClasses } from "./subjects.ts";
 import { mathAnswer, mathProblem } from "./askMath.ts";
+import { appHelp, type HelpTopic } from "./askHelp.ts";
 
 export const ASK_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 export const EMBED_MODEL = "@cf/baai/bge-m3";
@@ -502,6 +503,30 @@ async function generalAnswer(ai: AskAi, body: AskBody): Promise<{ parts: AnswerP
     console.error("[ask] general answer failed: " + String((e as Error)?.message ?? e).slice(0, 200));
     return null;
   }
+}
+
+/**
+ * An answer about Averages itself, as our code wrote it (src/askHelp.ts). In another language the model puts it into
+ * that language; when it can't, or its numbers don't hold up, the English is given.
+ */
+async function helpAnswer(ai: AskAi, topic: HelpTopic, lang: string): Promise<{ parts: AnswerPart[]; refs: AskRef[]; steps: AskStep[] }> {
+  let say = topic.say, by = "an answer about Averages, written by our code, so nothing of yours was read and the model wasn't asked";
+  if (lang !== "en") {
+    try {
+      const r = (await ai.run(ASK_MODEL, { messages: [
+        { role: "system", content: `Translate the text into the language with code "${lang}" for a high school student. Keep every line on its own line, keep **bold** marks, numbers, email addresses and web addresses as they are, and add nothing. Reply with the translation only.` },
+        { role: "user", content: topic.say.join("\n") },
+      ], max_tokens: 500 })) as any;
+      const lines = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").split(/\n+/).map((x) => x.trim()).filter(Boolean);
+      if (lines.length === topic.say.length && answerAllowed(lines.join("\n")) && numbersOk(lines.join("\n"), topic.say.join("\n"))) {
+        say = lines; by = "an answer about Averages, written by our code and translated by the model; nothing of yours was read";
+      }
+    } catch (e) {
+      console.error("[ask] help translation failed: " + String((e as Error)?.message ?? e).slice(0, 200));
+    }
+  }
+  const link: AskRef = { title: topic.to.title, href: topic.to.href, kind: "link" as Piece["kind"], sub: topic.to.sub };
+  return { parts: say.map((text, i) => ({ text, sources: i ? [] : [link] })), refs: [], steps: [{ title: "Wrote the answer", run: "", out: [...say, by] }] };
 }
 
 /** Granite's answer for the question over these pieces, or null when the model fails. */
@@ -1261,7 +1286,7 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
   if (offTopic(body.question)) {
-    const text = "I can only help with your school work: your classes, grades, assignments, files and school calendar.";
+    const text = "I can only help with your school work (your classes, grades, assignments, files and school calendar) and with using Averages.";
     return { parts: [{ text, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [text, "the question isn't about school work, so nothing was read and the model wasn't asked"] }], remaining: left };
   }
   // "thanks", "hi", "ok": answered like a person would, with nothing read (it used to run the last lookup again)
@@ -1278,6 +1303,9 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
       { title: "Wrote the answer", run: "", out: [m.text, m.ok ? "our calculator worked it out, so the model wasn't asked" : "our calculator can't work this out, so our code says so (the model wasn't asked, so it can't guess)"] },
     ] };
   }
+  // how to use Averages itself ("how do I turn on dark mode", "how much is Plus"): our own answer, nothing is read
+  const help = appHelp(body.question, body.history ?? []);
+  if (help) return { ...(await helpAnswer(deps.ai, help, questionLang(body.question, body.lang))), remaining: left };
   // a study question that isn't about the student's own data: the model answers from what it knows, nothing is read
   if (generalQuestion(body.question, body.history ?? []) || studyFollowUp(body.question, body.history ?? [])) {
     const g = await generalAnswer(deps.ai, body);
