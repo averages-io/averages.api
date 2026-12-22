@@ -1079,7 +1079,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const on = items.filter((x) => x.sub.startsWith("Try"));
       return result(name, a, "What Ask A.I. can do", items, [
         `Ask A.I. answers questions about the student's own classes, grades, assignments and school work in Schoology, using only the boxes they ticked. ${on.length} of the ${items.length} things it can do are ready; the rest need a box turned on in Settings > A.I. Models.`,
-        "It can't change anything in Schoology, turn work in, or send messages, and it doesn't answer questions about anything other than school work.",
+        "It can't change anything in Schoology, turn work in, or send messages, and it doesn't answer questions about anything other than school work and using Averages.",
       ], 20);
     }
     case "available_permissions": {

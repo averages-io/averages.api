@@ -275,17 +275,17 @@ console.log("\nabout Ask A.I. itself (Dec 2026)");
 {
   const run = async (n: string, perms: readonly string[] = ALL) => { const { ctx, rd } = mk(perms); return runTool(n as any, {}, ctx, rd); };
   const tools = await run("list_tools");
-  check("list_tools: everything it can do, no Schoology request", [tools.items.length, tools.more, tools.reads.length], [18, 0, 0]);
+  check("list_tools: everything it can do, no Schoology request", [tools.items.length, tools.more, tools.reads.length], [19, 0, 0]);
   check("list_tools: a ready one has a question to try (an example, not a link)", tools.items[0], { title: "Your grade in each class", kind: "example", href: "", sub: 'Try: "what\'s my grade in Spanish?"' });
   check("list_tools: an off one names its box", tools.items.find((x) => x.title.startsWith("Your calendar"))?.sub, 'Off: turn on "Read your calendar"');
-  check("list_tools: the count of ready ones is said", /^Ask A\.I\. answers .* (\d+) of the 18 things it can do are ready/.test(tools.facts[0]), true);
+  check("list_tools: the count of ready ones is said", /^Ask A\.I\. answers .* (\d+) of the 19 things it can do are ready/.test(tools.facts[0]), true);
   check("list_tools: what it can't do", /can't change anything in Schoology/.test(tools.facts[1]), true);
   const boxes = await run("available_permissions");
   check("available_permissions: every box, on or off", boxes.items.map((x) => `${x.title}: ${x.sub.split(" · ")[0]}`).slice(0, 4), ["Read your courses: On", "Read your grades: On", "Read your assignments: On", "Read your calendar: Off"]);
   check("available_permissions: twelve boxes, messages and drafts last", [boxes.items.length, boxes.items[10].title, boxes.items[11].title], [12, "Read your messages", "Read your drafts"]);
   check("available_permissions: what an on box reads", boxes.items[0].sub, "On · class names, periods, teachers and each class's grade");
   check("available_permissions: the count", boxes.facts[0].startsWith("3 of the 12 boxes are on. On: Read your courses, Read your grades, Read your assignments. Off: Read your calendar"), true);
-  check("both need no box", [(await run("list_tools", [])).items.length, (await run("available_permissions", [])).items.length], [18, 12]);
+  check("both need no box", [(await run("list_tools", [])).items.length, (await run("available_permissions", [])).items.length], [19, 12]);
 }
 
 console.log("\ncode-written answers");
