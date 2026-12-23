@@ -118,7 +118,7 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
     date: { type: "string", description: "One day the question asks about (Dec 25, 12/25, 2026-12-25, monday): only that day" },
     class: CLASS } },
   find_files: { description: "Search all of the student's files by name (names only, never what is inside them): files teachers posted in their classes, their own Canva designs and Google Drive files started from assignments (drafts), and the files they turned in. For: my files, find a file, my Canva files, my Google Docs, the PDF for a class, files I submitted.", properties: {
-    class: CLASS, name: { type: "string", description: "Words from the file's name" },
+    class: CLASS, name: { type: "string", description: "Words from the file's name, or from the assignment it's on" },
     from: { type: "string", enum: ["any", "class", "drafts", "turned_in"], description: "class: files teachers posted; drafts: the student's own Canva and Google Drive files; turned_in: files the student submitted. any: class files and drafts" },
     app: { type: "string", enum: ["any", "canva", "gdrive"], description: "Only Canva designs or only Google Drive files (the student's drafts)" },
     type: { type: "string", enum: ["any", "pdf", "doc", "slides", "sheet", "image"] } } },
@@ -698,7 +698,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         const [documents, assignments] = await Promise.all([rd.documents(c.id).catch(() => null), rd.assignments(c.id).catch(() => null)]);
         bySection[c.id] = { documents, assignments };
       }));
-      for (const f of adaptCourseFiles(bySection).files) if (nameHit(f.name, a.name) && (!re || re.test(f.ext.toLowerCase()))) rows.push({ at: f.at, ref: { title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
+      for (const f of adaptCourseFiles(bySection).files) if ((nameHit(f.name, a.name) || nameHit(f.parentTitle ?? "", a.name)) && (!re || re.test(f.ext.toLowerCase()))) rows.push({ at: f.at, ref: { title: f.name, kind: "file" as any, type: f.ext || f.name, href: `/course-hub?course=${enc(f.course)}#materials/x${enc(f.id)}`,
         sub: [className(f.course, all), f.parentTitle ? `on ${f.parentTitle}` : "", "Class file", f.at ? dayLabel(f.at) : ""].filter(Boolean).join(" · ") } });
     }
     // the student's own Canva designs and Google Drive files (Drafts): our own storage, no Schoology request
@@ -710,7 +710,7 @@ async function runToolInner(name: ToolName, a: Record<string, unknown>, ctx: Too
         if (ds === null) facts.push("Your Canva and Google Drive drafts couldn't be read just now.");
         const DK: Record<string, [string, string]> = { docx: ["Google Doc", "doc"], doc: ["Google Doc", "doc"], pptx: ["Google Slides", "slides"], ppt: ["Google Slides", "slides"], xlsx: ["Google Sheet", "sheet"], xls: ["Google Sheet", "sheet"] };
         for (const d of ds ?? []) {
-          if ((app !== "any" && d.app !== app) || !nameHit(d.name, a.name) || !inList(d.section)) continue;
+          if ((app !== "any" && d.app !== app) || !(nameHit(d.name, a.name) || nameHit(d.from ?? "", a.name)) || !inList(d.section)) continue;
           const [kind, t] = d.app === "canva" ? ["Canva design", "image"] : DK[d.ext] ?? ["Google Drive file", ""];
           if (a.type && a.type !== "any" && a.type !== t) continue;
           rows.push({ at: d.editedAt || d.createdAt, ref: { title: d.name, kind: "file" as any, type: d.app === "canva" ? "canva" : d.ext, href: `/course-hub?course=${enc(d.section)}&a=${enc(d.assignment)}`,

@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, numbersOk, answerProblem, dayMismatch, tidyAgo, dropItemNums, missingWords, whoMismatch, tidyLead, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, viewOf, numbersOk, answerProblem, dayMismatch, tidyAgo, dropItemNums, missingWords, whoMismatch, tidyLead, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -671,6 +671,22 @@ console.log("\nrows from the app's on-device search");
   check("rows: no ranking model call", calls.slice(-1).every((c: any) => !String(c.model).includes("bge")), true);
   const made: any = await ask({ ai: AI, counter: memoryCounter() }, "u1", { question: "when is the chem quiz", rows: ["Final exam answers · Chemistry"], useMessages: false, lang: "en", perms: ["assignments"] } as any, pcs);
   check("rows that don't match: not used, and the steps say so", lines(made).some((l: string) => /didn't match your Schoology data/.test(l)), true);
+}
+
+// ---------- one assignment's result, its files, and which lookup an answer comes from (the app lays it out from that) ----------
+{
+  const CL = ["AP Chemistry", "US History"], N = ["list_classes", "find_assignments", "recent_grades", "class_summary", "open_item", "find_files", "ask_back", "teacher_comments"];
+  const go = (q: string, first = "find_assignments", names = N) => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: first, args: {} }]; fixCalls(c, q, [], CL, names); return c; };
+  check("result: how did I do on one thing opens it", go("how did I do on the titration lab?"), [{ name: "open_item", args: { kind: "assignment", name: "titration lab" } }]);
+  check("result: what did I get on it, too", go("what did I get on Quiz 4"), [{ name: "open_item", args: { kind: "assignment", name: "Quiz 4" } }]);
+  check("result: a class it names picks the class", go("how did i do on my chemistry lab 3")[0], { name: "open_item", args: { kind: "assignment", name: "lab 3", class: "AP Chemistry" } });
+  for (const q of ["how did I do on my last test?", "how did I do on my quizzes", "how did I do on it", "how did I do on my chemistry test", "how did I do on everything this week"])
+    check(`result: not one thing, so no assignment is guessed: ${q}`, go(q).some((c) => c.name === "open_item"), false);
+  check("files: for one assignment", go("what files do I have for the lab report?", "find_files"), [{ name: "find_files", args: { name: "lab report" } }]);
+  check("files: for a class stays that class", go("what files do I have for chemistry", "find_files")[0].args.name, undefined);
+  const one = [{ call: { name: "missing_work", args: { class: " AP Chemistry ", count: 3, x: "", y: null, z: { a: 1 } } }, items: [1] }];
+  check("view: the lookup and its plain filters", viewOf(one), { view: { tool: "missing_work", args: { class: "AP Chemistry", count: 3 } } });
+  check("view: none for two lookups, or nothing found", [viewOf([...one, ...one]), viewOf([{ ...one[0], items: [] }])], [{}, {}]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
