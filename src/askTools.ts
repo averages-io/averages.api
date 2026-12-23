@@ -1193,7 +1193,9 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         facts.push(`${xs.length} assignments: ${rd.may("grades") ? `${graded} graded, ` : ""}${upcoming.length} coming up${rd.may("grades") ? `, ${past} past due with no grade` : ""}.`);
         for (const x of upcoming.slice(0, 3)) refs.push({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: ["Next up", dueTxt(x.due)].join(" · ") });
       }
-      return { name, args: a, head: `${c.name} at a glance`, items: refs, more: 0, facts };
+      // "how am I doing in Biology": the grade, said by our code (the model isn't asked for a number)
+      const how = a.about === "grade" && rd.may("grades") ? (c.grade && c.grade !== "—" ? `You have ${/^[AEF]/.test(c.grade) ? "an" : "a"} ${c.grade} (${num(c.pct)}%) in ${c.name}${rd.may("gpa") && c.predicted && c.predicted !== "—" && c.predicted !== c.grade ? `, and you're on track for ${/^[AEF]/.test(c.predicted) ? "an" : "a"} ${c.predicted}` : ""}.` : `${c.name} has no grade yet.`) : "";
+      return { name, args: a, head: `${c.name} at a glance`, items: refs, more: 0, facts, ...(how ? { answer: how } : {}) };
     }
 
     case "class_schedule": {
@@ -1402,7 +1404,10 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const items: AskRef[] = [{ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid), sub: [cname(x.sid, all), dueTxt(x.due), x.sc ? scoreTxt(x.sc) : "", d.maxPoints && !x.sc ? `${num(d.maxPoints)} pts` : ""].filter(Boolean).join(" · ") }];
       if (rd.may("files")) for (const f of d.files.slice(0, 6)) items.push({ title: f.name, kind: "file" as any, href: `${workHref(x.sid, x.aid)}`, sub: `Attached to ${x.title}` });
       for (const l of d.links.slice(0, 4)) facts.push(`Attached link: ${l.title}`);
-      return { name, args: a, head: x.title, items, more: 0, facts: facts.filter(Boolean) };
+      // "how did I do on it": the score, or that there isn't one, said by our code (the model isn't asked for a number)
+      const miss = facts.includes("Marked missing.");
+      const score = a.about === "score" && rd.may("grades") ? (x.sc && !miss ? `You got ${scoreTxt(x.sc)} on ${x.title}.` : miss ? `${x.title} is marked missing${x.sc ? `, with ${scoreTxt(x.sc)}` : ", so it has no score"}.` : `${x.title} isn't graded yet.`) : "";
+      return { name, args: a, head: x.title, items, more: 0, facts: facts.filter(Boolean), ...(score ? { answer: score } : {}) };
     }
 
     case "search": {

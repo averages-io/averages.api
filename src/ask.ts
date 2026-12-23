@@ -68,7 +68,13 @@ export interface Piece {
 }
 
 export type AskTurn = { q: string; a: string };
-export type AskBody = { question: string; rows: string[]; useMessages: boolean; lang: string; perms: Perm[]; history: AskTurn[]; /** the school calendar dates the app has (null: it sent none) */ calendarDates: unknown[] | null };
+export type AskPick = { tool: string; args: Record<string, string | number | boolean> };
+/** The lookups a suggested question can ask for: only ones that read, and only with these filters. */
+export const PICKS: Record<string, readonly string[]> = {
+  open_item: ["kind", "name", "class", "about"], class_summary: ["class", "about"], grade_breakdown: ["class"], what_it_takes: ["class", "target", "points", "category"], find_assignments: ["class", "due", "sort", "name"],
+  find_files: ["name", "class", "from"], missing_work: ["class"], workload: ["days"], study_plan: ["days"], teacher_comments: ["class"], upcoming_tests: ["class", "when"], find_turnins: ["when"], get_gpa: [], list_classes: ["sort"], check_turnin: ["name", "class"],
+};
+export type AskBody = { question: string; rows: string[]; useMessages: boolean; lang: string; perms: Perm[]; history: AskTurn[]; /** the lookup a suggested question is for (the app writes both), or none for a typed one */ pick?: AskPick; /** the school calendar dates the app has (null: it sent none) */ calendarDates: unknown[] | null };
 
 /** One thing the server did for the answer, shown under "Used N steps": what it ran and what came back. */
 export interface AskStep {
@@ -113,7 +119,19 @@ export function checkAskBody(body: unknown): AskBody | { error: string } {
   // the dates the student imported from their school's calendar (they're on the device): checked by search_calendar
   const cd = (b as { calendarDates?: unknown }).calendarDates;
   if (cd !== undefined && (!Array.isArray(cd) || cd.length > 600)) return { error: "invalid_body" };
-  return { question, rows, useMessages: b.useMessages === true, lang, perms, history, calendarDates: Array.isArray(cd) ? cd : null };
+  // a suggested question comes with its lookup. One this doesn't know is left out: the question is then read like a typed one
+  const pk = (b as { pick?: { tool?: unknown; args?: unknown } | null }).pick;
+  let pick: AskPick | undefined;
+  if (pk && typeof pk === "object" && typeof pk.tool === "string" && Object.prototype.hasOwnProperty.call(PICKS, pk.tool) && pk.args && typeof pk.args === "object") {
+    const args: AskPick["args"] = {};
+    for (const k of PICKS[pk.tool]) {
+      const v = (pk.args as Record<string, unknown>)[k];
+      if (typeof v === "string" && v.trim()) args[k] = v.replace(/\s+/g, " ").trim().slice(0, 200);
+      else if ((typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean") args[k] = v as number | boolean;
+    }
+    pick = { tool: pk.tool, args };
+  }
+  return { question, rows, useMessages: b.useMessages === true, lang, perms, history, calendarDates: Array.isArray(cd) ? cd : null, ...(pick ? { pick } : {}) };
 }
 
 // Words Ask A.I. never takes or says: slurs, swearing, explicit and self-harm words, in any spelling a student might
@@ -495,6 +513,8 @@ async function generalAnswer(ai: AskAi, body: AskBody): Promise<{ parts: AnswerP
     const r = (await ai.run(ASK_MODEL, { messages, max_tokens: 400 })) as any;
     const text = String(r?.choices?.[0]?.message?.content ?? r?.response ?? "").trim();
     if (!text || !answerAllowed(text)) return null;
+    // it has read nothing, so it can't know a grade or a due date: a question that got one of those needs a lookup
+    if (!STUDY_TASK.test(body.question) && /\b(?:your|that) (?:current )?(?:grade|score)\b|\byou (?:have|got|scored|earned) (?:an? [A-F][+-]?(?![\w'])|\d+(?:\.\d+)?\s*(?:%|\/))|\b(?:it's|it is|is) due\b/i.test(text)) return null;
     // nothing of the student's was given, so nothing needs taking out (scrubText would cut long numbers like 299792458)
     const clean = text.slice(0, 2000).trim();
     if (!clean) return null;
@@ -845,14 +865,18 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     && can("open_item")) only("open_item", { kind: "assignment", name: clean(aboutM[1]) });
   // "how did I do on the titration lab", "what did I get on Quiz 4": that assignment, opened (its score and the teacher's
   // comment). "my last test" and "my quizzes" name no one assignment, so those stay lists.
-  const didM = q.match(/\b(?:how(?:'?d| did| well did) i do|what(?:'?d| did) i (?:get|score|make)|(?:what(?:'?s| is| was)|show me) my (?:score|grade|mark))\s+(?:on|for)\s+(.{3,70}?)\s*[?.!]*$/i);
+  const didM = q.match(/\b(?:how(?:'?d| did| well did| bad(?:ly)? did) i do|what(?:'?d| did) i (?:get|score|make)|(?:what(?:'?s| is| was)|show me) my (?:score|grade|mark))\s+(?:on|for)\s+(.{3,120}?)\s*[?.!]*$/i);
   if (didM && can("open_item") && !opens && !aboutM) {
-    const cls = named.length === 1 ? named[0] : "";
-    // a class it names ("my chemistry lab 3") picks the class; the rest is the assignment's name
-    const rest = clean(didM[1]).split(/\s+/).filter((w) => !cls || w.length < 3 || !words(cls).some((x) => x.startsWith(w.toLowerCase()) || w.toLowerCase().startsWith(x))).join(" ");
-    const oneItem = /\d/.test(rest) || (rest.split(/\s+/).length > 1 && WORK_WORD.test(rest) && !/s$/i.test(rest));
-    const LOOSE = /\b(last|latest|recent|newest|next|first|all|every|each|any|these|those|this|that|it|them|everything|week|month|today|yesterday|semester|quarter|class|course|average)\b/i;
-    if (oneItem && !LOOSE.test(rest)) only("open_item", { kind: "assignment", name: rest, ...(cls ? { class: cls } : {}) });
+    // a class said in full ("my AP Chemistry lab 3") picks the class; the rest is the assignment's name. A subject's
+    // word alone ("Vocabulario Quiz") doesn't: the title can have it.
+    const cls = named.length === 1 && words(named[0]).some((x) => x.length > 3 && words(didM[1]).includes(x)) ? named[0] : "";
+    const whole = clean(didM[1]), cut = cls ? whole.split(/\s+/).filter((w) => !words(cls).includes(w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))).join(" ") : whole;
+    // ("History Project" stays whole: "Project" alone could be another one)
+    const rest = /\d/.test(cut) || cut.split(/\s+/).filter(Boolean).length > 1 ? cut : whole;
+    // "my tests", "the quiz", "my last test", "my chemistry test": no one assignment
+    const BARE = /^(?:[\p{L}.]+\s+)?(?:tests?|quiz(?:zes)?|exams?|labs?|essays?|projects?|assignments?|homework|hw|work|finals?|midterms?|everything|classes|class)$/iu;
+    const LOOSE = /\b(last|latest|recent|newest|next|all|every|each|any|these|those|this|that|it|them|everything|week|month|today|yesterday|semester|quarter|average)\b/i;
+    if (rest && (/\d/.test(rest) || !BARE.test(rest) || (/\s/.test(rest) && !named.length && !/s$/i.test(rest))) && !LOOSE.test(rest)) only("open_item", { kind: "assignment", name: rest, about: "score", ...(cls ? { class: cls } : {}) });
   }
   // "what files do I have for the lab report": the class files (and drafts) of that assignment
   const filesFor = q.match(/\b(?:files?|pdfs?|handouts?|slides)\b.*?\s(?:for|on|from|with)\s+(?:the |my )?(.{3,70}?)\s*[?.!]*$/i);
@@ -1056,7 +1080,7 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   if (/\bdue\b/i.test(q) && win !== "today" && win !== "tomorrow" && !/\b(calendar|events?|schedule)\b/i.test(q) && calls.some((c) => c.name === "find_assignments")) for (let i = calls.length - 1; i >= 0; i--) if (calls[i].name === "find_events") calls.splice(i, 1);
   // no GPA unless it was asked about
   // "how am I doing in Algebra": that class's summary (its grade, what's next), not the GPA
-  if (/\bhow(?:'?s| is| am| r| are)? (?:i|i'?m|my grade|it going|things|u|you)\b.{0,20}\b(?:doing|doin'?|going|goin'?)(?!\w)|\bhow am i doin(?:g|')?(?!\w)/i.test(q) && named.length === 1 && can("class_summary") && !/\b(gpa|grade point)\b/i.test(q)) only("class_summary", { class: named[0] });
+  if (/\bhow(?:'?s| is| am| r| are)? (?:i|i'?m|my grade|it going|things|u|you)\b.{0,20}\b(?:doing|doin'?|going|goin'?)(?!\w)|\bhow am i doin(?:g|')?(?!\w)/i.test(q) && named.length === 1 && can("class_summary") && !/\b(gpa|grade point)\b/i.test(q)) only("class_summary", { class: named[0], about: "grade" });
   // "what's my GPA": always the GPA lookup (the model once wrote one with no lookup); a what-if is the GPA what-if's
   if (/\b(gpa|grade point average)\b/i.test(q) && !/\b(if|would|could|what happens)\b/i.test(q) && can("get_gpa")) only("get_gpa", {});
   const gpaAsked = /\b(gpa|grade point|overall)\b/i.test(q) || (/\bhow am i doing\b/i.test(q) && !named.length);
@@ -1146,6 +1170,25 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     if (!calls.some((c) => c.name === "list_classes" || c.name === "get_gpa") && can("list_classes")) only("list_classes", named.length === 1 ? { class: named[0] } : {});
     for (const c of calls) if ((c.name === "list_classes" || c.name === "get_gpa") && !c.args.term) c.args.term = termQ;
   }
+  // questions with one right lookup, whatever the model picked
+  const dueIn = named.length === 1 && /\bwhat(?:'?s| is| do i have)\s+(?:due|coming up|left)\b/i.test(q) && !winOf(q);
+  if (dueIn) only("find_assignments", { class: named[0], due: "upcoming", sort: "soonest" });
+  else if (named.length === 1 && /^\s*how(?:'?s| is) .{2,40} going\b/i.test(q)) only("class_summary", { class: named[0], about: "grade" });
+  else if (/\b(?:got|been|get|gets|newly|just) graded\b/i.test(q)) only("recent_grades", named.length === 1 ? { class: named[0] } : {});
+  else if (/\bgrades?\b.*\b(?:going (?:up|down)|up or down|improving|getting (?:better|worse)|dropping|trend)/i.test(q)) only("grade_trend", named.length === 1 ? { class: named[0] } : {});
+  else if (/^\s*who(?:'?s| is)?\s+(?:teaches|teaching|my (?:teachers?|\w+ teacher))\b/i.test(q)) only("find_teachers", named.length === 1 ? { class: named[0] } : {});
+  else if (/\b(?:new|any|latest|recent)\b.*\b(?:posts?|announcements?)\b/i.test(q) && !has("find_updates")) only("find_updates", named.length === 1 ? { class: named[0] } : {});
+  // "how did I do on my last test", "on my quizzes": those, graded, newest first
+  else if (/\bhow(?:'?d| did| well did) i do\b/i.test(q) && !has("open_item") && /\b(?:tests?|quiz(?:zes)?|exams?|labs?|essays?|projects?|homework|hw|assignments?)\b/i.test(q)) {
+    const k = kindIn(q);
+    if (k && !/\b(last|latest|recent|newest)\b/i.test(q)) only("find_assignments", { ...(named.length === 1 ? { class: named[0] } : {}), kind: k, status: "graded", sort: "latest" });
+    else only("recent_grades", named.length === 1 ? { class: named[0] } : {});
+  }
+  else if (/\bbusiest\b/i.test(q) && /\b(day|days|week)\b/i.test(q)) only("workload", {});
+  else if (/\bstudy plan\b/i.test(q) && !STUDY_GUIDE.test(q)) only("study_plan", named.length === 1 ? { class: named[0] } : {});
+  else if (/\b(comments?|feedback)\b/i.test(q) && /\b(teachers?|left|leave|any|what)\b/i.test(q) && !has("open_item") && !/\b(discussion|post)\b/i.test(q)) only("teacher_comments", named.length === 1 ? { class: named[0] } : {});
+  else if (/\b(?:any|what|which|do i have)\b.*\b(?:tests?|quiz(?:zes)?|exams?)\b.*\b(?:coming up|upcoming|soon)\b/i.test(q)) only("upcoming_tests", named.length === 1 ? { class: named[0] } : {});
+  else if (/^\s*what (?:did|have) i (?:turn(?:ed)? in|submit(?:ted)?|hand(?:ed)? in)\b/i.test(q)) only("find_turnins", { ...(named.length === 1 ? { class: named[0] } : {}), ...(/\b(week|recently|lately)\b/i.test(q) ? { when: "past_week" } : /\bmonth\b/i.test(q) ? { when: "past_month" } : {}) });
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);
 }
@@ -1197,8 +1240,10 @@ export function smallTalk(q: string, lang = "en"): string | null {
   return null;
 }
 
+/** Study material the model writes, not a plan for the student's own work. */
+const STUDY_GUIDE = /\bstudy plan for (?:the |my )?(?:act|sat|psat|ap exam)\b/i;
 /** Words that make a question about the student's own school data (their grades, work, classes...). */
-const PERSONAL = /\b(my|mine|me|myself)\b|\bi (?:have|got|missed|owe|turned|submitted|handed)\b|\b(today|tonight|tomorrow|tom+or+ow|tmrw?|tmrrw|2moro|this week|next week|this weekend)\b|\b(grades?|scores?|gpa|marks?|assignments?|homework|hw|due|missing|late|overdue|turn(?:ed)? in|submit(?:ted)?|teachers?|class(?:es)?|courses?|messages?|inbox|posts?|updates?|announcements?|files?|materials?|calendar|schedule|period|semester|quarter|term|drafts?|canva|schoology|averages)\b/i;
+const PERSONAL = /\b(my|mine|me|myself)\b|\b(?:did|have|had|am) i\b|\bhow'?d i\b|\b(?:tests?|quiz(?:zes)?|exams?)\b.*\b(?:coming|upcoming|soon)\b|\bupcoming\b|\b(?:graded|instructions|directions|requirements|rubric|teach(?:es)?)\b|^how(?:'?s| is| are) .{2,40} going\b|\bi (?:have|got|missed|owe|turned|submitted|handed)\b|\b(today|tonight|tomorrow|tom+or+ow|tmrw?|tmrrw|2moro|this week|next week|this weekend)\b|\b(grades?|scores?|gpa|marks?|assignments?|homework|hw|due|missing|late|overdue|turn(?:ed)? in|submit(?:ted)?|teachers?|class(?:es)?|courses?|messages?|inbox|posts?|updates?|announcements?|files?|materials?|calendar|schedule|period|semester|quarter|term|drafts?|canva|schoology|averages)\b/i;
 /**
  * A general study question that isn't about the student's own data ("what is photosynthesis", "how do I factor a
  * quadratic", "explain the causes of WW1"): answered by the model from what it knows, like a study helper, with
@@ -1314,6 +1359,14 @@ async function askOnce(deps: { ai: AskAi; counter: AskCounter; now?: number; say
   if (!questionAllowed(body.question)) return { error: "question_not_allowed" };
   const left = await deps.counter.take(uid, deps.now ?? Date.now());
   if (left < 0) return { error: "cooling_down" };
+  // a suggested question: its own lookup, straight away. Nothing has to be guessed from its words, in any language
+  if (body.pick && box && box.names.includes(body.pick.tool)) {
+    const call = { name: body.pick.tool, args: { ...body.pick.args } };
+    const step: AskStep = { title: "Picked what to look up", run: "", out: [`the suggested question comes with its lookup, so our code runs it: ${toolLine(call.name, call.args)}`] };
+    const say = deps.say ?? quiet;
+    say({ step });
+    return answerFromTools(deps.ai, body, { calls: [call], steps: [step], offered: [call.name], decided: true, suggested: true }, box, left, deps.now ?? Date.now(), say, []);
+  }
   if (offTopic(body.question)) {
     const text = "I can only help with your school work (your classes, grades, assignments, files and school calendar) and with using Averages.";
     return { parts: [{ text, sources: [] }], refs: [], steps: [{ title: "Wrote the answer", run: "", out: [text, "the question isn't about school work, so nothing was read and the model wasn't asked"] }], remaining: left };
@@ -1713,10 +1766,35 @@ export function codeLead(shown: { head: string; items: AskRef[]; more: number; a
   const n = r.items.length + r.more, x = r.items[0];
   return n === 1 ? `${what}: ${x.title}${x.sub ? ` (${x.sub})` : ""}.` : `${what}: ${n}. The first is ${x.title}${x.sub ? ` (${x.sub})` : ""}.`;
 }
+/**
+ * A suggested question's answer in a sentence, from what its lookup found: said by our code, so it can't be wrong and
+ * the model isn't asked. "" when there's no sentence for it (then the answer is written as usual).
+ */
+export function suggestedLead(call: { name: string; args: Record<string, unknown> }, r: { items: AskRef[]; more: number }): string {
+  const n = r.items.length + r.more, x = r.items[0], a = call.args;
+  if (!x) return "";
+  const parts = String(x.sub ?? "").split(" · "), due = parts.find((p) => /^Due /.test(p))?.replace(/^Due /, "").replace(/\s*\([^)]*\)$/, "") ?? "";
+  const things = (one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`), be = n === 1 ? "is" : "are", cls = String(a.class ?? "");
+  const first = n === 1 ? `It's ${x.title}${due ? `, due ${due}` : ""}.` : `${x.title} is first${due ? `, due ${due}` : ""}.`;
+  switch (call.name) {
+    case "find_assignments": {
+      const when = ({ this_week: "in the next 7 days", today: "today", tomorrow: "tomorrow", next_week: "next week", upcoming: "" } as Record<string, string>)[String(a.due)];
+      return when === undefined ? "" : `${things("thing", "things")} ${be} due${cls ? ` in ${cls}` : ""}${when ? ` ${when}` : ""}. ${first}`;
+    }
+    case "missing_work": return `${things("thing", "things")} ${be} missing or past due with no grade${cls ? ` in ${cls}` : ""}. ${n === 1 ? `It's ${x.title}.` : `The newest is ${x.title}.`} Work you turned in that isn't graded yet can be in here too.`;
+    case "upcoming_tests": return `${things("test or quiz", "tests and quizzes")} ${n === 1 ? "is" : "are"} coming up. ${first}`;
+    case "study_plan": return `${things("thing", "things")} to work on, in the order to start. Begin with ${x.title}.`;
+    case "workload": { const m = /^(.*?): (\d+) due$/.exec(x.title); return m ? `Your busiest day is ${m[1].replace(/\s*\(([^)]*)\)$/, " ($1)")}, with ${m[2]} ${m[2] === "1" ? "thing" : "things"} due.` : ""; }
+    case "find_files": return a.name ? `You have ${things("file", "files")} for ${String(a.name)}.` : "";
+    case "teacher_comments": return `Your teachers left ${things("comment", "comments")} on your graded work. The newest is on ${x.title}.`;
+    case "find_turnins": return a.when === "past_week" ? `You turned in ${things("thing", "things")} in the last 7 days.` : "";
+    default: return "";
+  }
+}
 /** Hi-there openers and the like come off: the answer starts with the answer. */
 const unGreet = (t: string) => { const s = t.replace(/^\s*(?:hey|hi|hello)(?:\s+there)?\s*[!,.]\s*/i, ""); return s.charAt(0).toUpperCase() + s.slice(1); };
 
-async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean }, box: AskToolbox, left: number, now: number, say: Say = quiet, pickHistory: AskTurn[] = body.history ?? []): Promise<AskResult> {
+async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]; steps: AskStep[]; offered: string[]; decided?: boolean; suggested?: boolean }, box: AskToolbox, left: number, now: number, say: Say = quiet, pickHistory: AskTurn[] = body.history ?? []): Promise<AskResult> {
   const history = body.history ?? [];
   const done: Done[] = [];
   const steps: AskStep[] = [...picked.steps];
@@ -1725,10 +1803,13 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
   // a question back to the student is the whole answer
   if (done.length === 1 && done[0].call.name === "ask_back") return answerAllowed(done[0].head) ? { parts: [{ text: done[0].head, sources: [] }], refs: [], steps, remaining: left } : { error: "question_not_allowed" };
   for (let round = 2; round <= MAX_ROUNDS; round++) {
-    // the question's own words settled the lookup and it found something: nothing more to look up
-    if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length)) {
+    // a suggested question is answered by its own lookup, whatever it found
+    if (picked.suggested) break;
+    // the question's own words settled the lookup and it found something, or there's none ("nothing turned in this week"
+    // is the answer; only a name that wasn't found is worth looking for another way): nothing more to look up
+    if (round === 2 && picked.decided && done.every((d) => d.items.length || d.facts.length || d.call.args.about === "score" || !("name" in d.call.args || "text" in d.call.args || "class" in d.call.args))) {
       const ls = await outputsOf(box, done);
-      steps.push({ title: "Checked the results", run: ls.run, out: [...ls.out, "the lookup came from the question's own words and found what it asked for, so nothing more is looked up"] });
+      steps.push({ title: "Checked the results", run: ls.run, out: [...ls.out, "the lookup came from the question's own words, so nothing more is looked up"] });
       say({ step: steps[steps.length - 1] });
       break;
     }
@@ -1779,6 +1860,20 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     const list = shown.filter((r) => r.items.length).flatMap((r) => [{ text: `${r.head}:`, sources: [] }, ...r.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true }))]);
     return { parts: [{ text: lead, sources: [] }, ...list], refs: items, steps, remaining: left, ...viewOf(shown) };
   }
+  if (picked.suggested && inEnglish(body) && shown.length === 1) {
+    const lead = suggestedLead(shown[0].call, shown[0]);
+    if (lead) {
+      steps.push({ title: "Wrote the answer", run: "", out: [lead, "a suggested question, so our code says what its lookup found (the model wasn't asked)"] });
+      const d = shown[0];
+      return { parts: [{ text: lead, sources: [] }, { text: `${d.head}:`, sources: [] }, ...d.items.map((x) => ({ text: `${x.title}${x.sub ? ` (${x.sub})` : ""}`, sources: [x], item: true })), ...(d.more ? [{ text: `and ${d.more} more`, sources: [] }] : [])], refs: items, steps, remaining: left, ...viewOf(shown) };
+    }
+  }
+  // nothing found for a suggested question: the lookup's own words for it
+  if (picked.suggested && inEnglish(body) && shown.length && shown.every((d) => !d.items.length && !d.answer)) {
+    const lead = [...new Set(shown.map((d) => d.head.trim().replace(/([^.!?])$/, "$1.")))].join(" ");
+    steps.push({ title: "Wrote the answer", run: "", out: [lead, "the lookup found nothing, and our code says so (the model wasn't asked)"] });
+    return { parts: [{ text: lead, sources: [] }], refs: [], steps, remaining: left };
+  }
   // a lookup that couldn't be done (it needs something from the student, or couldn't read): said as it is, so the model
   // can't guess around it
   const STUCK = /\?$|couldn't be read|isn't available|^Give a /;
@@ -1805,7 +1900,7 @@ async function answerFromTools(ai: AskAi, body: AskBody, picked: { calls: Call[]
     if (still) { checked += `${checked ? "; " : ""}"${lead.slice(0, 100)}": ${still}, so our code wrote the answer from the list`; lead = ""; }
   }
   // never only a list: when the model's answer didn't hold up (or there was none), our code says the count and the first one
-  if (!lead) { lead = codeLead(shown); if (lead && !checked) checked = "no answer from the model, so our code wrote it from the list"; }
+  if (!lead) { lead = (inEnglish(body) && shown.length === 1 && suggestedLead(shown[0].call, shown[0])) || codeLead(shown); if (lead && !checked) checked = "no answer from the model, so our code wrote it from the list"; }
   lead = dropItemNums(lead, pieces.map((p) => p.title));
   if (inEnglish(body)) lead = fixArticles(tidyAgo(tidyLead(missingWords(lead, shown.map((r) => r.call.name)))));
   if (out && out.text && !answerAllowed(out.text)) return { error: "question_not_allowed" };
@@ -1844,8 +1939,21 @@ async function answerFromPieces(deps: { ai: AskAi; counter: AskCounter; now?: nu
   let out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
   // nothing left to show once the citations are out ("[1][2][3]"): asked once more
   if (!groups.length && out?.text && !answerParts(out.text, chosen).length) out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, worked);
+  // its numbers, letters and days are checked against what was read, as a lookup's answer is. Wrong twice: our code says it
+  // isn't sure and lists what's closest, never a grade or a date nobody has
+  const given = `${chosen.map((p) => `${p.title} ${p.sub ?? ""} ${p.text}`).join("\n")}\n${worked}\n${body.question}\n${history.map((t) => t.q).join("\n")}\n${TODAY_LINE(now)} ${new Date(now).getUTCFullYear()} ${overview.classes} ${overview.assignments}`;
+  const unsure = (t: string) => !numbersOk(t, given) || (/\b(?:grade|have|got|is) (?:is )?an? [A-F][+-]?(?![\w'])/.test(t) && !new RegExp(`(?<![\\w])${(/\b(?:grade|have|got|is) (?:is )?an? ([A-F][+-]?)(?![\w'])/.exec(t)?.[1] ?? "").replace(/[+]/g, "\\+")}(?![\\w+-])`).test(given));
+  let closest = false;
+  if (out?.text && unsure(out.text)) {
+    out = await askGranite(deps.ai, body.question, chosen, body.lang, history, overview, order, now, `${worked}\n(An earlier answer used a number that isn't in the data. Use only numbers from the data.)`);
+    if (out?.text && unsure(out.text)) { closest = true; out = { ...out, text: chosen.length ? "I'm not sure about that one. These are the closest things I found:" : "I couldn't find that in your classes." }; }
+  }
   if (out === null || !out.text) return { error: "ask_unavailable" };
   if (!answerAllowed(out.text)) return { error: "question_not_allowed" };
+  if (closest) {
+    const near = chosen.slice(0, 5);
+    return { parts: [{ text: out.text, sources: [] }, ...near.map((p) => ({ text: itemLine(p), sources: [refOf(p)], item: true }))], refs: near.map(refOf), steps: [{ title: "Wrote the answer", run: "", out: [out.text, "checked: the model's answer had a number or grade that isn't in your data, twice, so it isn't shown"] }], remaining: left };
+  }
   const nC = chosen.filter((p) => p.kind === "class").length, nA = chosen.length - nC;
   const steps: AskStep[] = [];
   if (clean.length) {

@@ -88,7 +88,7 @@ await chat("study help mixed into the chat", [
 
 await chat("pointing back at a class by 'it' and 'there'", [
   { say: "how am I doing in hon biology", a: "You have an A (94%) in Hon Biology.", expect: { name: "class_summary", args: { class: "Hon Biology" } } },
-  { say: "what tests are coming up in it", a: "Unit 5 Test (Fri).", expect: { name: "find_assignments", args: { class: "Hon Biology", kind: "test" } } },
+  { say: "what tests are coming up in it", a: "Unit 5 Test (Fri).", expect: { name: "upcoming_tests", args: { class: "Hon Biology" } } },
 ]);
 
 await chat("one assignment from a list, by 'it' and 'the first one'", [
@@ -182,7 +182,7 @@ const REVIEW = ["AP Chemistry", "Algebra II", "English 10", "U.S. History", "Spa
   check("'what do i have in spanish this week' (model: a study plan)", (await got(picks("study_plan", { days: 7 }), "what do i have in spanish this week"))[0], { tool: "find_assignments", due: "this_week", sort: "soonest", class: "Spanish III" });
   const chemH = [{ q: "what about in my chem class only", a: "You have a B (85.42%) in AP Chemistry." }];
   check("'what assignments are due in that class' (model: a search for the class name)", (await got(picks("search", { text: "AP Chemistry" }), "what assignments are due in that class", chemH))[0], { tool: "find_assignments", due: "upcoming", sort: "soonest", class: "AP Chemistry" });
-  check("'how am i doin in english rn'", (await got(POOR, "how am i doin in english rn"))[0], { tool: "class_summary", class: "English 10" });
+  check("'how am i doin in english rn'", (await got(POOR, "how am i doin in english rn"))[0], { tool: "class_summary", class: "English 10", about: "grade" });
   const algH = [{ q: "algebra grade?", a: "You have an A (95.8%) in Algebra II." }];
   check("'algebra grade?' (model: the breakdown)", (await got(picks("grade_breakdown"), "algebra grade?"))[0], { tool: "list_classes", class: "Algebra II" });
   check("'and history' after it (model: a class summary)", (await got(picks("class_summary"), "and history", algH))[0], { tool: "list_classes", class: "U.S. History" });

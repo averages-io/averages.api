@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/ask.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, viewOf, numbersOk, answerProblem, dayMismatch, tidyAgo, dropItemNums, missingWords, whoMismatch, tidyLead, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
+import { checkAskBody, questionAllowed, answerAllowed, scrubText, verifyRows, wordScore, answerParts, buildPrompt, memoryCounter, unlimitedCounter, smallTalk, generalQuestion, resolveFollowUp, pickTools, neuronsOf, DAILY_NEURONS, piecesFrom, ask, patient, rankPieces, sortPieces, orderFor, digest, cutFor, leadIn, fixCalls, viewOf, suggestedLead, EMBED_MODEL, studyFollowUp, numbersOk, answerProblem, dayMismatch, tidyAgo, dropItemNums, missingWords, whoMismatch, tidyLead, wrongLetter, turnOnAnswer, followsOn, aboutAnswer, codeLead, fixArticles, offTopic, questionLang, ASK_SETTINGS_URL, ASK_MODEL, PERMS, type Piece } from "../src/ask.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -247,7 +247,7 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
       for (const q of ["what's my grade in spanish?", "what can I do to raise my grade in Spanish?", "can you help me with my grades?"]) check(`about me: "${q}" isn't about Ask A.I.`, route(q) === "list_tools" || route(q) === "available_permissions", false);
       check("answer: 'N of the M' the lookup counted is fine", answerProblem("14 of the 18 things I can do are ready.", [{ head: "What Ask A.I. can do", items: Array.from({ length: 18 }, (_, i) => ({ title: `x${i}`, kind: "link", sub: "" })), more: 0, facts: ["... 14 of the 18 things it can do are ready ..."] }], "what can you do"), "");
     }
-    check("letter: a named class keeps its summary", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: {} }]; fixCalls(c, "how am I doing in Spanish?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "class_summary", args: { class: "Spanish 2A" } }]);
+    check("letter: a named class keeps its summary", (() => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: "class_summary", args: {} }]; fixCalls(c, "how am I doing in Spanish?", [], ["AP Human Geog A", "Spanish 2A"], ["list_classes", "class_summary", "ask_back"]); return c; })(), [{ name: "class_summary", args: { class: "Spanish 2A", about: "grade" } }]);
     check("letter: two English classes, either letter is fine", wrongLetter("You have an A in English.", [{ title: "English 101", kind: "class", sub: "Current grade B (85%)" }, { title: "English 102", kind: "class", sub: "Current grade A (94%)" }]), "");
     check("letter: an article 'A' isn't a grade", wrongLetter("A great term in Spanish so far.", five), "");
     check("letter: class codes like 2A aren't grades", wrongLetter("Your Algebra 2A grade is solid.", five), "");
@@ -477,7 +477,7 @@ console.log("\na new question, or one that follows on (Dec 2026)");
     { const c = [{ name: "find_turnins", args: {} as Record<string, unknown> }]; fixCalls(c, "when is that assignment due", [], CL, ["find_assignments", "find_turnins", "ask_back"]); check("'that assignment' in a new chat asks which one", c, [{ name: "ask_back", args: { question: "Which assignment do you mean?" } }]); }
     { const c = [{ name: "ask_back", args: { question: "Which teacher?" } as Record<string, unknown> }, { name: "find_updates", args: { class: "Algebra 2A" } }]; fixCalls(c, "what did my teacher say", [], CL, ["find_updates", "find_messages", "open_item", "ask_back"]); check("'what did my teacher say' is what teachers posted and sent, not a message named 'my teacher'", c.map((x) => [x.name, x.args]), [["find_updates", {}], ["find_messages", {}]]); }
     check("a class only the last answer named is dropped", f2("what's due this week", [{ name: "find_assignments", args: { class: "Algebra 2A", due: "this_week" } }]), [{ name: "find_assignments", args: { due: "this_week", sort: "soonest" } }]);
-    check("a class the question names in short stays", f2("what's due in algebra", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);
+    check("a class the question names in short stays", f2("what's due in algebra", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A", due: "upcoming", sort: "soonest" } }]);
     check("pointing back at the last answer's class keeps it", f2("what else is due in that class?", [{ name: "find_assignments", args: { class: "Algebra 2A" } }]), [{ name: "find_assignments", args: { class: "Algebra 2A" } }]);
     check("the class the question before named stays", f2("what if I get 40/50 on it?", [{ name: "what_if", args: { class: "Spanish 2A", score: "40/50" } }], [{ q: "what's my grade in Spanish", a: "C+" }]), [{ name: "what_if", args: { class: "Spanish 2A", score: "40/50" } }]);
   }
@@ -509,13 +509,13 @@ console.log("\na new question, or one that follows on (Dec 2026)");
     const g = (q: string, calls: { name: string; args: Record<string, unknown> }[], hist: { q: string; a: string }[] = [], cls = CL) => { fixCalls(calls, q, hist, cls, N); return calls; };
     check("turn-ins: 'recently' isn't an assignment", g("what did i turn in recently", [{ name: "check_turnin", args: { name: "recently" } }]), [{ name: "find_turnins", args: { when: "past_week" } }]);
     check("turn-ins: a named one is checked", g("did i turn in the vocab worksheet", [{ name: "find_turnins", args: {} }]), [{ name: "check_turnin", args: { name: "vocab worksheet" } }]);
-    check("how am I doing in a class: its summary", g("how am i doing in spanish", [{ name: "get_gpa", args: {} }]), [{ name: "class_summary", args: { class: "Spanish 2A" } }]);
+    check("how am I doing in a class: its summary", g("how am i doing in spanish", [{ name: "get_gpa", args: {} }]), [{ name: "class_summary", args: { class: "Spanish 2A", about: "grade" } }]);
     check("GPA: always the GPA lookup", g("what is my gpa", []), [{ name: "get_gpa", args: {} }]);
     check("GPA: a what-if stays the what-if", g("what would my gpa be if i get an A in spanish", [{ name: "gpa_what_if", args: { class: "Spanish 2A", letter: "A" } }])[0].name, "gpa_what_if");
     check("calendar: 'on my calendar this week' over a study plan", g("what's on my calendar this week", [{ name: "study_plan", args: {} }]), [{ name: "search_calendar", args: { when: "this_week" } }]);
     check("not their class: said plainly", g("what is my grade in chemistry", [{ name: "list_classes", args: {} }]), [{ name: "ask_back", args: { question: "You're not in a Chemistry class. Your classes are AP Human Geog A, Algebra 2A, Spanish 2A." } }]);
     check("not their class: a time isn't a class", g("what is due in the next 7 days", [{ name: "find_assignments", args: {} }])[0].name, "find_assignments");
-    check("subjects: math is Algebra 2A", g("how am i doing in math", [{ name: "list_classes", args: {} }]), [{ name: "class_summary", args: { class: "Algebra 2A" } }]);
+    check("subjects: math is Algebra 2A", g("how am i doing in math", [{ name: "list_classes", args: {} }]), [{ name: "class_summary", args: { class: "Algebra 2A", about: "grade" } }]);
     check("subjects: no math class is said plainly", g("what is my grade in math", [{ name: "list_classes", args: {} }], [], ["AP Human Geog A", "Spanish 2A"])[0].args.question, "You're not in a Math class. Your classes are AP Human Geog A, Spanish 2A.");
     check("subjects: another language's word", g("cual es mi calificacion en ingles", [{ name: "list_classes", args: {} }], [], ["English 101", "Spanish 2A"])[0].args, { class: "English 101" });
     const one = [{ q: "what is due monday", a: "HW 5.1 Exponentials (Algebra 2A) is due Monday." }];
@@ -677,16 +677,45 @@ console.log("\nrows from the app's on-device search");
 {
   const CL = ["AP Chemistry", "US History"], N = ["list_classes", "find_assignments", "recent_grades", "class_summary", "open_item", "find_files", "ask_back", "teacher_comments"];
   const go = (q: string, first = "find_assignments", names = N) => { const c: { name: string; args: Record<string, unknown> }[] = [{ name: first, args: {} }]; fixCalls(c, q, [], CL, names); return c; };
-  check("result: how did I do on one thing opens it", go("how did I do on the titration lab?"), [{ name: "open_item", args: { kind: "assignment", name: "titration lab" } }]);
-  check("result: what did I get on it, too", go("what did I get on Quiz 4"), [{ name: "open_item", args: { kind: "assignment", name: "Quiz 4" } }]);
-  check("result: a class it names picks the class", go("how did i do on my chemistry lab 3")[0], { name: "open_item", args: { kind: "assignment", name: "lab 3", class: "AP Chemistry" } });
+  check("result: how did I do on one thing opens it", go("how did I do on the titration lab?"), [{ name: "open_item", args: { kind: "assignment", name: "titration lab", about: "score" } }]);
+  check("result: what did I get on it, too", go("what did I get on Quiz 4"), [{ name: "open_item", args: { kind: "assignment", name: "Quiz 4", about: "score" } }]);
+  check("result: a class it names picks the class", go("how did i do on my chemistry lab 3")[0], { name: "open_item", args: { kind: "assignment", name: "lab 3", about: "score", class: "AP Chemistry" } });
   for (const q of ["how did I do on my last test?", "how did I do on my quizzes", "how did I do on it", "how did I do on my chemistry test", "how did I do on everything this week"])
     check(`result: not one thing, so no assignment is guessed: ${q}`, go(q).some((c) => c.name === "open_item"), false);
   check("files: for one assignment", go("what files do I have for the lab report?", "find_files"), [{ name: "find_files", args: { name: "lab report" } }]);
   check("files: for a class stays that class", go("what files do I have for chemistry", "find_files")[0].args.name, undefined);
+  // these ran no lookup at all before: the question was read as a study question, and the model made a grade up
+  for (const q of ["How did I do on Tarea: Vocabulario Unidad 5?", "how'd I do on Unit 4 Quiz: Polynomials?", "What did I get on Grammar Check?", "Any tests coming up?", "What did I turn in this week?"])
+    check(`own data, never a study question: ${q}`, [generalQuestion(q), generalQuestion(q, [{ q: "How am I doing in Spanish?", a: "A B (84.8%)." }]), studyFollowUp(q, [{ q: "why is the sky blue", a: "Light scatters." }])], [false, false, false]);
+  for (const q of ["How did the Civil War start?", "what did Newton do on gravity", "how do I factor a quadratic", "why does heat speed up a reaction"]) check(`still a study question: ${q}`, generalQuestion(q), true);
+  check("result: any title, with no number in it", go("How did I do on Grammar Check?")[0].args, { kind: "assignment", name: "Grammar Check", about: "score" });
+  check("result: a class's kind of work isn't one assignment", go("how did I do on my history project").some((c) => c.name === "open_item"), false);
+  const bodyOf = (pick: unknown) => (checkAskBody({ question: "x?", pick }) as any).pick;
+  check("pick: a suggestion's lookup, its known filters only", bodyOf({ tool: "open_item", args: { name: " Lab  3 ", about: "score", path: "/x", kind: { a: 1 } } }), { tool: "open_item", args: { name: "Lab 3", about: "score" } });
+  check("pick: a lookup it can't ask for, or junk, is left out", [bodyOf({ tool: "find_messages", args: {} }), bodyOf({ tool: "constructor", args: {} }), bodyOf("open_item"), bodyOf({ tool: "ls" })], [undefined, undefined, undefined, undefined]);
   const one = [{ call: { name: "missing_work", args: { class: " AP Chemistry ", count: 3, x: "", y: null, z: { a: 1 } } }, items: [1] }];
   check("view: the lookup and its plain filters", viewOf(one), { view: { tool: "missing_work", args: { class: "AP Chemistry", count: 3 } } });
   check("view: none for two lookups, or nothing found", [viewOf([...one, ...one]), viewOf([{ ...one[0], items: [] }])], [{}, {}]);
+}
+
+// ---------- a made-up grade never reaches the student, whichever way the question was read ----------
+{
+  const LIE = "That grade is a B (61.7%). It's due Friday, Jan 8, so no need to worry about it yet.";
+  const liar = { run: async (m: string, i: any) => (m === EMBED_MODEL ? { data: [i.text].flat().map(() => [1, 0]) } : i.tools ? { choices: [{ message: { content: "hm" } }] } : { response: LIE }) };
+  const base = { rows: [], useMessages: false, lang: "en", perms: ["courses", "grades", "assignments"] as any, history: [], calendarDates: null };
+  const ps: any[] = [{ id: "a", kind: "assignment", title: "Lab 3", text: "Lab 3, AP Chemistry, 45/50 (90%)", href: "/course-hub?course=1&a=2", sub: "AP Chemistry · 45/50 (90%)" }];
+  const r1: any = await ask({ ai: liar as any, counter: memoryCounter() }, "g1", { ...base, question: "tell me something about my lab" } as any, ps);
+  check("general read: a grade that isn't in the data isn't shown", [JSON.stringify(r1.parts).includes("61.7"), /not sure/.test(r1.parts[0].text), r1.refs[0].title], [false, true, "Lab 3"]);
+  const r2: any = await ask({ ai: liar as any, counter: memoryCounter() }, "g2", { ...base, question: "why is the sky blue" } as any, ps);
+  check("study answer: it read nothing, so it can't give a grade either", JSON.stringify(r2.parts ?? r2).includes("61.7"), false);
+  // a suggestion's lookup runs as sent, and a lie from the model isn't even asked for
+  let ran: any = null;
+  const box: any = { names: ["open_item"], specs: [], context: async () => ({ text: "", classes: [] }), run: async (name: string, args: any) => { ran = { name, args }; return { head: "Lab 3", items: [{ title: "Lab 3", href: "/x", kind: "assignment", sub: "" }], more: 0, facts: [], step: { title: "Opened it", run: "", out: [] }, answer: "You got 45/50 (90%) on Lab 3." }; } };
+  const r3: any = await ask({ ai: liar as any, counter: memoryCounter() }, "g3", { ...base, question: "\u00bfC\u00f3mo me fue en Lab 3?", pick: { tool: "open_item", args: { name: "Lab 3", about: "score" } } } as any, ps, [], box);
+  check("suggestion: its lookup, whatever its words", [ran, r3.view.tool, JSON.stringify(r3.parts).includes("61.7")], [{ name: "open_item", args: { name: "Lab 3", about: "score" } }, "open_item", false]);
+  const lead = (name: string, args: any, items: any[], more = 0) => suggestedLead({ name, args }, { items, more } as any);
+  const it = { title: "Quiz 2", href: "", kind: "assignment", sub: "Algebra · Due Fri, Dec 25 · 9:00 AM (in 2 days)" };
+  check("suggestion's sentence: one, and several", [lead("find_assignments", { due: "this_week" }, [it]), lead("find_assignments", { due: "upcoming", class: "Algebra" }, [it, it], 3)], ["1 thing is due in the next 7 days. It's Quiz 2, due Fri, Dec 25.", "5 things are due in Algebra. Quiz 2 is first, due Fri, Dec 25."]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
