@@ -172,7 +172,7 @@ check("lead-in keeps Mr. whole", leadIn("Your teachers are Ms. Rivera, Mr. Okafo
   check("fix: did I turn in X checks X", fx("did I turn in the population pyramid project?", [{ name: "find_turnins", args: {} }]), [{ name: "check_turnin", args: { name: "population pyramid project" } }]);
   check("fix: best score in a class is assignments", fx("what's my best score in English?", [{ name: "list_classes", args: {} }]), [{ name: "find_assignments", args: { sort: "highest", status: "graded", class: "English 101" } }]);
   check("fix: which class is my worst is classes", fx("which class has my lowest grade", [{ name: "find_assignments", args: {} }]), [{ name: "list_classes", args: { sort: "grade_lowest" } }]);
-  check("fix: most recent graded is the newest grades", fx("what is the most recent assignment that was graded in my AP class", [{ name: "find_assignments", args: { class: "AP Human Geog A" } }]), [{ name: "recent_grades", args: { class: "AP Human Geog A" } }]);
+  check("fix: most recent graded is the newest grades", fx("what is the most recent assignment that was graded in my AP class", [{ name: "find_assignments", args: { class: "AP Human Geog A" } }]), [{ name: "recent_grades", args: { class: "AP Human Geog A", about: "last" } }]);
   check("fix: what do I need for an A is the grade math", fx("what do I need on the 50 point test to get an A in algebra", [{ name: "find_assignments", args: {} }]), [{ name: "what_it_takes", args: { target: "A", points: 50, class: "Algebra 2A" } }]);
   check("fix: what if I get 80", fx("what if I get an 80% on the next test in spanish", [{ name: "list_classes", args: {} }]), [{ name: "what_if", args: { score: "80%", class: "Spanish 2A" } }]);
   check("fix: due this week is assignments, not the calendar too", fx("what do I have due this week?", [{ name: "find_events", args: { when: "this_week" } }, { name: "find_assignments", args: { due: "this_week" } }]).map((c) => c.name), ["find_assignments"]);
@@ -682,6 +682,8 @@ console.log("\nrows from the app's on-device search");
   check("result: a class it names picks the class", go("how did i do on my chemistry lab 3")[0], { name: "open_item", args: { kind: "assignment", name: "lab 3", about: "score", class: "AP Chemistry" } });
   for (const q of ["how did I do on my last test?", "how did I do on my quizzes", "how did I do on it", "how did I do on my chemistry test", "how did I do on everything this week"])
     check(`result: not one thing, so no assignment is guessed: ${q}`, go(q).some((c) => c.name === "open_item"), false);
+  for (const [q, args] of [["what is my most recent quiz grade?", { kind: "quiz", about: "last" }], ["how did I do on my last test?", { kind: "test", about: "last" }], ["what's my latest grade", { about: "last" }], ["what are my most recent grades", {}], ["my last 3 quiz scores", { kind: "quiz" }]] as const)
+    check(`newest: ${q}`, go(q, "recent_grades"), [{ name: "recent_grades", args }]);
   check("files: for one assignment", go("what files do I have for the lab report?", "find_files"), [{ name: "find_files", args: { name: "lab report" } }]);
   check("files: for a class stays that class", go("what files do I have for chemistry", "find_files")[0].args.name, undefined);
   // these ran no lookup at all before: the question was read as a study question, and the model made a grade up

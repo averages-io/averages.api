@@ -1189,6 +1189,13 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
   else if (/\b(comments?|feedback)\b/i.test(q) && /\b(teachers?|left|leave|any|what)\b/i.test(q) && !has("open_item") && !/\b(discussion|post)\b/i.test(q)) only("teacher_comments", named.length === 1 ? { class: named[0] } : {});
   else if (/\b(?:any|what|which|do i have)\b.*\b(?:tests?|quiz(?:zes)?|exams?)\b.*\b(?:coming up|upcoming|soon)\b/i.test(q)) only("upcoming_tests", named.length === 1 ? { class: named[0] } : {});
   else if (/^\s*what (?:did|have) i (?:turn(?:ed)? in|submit(?:ted)?|hand(?:ed)? in)\b/i.test(q)) only("find_turnins", { ...(named.length === 1 ? { class: named[0] } : {}), ...(/\b(week|recently|lately)\b/i.test(q) ? { when: "past_week" } : /\bmonth\b/i.test(q) ? { when: "past_month" } : {}) });
+  // "my most recent quiz grade", "how did I do on my last test": only that kind, and just the one when it asks for one
+  for (const c of calls) if (c.name === "recent_grades") {
+    const k = kindIn(q);
+    if (k) c.args.kind = k; else delete c.args.kind;
+    const one = /\b(?:most recent|latest|last|newest)\s+(?:[\p{L}\d.]+\s+){0,3}?(?:grade|score|mark|test|quiz|exam|midterm|essay|lab|project|assignment|homework)(?![\p{L}])/iu.test(q) && !/\b(?:grades|scores|marks|tests|quizzes|exams|essays|labs|projects|assignments)\b/i.test(q) && !/\b(?:last|past) (?:\d+|few|couple|week|month)\b/i.test(q);
+    if (one) { c.args.about = "last"; delete c.args.count; } else if (c.args.count === 1) delete c.args.count;
+  }
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);
 }

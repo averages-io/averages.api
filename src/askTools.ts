@@ -149,7 +149,7 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
   ask_back: { description: "Ask the student a short question back, only when the question can't be answered without knowing something (which class, which assignment).", properties: {
     question: { type: "string" } } },
   recent_grades: { description: "The newest grades the student got, most recently graded first. For: most recent grade, latest scores, what got graded, new grades.", properties: {
-    class: CLASS, count: { type: "number" } } },
+    class: CLASS, kind: { type: "string", enum: ["any", "test", "quiz", "homework", "project", "essay", "lab"], description: "Only this kind, when the question names one (my last quiz)" }, count: { type: "number" } } },
   missing_work: { description: "Work that is missing or past due with no grade.", properties: { class: CLASS } },
   upcoming_tests: { description: "Tests and quizzes coming up, soonest first.", properties: {
     class: CLASS, when: { type: "string", enum: ["this_week", "next_week", "upcoming"] } } },
@@ -1098,8 +1098,13 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const { all, list, unknown } = await pick();
       if (unknown) return unknownClass(all);
       const grades = await rd.grades();
-      const titles = new Map<string, string>();
-      await Promise.all(list.map(async (c) => { for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) titles.set(`${c.id}/${x?.id}`, plain(x?.title) || "Untitled"); }));
+      const titles = new Map<string, string>(), tests = new Set<string>();
+      await Promise.all(list.map(async (c) => { for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) { titles.set(`${c.id}/${x?.id}`, plain(x?.title) || "Untitled"); if (String(x?.type) === "assessment") tests.add(`${c.id}/${x?.id}`); } }));
+      // "my last quiz": only that kind, by its title (a test is also what Schoology calls one)
+      const kind = String(a.kind ?? "any"), re = KIND_RE[kind];
+      // (homework is what students call anything that isn't a test or a quiz)
+      const isKind = (k: string) => !re || (kind === "homework" && !tests.has(k) && !KIND_RE.test.test(titles.get(k) ?? "") && !KIND_RE.quiz.test(titles.get(k) ?? "")) || re.test(titles.get(k) ?? "") || (kind === "test" && tests.has(k) && !KIND_RE.quiz.test(titles.get(k) ?? ""));
+      const kindName = re ? ({ test: "test", quiz: "quiz", homework: "homework", project: "project", essay: "essay", lab: "lab" } as Record<string, string>)[kind] : "";
       const ids = new Set(list.map((c) => c.id));
       const rows: { ref: AskRef; at: number; due: number }[] = [];
       for (const g of grades) {
@@ -1107,7 +1112,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         if (!ids.has(sid)) continue;
         for (const r of gradeRows(g)) {
           const sc = scoreOf(r), aid = String(r?.assignment_id ?? "");
-          if (!sc) continue;
+          if (!sc || !isKind(`${sid}/${aid}`)) continue;
           const at = (Number(r?.timestamp) || 0) * 1000;
           rows.push({ at, due: 0, ref: { title: titles.get(`${sid}/${aid}`) ?? "Graded work", kind: "assignment", href: workHref(sid, aid),
             sub: [cname(sid, all), scoreTxt(sc), at ? `graded ${fromNow(at, now)}` : ""].filter(Boolean).join(" · ") } });
@@ -1121,8 +1126,14 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         for (const r of rows) r.due = dues.get(r.ref.href) ?? 0;
       }
       rows.sort((x, y) => (timed ? y.at - x.at : y.due - x.due));
-      if (!rows.length) return none(name, a, "No grades yet.");
-      return result(name, a, `${timed ? "Your newest grades, most recently graded first" : "Your graded work, latest due first (Schoology didn't say when each was graded)"}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, rows.map((r) => r.ref), [], Math.min(15, Math.max(1, Number(a.count) || 10)));
+      const inOne = list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : "";
+      if (!rows.length) return none(name, a, kindName ? `No ${kindName} grades yet${inOne}.` : `No grades yet${inOne}.`);
+      // "what's my most recent quiz grade": that one, said by our code
+      if (a.about === "last") {
+        const x = rows[0].ref, sc = String(x.sub).split(" · ").find((p) => /^[\d.]+(?:\/| points)/.test(p)) ?? "";
+        return { name, args: a, head: `Your most recent ${kindName ? `${kindName} ` : ""}grade${inOne}`, items: [x], more: 0, facts: [], answer: `Your most recent ${kindName ? `${kindName} ` : ""}grade${inOne} is ${sc} on ${x.title}.${timed ? "" : " (Schoology didn't say when each was graded, so this goes by due date.)"}` };
+      }
+      return result(name, a, `${timed ? `Your newest ${kindName ? `${kindName} ` : ""}grades, most recently graded first` : "Your graded work, latest due first (Schoology didn't say when each was graded)"}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, rows.map((r) => r.ref), [], Math.min(15, Math.max(1, Number(a.count) || 10)));
     }
 
     case "missing_work": {
