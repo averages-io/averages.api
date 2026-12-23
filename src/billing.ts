@@ -120,23 +120,33 @@ export async function stripeRequest(
   return data;
 }
 
-const priceCache = new Map<string, { id: string; at: number }>();
+const priceCache = new Map<string, { id: string; at: number; price: PlanPrice | null }>();
 export function clearPriceCache(): void {
   priceCache.clear();
 }
 
 /** The active price for Averages Plus, by its lookup key (cached 10 minutes, per test/live mode). */
 export async function findPlusPrice(env: BillingEnv): Promise<string> {
+  return (await plusPrice(env)).id;
+}
+
+/** What Plus costs before buying it: the same price checkout charges, or null when Stripe can't say. Never throws. */
+export async function plusOffer(env: BillingEnv): Promise<PlanPrice | null> {
+  try { return (await plusPrice(env)).price; } catch { return null; }
+}
+
+async function plusPrice(env: BillingEnv): Promise<{ id: string; price: PlanPrice | null }> {
   const key = lookupKey(env);
   const mode = /_live_/.test(env.STRIPE_SECRET_KEY ?? "") ? "live" : "test";
   const cacheKey = `${mode}:${key}`;
   const hit = priceCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < PRICE_CACHE_MS) return hit.id;
+  if (hit && Date.now() - hit.at < PRICE_CACHE_MS) return hit;
   const list = await stripeRequest(env, "GET", "/v1/prices", { "lookup_keys[]": key, active: "true", limit: "1" });
   const price = Array.isArray(list.data) ? list.data[0] : null;
   if (!price || typeof price.id !== "string" || !/^price_[A-Za-z0-9]+$/.test(price.id)) throw new BillingError("billing_price_missing");
-  priceCache.set(cacheKey, { id: price.id, at: Date.now() });
-  return price.id;
+  const found = { id: price.id as string, at: Date.now(), price: priceOf({ items: { data: [{ price }] } }) };
+  priceCache.set(cacheKey, found);
+  return found;
 }
 
 /** client_reference_id only takes plain ids; the uid always travels in metadata too. */
@@ -394,6 +404,8 @@ export function publicStatus(record: BillingRecord | null): BillingStatus {
 }
 
 const RECORD_KEY = "billing";
+/** A subscription in one of these is over for good. */
+const ENDED = new Set(["canceled", "incomplete_expired"]);
 
 /**
  * Runs inside the student's BillingStore (one at a time), so two webhooks for
@@ -431,15 +443,27 @@ export class BillingAccount {
     let take = true;
     if (otherSubscription) {
       // A different subscription: a new one replaces the old, but an old one
-      // ending (or failing) must not take away the one that's running.
-      take = !(hasPlus(next.status) && !hasPlus(update.status));
+      // ending (or failing), or old news about it, must not take away the one that's running.
+      take = !(hasPlus(next.status) && (!hasPlus(update.status) || update.created < next.updatedAt));
     } else if (update.created < next.updatedAt) {
       // An older event about the same subscription arriving late.
       take = false;
     }
 
     if (update.customerId && !next.customerId) next.customerId = update.customerId;
+    const same = !!update.subscriptionId && update.subscriptionId === next.subscriptionId;
+    // Stripe's times are whole seconds and events can arrive in any order. A subscription never goes back to
+    // "incomplete" once it's running, and never comes back once it has ended: keep what's already known, or someone
+    // who just paid could be left without Plus.
+    if (take && same && ((update.status === "incomplete" && hasPlus(next.status)) || (ENDED.has(next.status) && !ENDED.has(update.status ?? "")))) take = false;
+    // The older event can still hold what the newer one didn't say (checkout.session.completed has no renewal date or price).
+    if (!take && same) {
+      if (next.periodEnd === null && typeof update.periodEnd === "number") next.periodEnd = update.periodEnd;
+      if (!next.price && update.price) next.price = update.price;
+    }
     if (take) {
+      // another subscription's date, price and cancellation aren't this one's
+      if (otherSubscription) { next.periodEnd = null; next.price = null; next.cancelAtPeriodEnd = false; }
       if (update.customerId) next.customerId = update.customerId;
       if (update.subscriptionId) next.subscriptionId = update.subscriptionId;
       if (update.status) next.status = update.status;

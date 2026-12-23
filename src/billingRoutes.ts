@@ -9,6 +9,7 @@ import {
   createPortalSession,
   endSubscriptionNow,
   hasPlus,
+  plusOffer,
   statusForBillingCode,
   updateFromEvent,
   verifyStripeSignature,
@@ -39,6 +40,8 @@ export interface BillingDeps {
   storeFor: (env: BillingRouteEnv, uid: string, requestUrl: string) => BillingStoreApi;
   /** Plus just ended (End early): its server-side perks are deleted, as when Stripe's webhook says so. Must not throw. */
   onPlusEnded?: (env: any, uid: string, requestUrl: string) => Promise<void>;
+  /** The store just said whether this student has Plus, so a remembered answer that disagrees goes (src/plus.ts). */
+  onPlusKnown?: (uid: string, plus: boolean) => void;
 }
 
 function billingFailure(c: any, error: unknown, fallback: string) {
@@ -62,7 +65,11 @@ export function billingRoutes(deps: BillingDeps) {
     const none: BillingStatus = { plus: false, status: "none", renewsAt: null, cancelAtPeriodEnd: false, manageable: false, price: null };
     if (isDemoSession(session) || !c.env.BILLING) return c.json({ ...base, ...none });
     try {
-      return c.json({ ...base, ...(await deps.storeFor(c.env, session.uid, c.req.url).status()) });
+      const status = await deps.storeFor(c.env, session.uid, c.req.url).status();
+      deps.onPlusKnown?.(session.uid, status.plus);
+      // ?offer=1 (Settings > Plan): what Plus costs, for someone who doesn't have it yet
+      const offer = c.req.query("offer") === "1" && enabled && configured && !status.plus ? { offer: await plusOffer(c.env) } : {};
+      return c.json({ ...base, ...status, ...offer });
     } catch (error) {
       return billingFailure(c, error, "billing_unavailable");
     }

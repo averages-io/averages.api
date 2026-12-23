@@ -177,6 +177,24 @@ check("event: something else ignored", updateFromEvent({ id: "e", type: "invoice
   check("subscribed again: the new subscription counts", [(await acct.status()).plus, (await acct.record())?.subscriptionId], [true, "sub_B"]);
   check("the OLD subscription ending later doesn't take Plus away", await acct.apply({ uid: "u", eventId: "e6", created: 500, subscriptionId: "sub_A", status: "canceled" }), false);
   check("…still Plus on sub_B", [(await acct.status()).plus, (await acct.record())?.subscriptionId], [true, "sub_B"]);
+  check("…nor does old news about it", await acct.apply({ uid: "u", eventId: "e7", created: 250, subscriptionId: "sub_A", status: "active" }), false);
+  check("…a new subscription starts without the old one's date or price", [(await acct.record())?.periodEnd, (await acct.record())?.price], [null, null]);
+}
+{
+  // Stripe's events carry whole seconds and can arrive in any order
+  const PRICE = { amount: 299, currency: "usd", interval: "month" as const, intervalCount: 1 };
+  const sub = (eventId: string, created: number, status: string) => ({ uid: "u", eventId, created, customerId: "cus_A", subscriptionId: "sub_A", status, periodEnd: 1800000000, cancelAtPeriodEnd: false, price: PRICE });
+  const done = { uid: "u", eventId: "co", created: 100, customerId: "cus_A", subscriptionId: "sub_A", status: "active" };
+  const events: any[] = [sub("s1", 100, "incomplete"), sub("s2", 100, "active"), done];
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  const out: unknown[] = [];
+  for (const o of orders) { const a = new BillingAccount(new MemoryStorage()); for (const i of o) await a.apply(events[i]); const s = await a.status(); out.push([s.plus, s.renewsAt, s.price?.amount]); }
+  check("paid: Plus with its date and price, whatever order one second's events arrive in", out, orders.map(() => [true, 1800000000000, 299]));
+  const b = new BillingAccount(new MemoryStorage());
+  await b.apply(done); await b.apply(sub("s0", 99, "incomplete"));
+  check("the subscription's older event after checkout's still fills in the date and price", [(await b.status()).plus, (await b.status()).renewsAt, (await b.status()).price], [true, 1800000000000, PRICE]);
+  await b.apply(sub("d", 200, "canceled")); await b.apply(sub("u", 200, "active"));
+  check("ended is ended: an update from the same second doesn't bring Plus back", (await b.status()).plus, false);
 }
 
 /* ── Routes ────────────────────────────────────────────────────────────── */
@@ -185,6 +203,14 @@ const sam = await cookieFor("4001");
 {
   const r = await call("/billing/status", { cookie: sam });
   check("status: no subscription yet", r.data, { enabled: true, configured: true, eligible: true, plus: false, status: "none", renewsAt: null, cancelAtPeriodEnd: false, manageable: false, price: null });
+  prices = [{ id: "price_PLUS123", unit_amount: 299, currency: "usd", recurring: { interval: "month", interval_count: 1 } }];
+  clearPriceCache();
+  check("?offer=1: the price checkout will charge", (await call("/billing/status?offer=1", { cookie: sam })).data.offer, { amount: 299, currency: "usd", interval: "month", intervalCount: 1 });
+  check("…not with the switch off", "offer" in (await call("/billing/status?offer=1", { cookie: sam, env: { ...BASE_ENV, FEATURES_ON: "" } })).data, false);
+  prices = []; clearPriceCache();
+  const noOffer = await call("/billing/status?offer=1", { cookie: sam });
+  check("…and Stripe not knowing it is null, never an error", [noOffer.res.status, noOffer.data.offer], [200, null]);
+  prices = [{ id: "price_PLUS123", lookup_key: "plus_monthly" }]; clearPriceCache();
   check("status: needs a session", (await call("/billing/status")).res.status, 401);
   const off = await call("/billing/status", { cookie: sam, env: { ...BASE_ENV, FEATURES_ON: "" } });
   check("switch off (the default): status still answers, enabled false", [off.res.status, off.data.enabled], [200, false]);
@@ -274,6 +300,8 @@ console.log("\nwebhook");
   calls.length = 0;
   const portal = await call("/billing/portal", { method: "POST", cookie: sam, json: {} });
   check("Manage plan: Stripe's customer page for this customer", [portal.res.status, portal.data.url], [200, "https://billing.stripe.com/p/session/test_1"]);
+  const portalOff = await call("/billing/portal", { method: "POST", cookie: sam, json: {}, env: { ...BASE_ENV, FEATURES_ON: "" } });
+  check("Manage plan works with the switch off (nobody stuck paying)", portalOff.res.status, 200);
   const p = calls.find((c) => c.url.endsWith("/v1/billing_portal/sessions"))!;
   check("…for their own customer, back to Settings", [p.form.customer, p.form.return_url], ["cus_A1", `${APP}/settings?section=account`]);
   const kidPortal = await call("/billing/portal", { method: "POST", cookie: await cookieFor("4001", { inc: true }), json: {} });

@@ -150,7 +150,7 @@ import { cleanDriveDraft, type DriveDraft } from "./cloudConnect.ts";
 import type { BillingStore } from "./billingStore.ts";
 import { calendarRoutes, forgetCalendar } from "./calendar.ts";
 import { withoutPdfTitle } from "./pdfTitle.ts";
-import { forgetPlus, hasPlusNow, plusRequired } from "./plus.ts";
+import { forgetPlus, hasPlusNow, notePlus, plusRequired } from "./plus.ts";
 import { checkTurnstile, turnstileHosts, turnstileOn } from "./turnstile.ts";
 import { liveCourses, liveEvery } from "./liveGrades.ts";
 import { billingRoutes, stripeWebhookRoutes, type BillingRouteEnv, type BillingStoreApi } from "./billingRoutes.ts";
@@ -3509,7 +3509,7 @@ async function onPlusEnded(env: any, uid: string, requestUrl: string): Promise<v
   await forgetPush(env, uid, requestUrl);
   await forgetCalendar(env, uid, requestUrl);
 }
-app.route("/billing", billingRoutes({ requireSession, fromOurApp: notFromOurApp, appOrigin, storeFor: billingStore, onPlusEnded }) as any);
+app.route("/billing", billingRoutes({ requireSession, fromOurApp: notFromOurApp, appOrigin, storeFor: billingStore, onPlusEnded, onPlusKnown: notePlus }) as any);
 app.route("/stripe", stripeWebhookRoutes({ storeFor: billingStore, onPlusEnded }) as any);
 
 /** Calendar sync, an Averages Plus perk (src/calendar.ts). */

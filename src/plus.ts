@@ -48,6 +48,11 @@ export function forgetPlus(uid?: string): void {
   for (const m of PLUS_SEEN_ALL) { if (uid === undefined) m.clear(); else m.delete(uid); }
 }
 
+/** The store's own answer, just read: a remembered one that says otherwise goes, so perks work right after paying. */
+export function notePlus(uid: string, plus: boolean): void {
+  for (const m of PLUS_SEEN_ALL) { const hit = m.get(uid); if (hit && hit.plus !== plus) m.delete(uid); }
+}
+
 /** Whether this student has Plus right now (see PLUS_SEEN). Throws when the store can't be reached. */
 export async function hasPlusNow(env: PlusEnv, uid: string, requestUrl: string, storeFor: PlusStoreFor = billingStoreFor): Promise<boolean> {
   if (!env.BILLING && storeFor === billingStoreFor) return false;

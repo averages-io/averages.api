@@ -165,7 +165,8 @@ export function featureOn(env: object, key: FeatureKey): boolean {
 /**
  * Which switch a request needs, or null. Reading what you already turned in
  * (/submit/history), turning notifications off (DELETE /push...) and the
- * push config stay open, so nothing gets stuck on.
+ * push config stay open, so nothing gets stuck on. So does Stripe's page to
+ * cancel (/billing/portal): someone still paying can always stop.
  */
 export function featureForRoute(method: string, path: string): FeatureKey[] {
   const m = method.toUpperCase();
@@ -181,7 +182,7 @@ export function featureForRoute(method: string, path: string): FeatureKey[] {
   if (path.startsWith("/submit/") && !(m === "GET" && (path === "/submit/history" || path === "/submit/comments"))) need.push("turnin-feature");
   if (path === "/messages" || path.startsWith("/messages/")) need.push("messaging-features");
   if (path.startsWith("/push/") && m !== "DELETE" && path !== "/push/config") need.push("notifications-features");
-  if (path === "/billing/checkout" || path === "/billing/portal") need.push("billing");
+  if (path === "/billing/checkout") need.push("billing");
   // Turning the calendar link off stays open, like notifications.
   if ((path === "/calendar" || path.startsWith("/calendar/")) && m !== "DELETE") need.push("calendar-sync");
   if (path === "/data/grades") need.push("live-grades");

@@ -29,7 +29,7 @@ check("calendar routes need calendar-sync, except turning it off", [featureForRo
   check("withFlags carries EARLY; earlyKey reads it", [earlyKey(env, "messaging-features"), earlyKey(env, "billing")], [true, false]);
 }
 check("defaults: everything on except the banner, billing, server translation, A.I. search, Ask A.I. and WebMCP (Fullscreen on since 2026-11-13, Windowed themes 2026-12-15)", FEATURE_KEYS.filter((k) => !DEFAULTS[k]), ["maintenance-banner", "billing", "server-translate", "ai-search", "ai-ask", "webmcp"]);
-check("billing routes: checkout and portal need the switch; status and the webhook never do", [featureForRoute("POST", "/billing/checkout"), featureForRoute("POST", "/billing/portal"), featureForRoute("GET", "/billing/status"), featureForRoute("POST", "/stripe/webhook")], [["billing"], ["billing"], [], []]);
+check("billing routes: checkout needs the switch; status, the webhook and the page to cancel never do", [featureForRoute("POST", "/billing/checkout"), featureForRoute("POST", "/billing/portal"), featureForRoute("GET", "/billing/status"), featureForRoute("POST", "/stripe/webhook")], [["billing"], [], [], []]);
 check("no Flagship: the defaults", await readFeatures({}), DEFAULTS);
 const vars = fallbackFeatures({ FEATURES_OFF: " Messaging-Features, turnin-feature,nonsense", FEATURES_ON: "maintenance-banner,turnin-feature" });
 check("FEATURES_OFF / FEATURES_ON (off wins, any case, unknown ignored)", [vars["messaging-features"], vars["turnin-feature"], vars["maintenance-banner"], vars["canva-integration"]], [false, false, true, true]);
