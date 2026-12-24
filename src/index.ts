@@ -988,8 +988,10 @@ app.get("/auth/schoology/callback", async (c) => {
     console.log(JSON.stringify({ event: "schoology_signin_ok", ...(pending.l ? { launch: true } : {}) }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);
   } catch (error) {
-    if (error instanceof OAuthError) return signinBack(c, error.code === "schoology_refused" ? "schoology_refused_token" : error.code, error);
-    if (error instanceof SchoologyError) return signinBack(c, error.status === 401 || error.status === 403 ? "schoology_refused_profile" : "schoology_error", error);
+    // opened from inside Schoology, their school clearly has it: its own message, not "your district hasn't added it"
+    const refused = pending.l ? "launch_refused" : "schoology_refused";
+    if (error instanceof OAuthError) return signinBack(c, error.code === "schoology_refused" ? `${refused}_token` : error.code, error);
+    if (error instanceof SchoologyError) return signinBack(c, error.status === 401 || error.status === 403 ? `${refused}_profile` : "schoology_error", error);
     console.error("schoology_signin_callback_failed", error);
     return signinBack(c, "schoology_error");
   }

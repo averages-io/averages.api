@@ -62,10 +62,11 @@ check("canonical form: names in order, empty tags opened, text escaped", canonic
 console.log("\nfrom Schoology to signed in");
 const realNow = Date.now; Date.now = () => NOW;
 let me: Record<string, unknown> = { uid: 4001, name_display: "Sam Rivera", school_id: 555, building_id: 556 };
-let asked: string[] = [];
+let asked: string[] = [], refuse = "";
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
   asked.push(url.pathname);
+  if (refuse && url.pathname.endsWith(refuse)) return new Response("Access denied. The application is not published.", { status: 401 });
   if (url.pathname === "/v1/oauth/request_token") return new Response("oauth_token=REQ1&oauth_token_secret=S1");
   if (url.pathname === "/v1/oauth/access_token") return new Response("oauth_token=ACC1&oauth_token_secret=S2");
   if (url.pathname === "/v1/users/me") return Response.json(me);
@@ -109,6 +110,17 @@ me = { uid: 4001, name_display: "Sam Rivera", school_id: 555 };
   const c13 = `${LAUNCH_COOKIE}=${got(await open(N.schoologyLib), LAUNCH_COOKIE)}`;
   const p = `${OAUTH_COOKIE}=${got(await go("/auth/schoology/continue?under13=1", { cookie: c13 }), OAUTH_COOKIE)}`;
   check("under 13: Incognito", (await openSession(got(await go("/auth/schoology/callback?oauth_token=REQ1", { cookie: p }), SESSION_COOKIE), SECRET))?.inc, true);
+}
+{
+  const c1 = `${LAUNCH_COOKIE}=${got(await open(N.schoologyLib), LAUNCH_COOKIE)}`, back: (string | null)[] = [];
+  for (const [step, cookie] of [["users/me", c1], ["access_token", c1]]) {
+    const p = `${OAUTH_COOKIE}=${got(await go("/auth/schoology/continue", { cookie }), OAUTH_COOKIE)}`;
+    refuse = step; back.push(at(await go("/auth/schoology/callback?oauth_token=REQ1", { cookie: p }))); refuse = "";
+  }
+  check("Schoology opened it but refuses the account or the approval: its own message, not the school's fault", back, [`${APP}/?signin_error=launch_refused_profile#schoology`, `${APP}/?signin_error=launch_refused_token#schoology`]);
+  const w = `${OAUTH_COOKIE}=${got(await go("/auth/schoology/start?domain=powerschool.schoology.com"), OAUTH_COOKIE)}`;
+  refuse = "users/me"; const r = at(await go("/auth/schoology/callback?oauth_token=REQ1", { cookie: w })); refuse = "";
+  check("the same on the website keeps its code", r, `${APP}/?signin_error=schoology_refused_profile#schoology`);
 }
 {
   asked = [];
