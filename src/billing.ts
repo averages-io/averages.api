@@ -154,18 +154,21 @@ function referenceId(uid: string): string | undefined {
   return /^[A-Za-z0-9_-]{1,200}$/.test(uid) ? uid : undefined;
 }
 
+/** Where Stripe sends people back: Settings > Plan (Windowed calls it Plus, and opens it for any ?billing=). */
+const planPage = (appOrigin: string) => `${appOrigin}/settings?section=plan&billing=`;
+
 export async function createCheckoutSession(
   env: BillingEnv,
   input: { uid: string; appOrigin: string; customerId?: string | null }
 ): Promise<{ id: string; url: string }> {
   const price = await findPlusPrice(env);
-  const back = `${input.appOrigin}/settings?section=account`;
+  const back = planPage(input.appOrigin);
   const params: Record<string, unknown> = {
     mode: "subscription",
     line_items: [{ price, quantity: 1 }],
     managed_payments: { enabled: "true" },
-    success_url: `${back}&billing=success`,
-    cancel_url: `${back}&billing=cancelled`,
+    success_url: `${back}success`,
+    cancel_url: `${back}cancelled`,
     client_reference_id: referenceId(input.uid),
     metadata: { uid: input.uid },
     subscription_data: { metadata: { uid: input.uid } },
@@ -181,7 +184,7 @@ export async function createPortalSession(env: BillingEnv, input: { customerId: 
   if (!/^cus_[A-Za-z0-9]+$/.test(input.customerId)) throw new BillingError("billing_no_account");
   const portal = await stripeRequest(env, "POST", "/v1/billing_portal/sessions", {
     customer: input.customerId,
-    return_url: `${input.appOrigin}/settings?section=account`,
+    return_url: `${planPage(input.appOrigin)}portal`,
   });
   if (typeof portal.url !== "string" || !portal.url.startsWith("https://")) throw new BillingError("billing_stripe_error");
   return portal.url;
