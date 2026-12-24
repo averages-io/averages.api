@@ -23,7 +23,7 @@ console.log("\nwhich rule");
 const name = (m: string, p: string) => ruleFor(m, p)?.name ?? null;
 check("sign-in by IP", [name("POST", "/auth/session"), name("GET", "/auth/schoology/start"), ruleFor("POST", "/auth/session")?.by], ["signin", "signin", "ip"]);
 check("not limited: preflights, health, sign-out, public config", [name("OPTIONS", "/data/bundle"), name("GET", "/"), name("DELETE", "/auth/session"), name("GET", "/config/cloud"), name("GET", "/config/schools"), name("GET", "/push/config")], [null, null, null, null, null, null]);
-check("/auth/me and /sync/* count as data; the Schoology callback as sign-in", [name("GET", "/auth/me"), name("GET", "/sync/settings"), name("PUT", "/sync/settings"), name("GET", "/auth/schoology/callback")], ["data", "data", "data", "signin"]);
+check("/auth/me and /sync/* count as data; the way back from Schoology has its own (a whole class at once)", [name("GET", "/auth/me"), name("GET", "/sync/settings"), name("PUT", "/sync/settings"), name("GET", "/auth/schoology/callback")], ["data", "data", "data", "launch"]);
 check("checking on a Canva export has its own rule; starting one is canva", [name("GET", "/canva/exports/JOB1"), name("GET", "/canva/exports/JOB1/file"), name("POST", "/canva/designs/D1/export")], ["canvaPoll", "canva", "canva"]);
 check("data: /data/* and reading messages", [name("GET", "/data/bundle"), name("GET", "/data/people"), name("GET", "/messages"), name("GET", "/messages/thread"), name("GET", "/messages/recipients")], ["data", "data", "data", "data", "data"]);
 check("send: POST /messages*", [name("POST", "/messages"), name("POST", "/messages/reply")], ["send", "send"]);
@@ -35,6 +35,7 @@ check("classmates' photos: their own, higher limit", [name("GET", "/media/peer/1
 check("billing: every /billing/* route, per student; Stripe's webhook not limited", [name("GET", "/billing/status"), name("POST", "/billing/checkout"), name("POST", "/billing/portal"), name("POST", "/stripe/webhook"), ruleFor("POST", "/billing/checkout")?.by], ["billing", "billing", "billing", null, "student"]);
 check("look-alike paths don't count as a prefix", [name("GET", "/database"), name("GET", "/messagesx"), name("GET", "/pushy")], [null, null, null]);
 check("the numbers", Object.values(RATE_RULES).map((r) => [r.name, r.limit, r.windowMs, r.by]), [
+  ["launch", 600, 60000, "ip"],
   ["signin", 30, 60000, "ip"],
   ["data", 90, 60000, "student"],
   ["send", 10, 60000, "student"],

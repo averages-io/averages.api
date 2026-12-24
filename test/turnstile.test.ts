@@ -57,7 +57,7 @@ const go = async (env: any, path: string, init: RequestInit = {}) => {
   const headers = new Headers(init.headers); headers.set("Origin", "https://app.averages.io");
   return worker.fetch(new Request("https://api.averages.io" + path, { ...init, headers, redirect: "manual" }), env, CTX) as Promise<Response>;
 };
-check("status tells the page the site key (when on)", [await (await go(ON, "/auth/schoology/status")).json(), await (await go(BASE, "/auth/schoology/status")).json()], [{ on: true, turnstile: "0x4AAAAtest" }, { on: true }]);
+check("status tells the page the site key (when on)", [await (await go(ON, "/auth/schoology/status")).json(), await (await go(BASE, "/auth/schoology/status")).json()], [{ on: true, gated: false, turnstile: "0x4AAAAtest" }, { on: true, gated: false }]);
 let r = await go(ON, "/auth/schoology/start?domain=app.schoology.com");
 check("Sign in with Schoology without a token: back to the page with verify_failed", [r.status, r.headers.get("Location")], [302, "https://app.averages.io/?signin_error=verify_failed#schoology"]);
 r = await go(ON, "/auth/schoology/start?domain=app.schoology.com&ts=used");

@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "previews" | "csp";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "previews" | "csp" | "launch";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -15,6 +15,8 @@ export interface RateRule {
 const MINUTE = 60 * 1000;
 
 export const RATE_RULES: Record<RateRule["name"], RateRule> = {
+  // opening it from inside Schoology: a whole class can do it at once from one school address
+  launch: { name: "launch", limit: 600, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_LAUNCH" },
   signin: { name: "signin", limit: 30, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_SIGNIN" },
   data: { name: "data", limit: 90, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_DATA" },
   send: { name: "send", limit: 10, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_SEND" },
@@ -51,7 +53,8 @@ function under(path: string, prefix: string): boolean {
 /** Which rule a request counts against, or null for one that's never limited. */
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
-  if ((method === "POST" && path === "/auth/session") || (method === "GET" && (path === "/auth/schoology/start" || path === "/auth/schoology/callback"))) return RATE_RULES.signin;
+  if ((method === "POST" && path === "/auth/session") || (method === "GET" && path === "/auth/schoology/start")) return RATE_RULES.signin;
+  if (path === "/auth/schoology/launch" || path === "/auth/schoology/launched" || path === "/auth/schoology/continue" || path === "/auth/schoology/callback") return RATE_RULES.launch;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;
   // The email check looks the domain up (DNS)

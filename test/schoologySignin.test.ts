@@ -82,9 +82,9 @@ check("sessions: demo and the reviewer aren't Schoology sign-ins", [sessionAllow
 /* ── Status ────────────────────────────────────────────────────────────── */
 console.log("\nstatus");
 {
-  let r = await call("/auth/schoology/status"); check("on with both secrets", await r.json(), { on: true });
-  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED }; r = await call("/auth/schoology/status"); check("off without them", await r.json(), { on: false });
-  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER, FEATURES_OFF: "schoology-oauth" }; r = await call("/auth/schoology/status"); check("off with its switch off", await r.json(), { on: false });
+  let r = await call("/auth/schoology/status"); check("on with both secrets", await r.json(), { on: true, gated: false });
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED }; r = await call("/auth/schoology/status"); check("off without them", await r.json(), { on: false, gated: false });
+  ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER, FEATURES_OFF: "schoology-oauth" }; r = await call("/auth/schoology/status"); check("off with its switch off", await r.json(), { on: false, gated: false });
   ENV = { SESSION_SECRET: SECRET, SIGNIN_SCHOOLS: INSTALLED, ...CONSUMER };
 }
 
@@ -116,8 +116,8 @@ let pending = "";
   refuse = false;
   calls.length = 0;
   const r4 = await call("/auth/schoology/start?domain=other.schoology.com");
-  check("a district that hasn't installed the app: back with school_not_available, Schoology not asked, no cookie",
-    [r4.headers.get("Location"), calls.length, cookieValue(r4, OAUTH_COOKIE)], ["https://app.averages.io/?signin_error=school_not_available#schoology", 0, null]);
+  check("any other school: to its own Schoology home page, no token asked for, no cookie",
+    [r4.headers.get("Location"), calls.length, cookieValue(r4, OAUTH_COOKIE)], ["https://other.schoology.com/home", 0, null]);
 }
 
 /* ── Callback ──────────────────────────────────────────────────────────── */
@@ -156,7 +156,7 @@ console.log("\ncallback");
   ENV = { ...ENV, SIGNIN_SCHOOLS: "" };
   calls.length = 0;
   const rOff = await call("/auth/schoology/callback?oauth_token=REQTOKEN1", `${OAUTH_COOKIE}=${pOff}`);
-  check("school taken off the list mid sign-in: school_not_available, no token swap", [rOff.headers.get("Location"), calls.length, cookieValue(rOff, SESSION_COOKIE)], ["https://app.averages.io/?signin_error=school_not_available#schoology", 0, null]);
+  check("school taken off the list mid sign-in: to its Schoology home, no token swap", [rOff.headers.get("Location"), calls.length, cookieValue(rOff, SESSION_COOKIE)], ["https://exampleusd.schoology.com/home", 0, null]);
   const gone = await worker.fetch(new Request(API + "/auth/me", { headers: { Cookie: `${SESSION_COOKIE}=${cookieValue(r, SESSION_COOKIE)}`, Origin: "https://app.averages.io" } }), ENV, CTX);
   check("and a session already signed in from it stops working", (gone as Response).status, 401);
   ENV = { ...ENV, SIGNIN_SCHOOLS: INSTALLED };

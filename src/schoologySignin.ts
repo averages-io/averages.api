@@ -74,6 +74,9 @@ export function authorizeUrl(domain: string, token: string, callback: string): s
   return u.toString();
 }
 
+/** Their school's Schoology, where installed apps are opened. */
+export const schoologyHome = (domain: string): string => `https://${domain}/home`;
+
 type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 /** One signed token call (request_token or access_token). */
@@ -116,11 +119,12 @@ export interface PendingSignIn {
   s: string; // request token secret
   d: string; // school domain
   u13: boolean; // under 13: Incognito only
+  l?: string; // opened from inside Schoology: the student's id in its note, who has to be the one who signs in
 }
 
 export function validPending(v: unknown): v is PendingSignIn {
   const p = v as PendingSignIn;
-  return !!p && typeof p.t === "string" && typeof p.s === "string" && typeof p.d === "string" && typeof p.u13 === "boolean" && p.t.length > 0 && p.s.length > 0;
+  return !!p && typeof p.t === "string" && typeof p.s === "string" && typeof p.d === "string" && typeof p.u13 === "boolean" && (p.l === undefined || (typeof p.l === "string" && p.l.length > 0)) && p.t.length > 0 && p.s.length > 0;
 }
 
 export function pendingCookie(value: string, secure: boolean): string {

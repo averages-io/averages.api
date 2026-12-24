@@ -38,6 +38,11 @@ export const DEFAULTS = {
   // Averages.io school (same list as server-translate); on = every student. Never in Incognito. Turn on in Flagship,
   // or with FEATURES_ON="webmcp". Stays off until the privacy policy says agents see what the student sees.
   webmcp: false,
+  // Everyone signs in by opening Averages.io from inside Schoology (src/schoologyLaunch.ts), which only works where a
+  // school has installed it. On = Log in on the website never signs anyone in: it opens the school's Schoology instead.
+  // Off = the website still signs in the Averages.io school and SIGNIN_SCHOOLS (src/signinSchools.ts). People already
+  // signed in stay signed in. Turn on in Flagship, or with FEATURES_ON="gated-signin".
+  "gated-signin": false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */

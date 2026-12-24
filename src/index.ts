@@ -119,14 +119,17 @@ import {
   requestToken,
   sameToken,
   schoolDomain,
+  schoologyHome,
   validPending,
   OAUTH_COOKIE,
+  type Consumer,
 } from "./schoologySignin.ts";
 import { handleRetryBatch, type RetryHandlers, type RetryMessage } from "./retryQueue.ts";
 import { withFlags, featureOn, featureForRoute, earlyKey, FEATURE_KEYS, FLAG_WAIT_MS, SCHOOL_WHEN_OFF, type FeatureKey, type Features } from "./flags.ts";
 import { newTiming, runTimed, withServerTiming } from "./timing.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
-import { sessionAllowed, signinAllowed } from "./signinSchools.ts";
+import { sessionAllowed, signinAllowed, websiteSchool } from "./signinSchools.ts";
+import { LAUNCH_COOKIE, LAUNCH_MAX_BYTES, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS, LaunchError, launchCerts, launchCookie, readLaunch, validLaunch, type Launch } from "./schoologyLaunch.ts";
 import { nowSeconds, safeTimeZone, wallClock } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
 import { ALL_TOOLS, allowedTools, cleanSchoolDates, deniedOut, reader as toolReader, refused, runTool, SCHOOLOGY_BUDGET, TOOL_PERM, toolSpecs, toolText, traceLines, TOOL_TITLE, type DraftRow, type ToolContext, type ToolName } from "./askTools.ts";
@@ -264,6 +267,8 @@ type Bindings = {
   FULLSCREEN_SCHOOLS?: string;
   /** Schoology addresses (comma-separated) whose students may sign in, besides the sandbox (src/signinSchools.ts). */
   SIGNIN_SCHOOLS?: string;
+  /** Another certificate of Schoology's (PEM), if they change theirs (src/schoologyLaunch.ts). */
+  SCHOOLOGY_SAML_CERT?: string;
   REVIEW_KEY?: string;
   FLAGS?: { getBooleanValue(key: string, defaultValue: boolean, context?: Record<string, unknown>): Promise<boolean> };
   REVIEW_SECRET?: string;
@@ -816,7 +821,9 @@ app.get("/auth/schoology/status", (c) => {
   const on = !!consumer && featureOn(c.env, "schoology-oauth") && (!sandbox || featureOn(c.env, "test-signin"));
   c.header("Cache-Control", "no-store");
   // the sign-in page's invisible Turnstile check (src/turnstile.ts): its public site key, when it's on
-  return c.json({ on, ...(turnstileOn(c.env as any) ? { turnstile: (c.env as any).TURNSTILE_SITE_KEY } : {}) });
+  // ?domain=: whether that school signs in here. If not, Log in opens their Schoology.
+  const domain = schoolDomain(c.req.query("domain"));
+  return c.json({ on, gated: featureOn(c.env, "gated-signin"), ...(domain ? { here: sandbox || websiteSignin(c.env, domain) } : {}), ...(turnstileOn(c.env as any) ? { turnstile: (c.env as any).TURNSTILE_SITE_KEY } : {}) });
 });
 
 /** The sign-in page's Turnstile token (src/turnstile.ts): null when it's fine (or Turnstile is off), else the error code. */
@@ -841,21 +848,13 @@ async function sandboxTokens(url: string): Promise<Response> {
   return new Response(`oauth_token=sbx-${kind}-${rand()}&oauth_token_secret=sbx-${kind}-secret-${rand()}`, { status: 200, headers: { "Content-Type": "application/x-www-form-urlencoded" } });
 }
 
-app.get("/auth/schoology/start", async (c) => {
-  const consumer = consumerFrom(c.env);
-  if (!consumer) return signinBack(c, "not_configured");
+/** On to Schoology's Approve page, with what the way back needs sealed in a cookie. */
+async function toSchoology(c: any, consumer: Consumer, domain: string, launchedAs?: string) {
   const sandbox = isSandboxConsumer(consumer);
-  if (!featureOn(c.env, "schoology-oauth") || (sandbox && !featureOn(c.env, "test-signin"))) return signinBack(c, "feature_off");
-  if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
-  const domain = schoolDomain(c.req.query("domain"));
-  if (!domain) return signinBack(c, "unknown_school");
-  if (!sandbox && !signinAllowed(domain, c.env)) return signinBack(c, "school_not_available");
-  const human = await humanCheck(c, c.req.query("ts"));
-  if (human) return signinBack(c, human);
   try {
     const req = await requestToken(consumer, sandbox ? (url) => sandboxTokens(url) : undefined);
     const secure = !isLocalRequest(c.req.url);
-    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1" }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
+    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
     c.header("Set-Cookie", pendingCookie(sealed, secure));
     c.header("Cache-Control", "no-store");
     const callback = sandbox ? `${new URL(c.req.url).origin}/auth/schoology/callback` : `${appOrigin(c.req.url)}/auth/schoology/callback`;
@@ -867,6 +866,80 @@ app.get("/auth/schoology/start", async (c) => {
     if (!(error instanceof OAuthError)) console.error("schoology_signin_start_failed", error);
     return signinBack(c, code);
   }
+}
+
+app.get("/auth/schoology/start", async (c) => {
+  const consumer = consumerFrom(c.env);
+  if (!consumer) return signinBack(c, "not_configured");
+  const sandbox = isSandboxConsumer(consumer);
+  if (!featureOn(c.env, "schoology-oauth") || (sandbox && !featureOn(c.env, "test-signin"))) return signinBack(c, "feature_off");
+  if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
+  const domain = schoolDomain(c.req.query("domain"));
+  if (!domain) return signinBack(c, "unknown_school");
+  // not a school that signs in here (or nobody does: gated-signin): their own Schoology, where they open Averages.io
+  if (!sandbox && !websiteSignin(c.env, domain)) return c.redirect(schoologyHome(domain), 302);
+  const human = await humanCheck(c, c.req.query("ts"));
+  if (human) return signinBack(c, human);
+  return toSchoology(c, consumer, domain);
+});
+
+/** Whether Log in on the website goes to Schoology's Approve page for this school, rather than to its home page. */
+function websiteSignin(env: any, domain: string): boolean {
+  return !featureOn(env, "gated-signin") && signinAllowed(domain, env);
+}
+
+/**
+ * Opened from inside Schoology: the app's worker sends Schoology's note (SAMLResponse) straight here. When it's really
+ * Schoology's and for us, who and which school are kept in a sealed cookie for ten minutes and the sign-in page carries
+ * on. Nobody is signed in by this: Schoology's own sign-in still has to say it's the same student.
+ */
+app.on(["GET", "POST"], "/auth/schoology/launch", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const secure = !isLocalRequest(c.req.url), consumer = consumerFrom(c.env);
+  if (!consumer) return signinBack(c, "not_configured");
+  if (!featureOn(c.env, "schoology-oauth")) return signinBack(c, "feature_off");
+  if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
+  try {
+    let note: unknown = c.req.query("SAMLResponse");
+    if (c.req.method === "POST") {
+      if (Number(c.req.header("Content-Length") ?? 0) > LAUNCH_MAX_BYTES * 2) throw new LaunchError("launch_invalid", "size");
+      const raw = await c.req.text();
+      note = raw.length > LAUNCH_MAX_BYTES * 2 ? null : new URLSearchParams(raw).get("SAMLResponse");
+    }
+    const who = await readLaunch(note, { consumerKey: consumer.key, certs: launchCerts(c.env as any) });
+    c.header("Set-Cookie", launchCookie(await sealValue(who, c.env.SESSION_SECRET, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS), secure));
+    console.log(JSON.stringify({ event: "schoology_launch_ok" }));
+    return c.redirect(`${appOrigin(c.req.url)}/?launch=1`, 303);
+  } catch (error) {
+    if (!(error instanceof LaunchError)) console.error("schoology_launch_failed", error);
+    const code = error instanceof LaunchError ? error.code : "launch_invalid";
+    // what didn't fit, never who it was about
+    console.log(JSON.stringify({ event: "schoology_launch_refused", code, why: error instanceof LaunchError ? error.why : "error" }));
+    c.header("Set-Cookie", launchCookie("", secure));
+    return c.redirect(`${appOrigin(c.req.url)}/?launch=0&signin_error=${code}#schoology`, 303);
+  }
+});
+
+async function launchedBy(c: any): Promise<Launch | null> {
+  const sealed = c.env.SESSION_SECRET ? readCookie(c.req.header("Cookie") ?? null, LAUNCH_COOKIE) : null;
+  const who = sealed ? await openValue(sealed, c.env.SESSION_SECRET, LAUNCH_PURPOSE) : null;
+  return validLaunch(who) ? who : null;
+}
+
+/** For the sign-in page: who Schoology just opened it as, or null. */
+app.get("/auth/schoology/launched", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ launch: await launchedBy(c) });
+});
+
+/** Continue, after opening it from Schoology. */
+app.get("/auth/schoology/continue", async (c) => {
+  const consumer = consumerFrom(c.env);
+  if (!consumer) return signinBack(c, "not_configured");
+  if (!featureOn(c.env, "schoology-oauth")) return signinBack(c, "feature_off");
+  if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
+  const who = await launchedBy(c);
+  return who ? toSchoology(c, consumer, who.domain, who.uid) : signinBack(c, "launch_expired");
 });
 
 /** Testing only: "approves" straight away, like a student clicking Approve on Schoology. */
@@ -889,7 +962,7 @@ app.get("/auth/schoology/callback", async (c) => {
   const sealed = readCookie(c.req.header("Cookie") ?? null, OAUTH_COOKIE);
   const pending = sealed ? await openValue(sealed, c.env.SESSION_SECRET, OAUTH_PURPOSE) : null;
   if (!validPending(pending)) return signinBack(c, "expired");
-  if (!sandbox && !signinAllowed(pending.d, c.env)) return signinBack(c, "school_not_available");
+  if (!sandbox && !pending.l && !signinAllowed(pending.d, c.env)) return c.redirect(schoologyHome(pending.d), 302);
   const token = c.req.query("oauth_token") ?? "";
   // No token back means they said no (or closed it); a different one isn't this browser's sign-in.
   if (!token) return signinBack(c, "denied");
@@ -902,13 +975,17 @@ app.get("/auth/schoology/callback", async (c) => {
     const me = await getMe(creds);
     const uid = sandbox ? REVIEW_UID : String(me.uid ?? me.id ?? "");
     if (!uid) return signinBack(c, "no_user_id");
+    if (!sandbox && pending.l && pending.l !== uid) return signinBack(c, "launch_other_account");
     if (!sandbox && (await isFacultyAccount(me, creds))) return signinBack(c, "teacher_account");
     const p = await profileChecked(me);
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
     const si = schoolIdsOf(me);
-    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(si.length ? { si } : {}), ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
+    // on the website, only the Averages.io school and the reviewers: anyone else opens it from their own Schoology
+    if (!sandbox && !pending.l && !websiteSchool(pending.d, si, averagesSchoolIds(c.env as any), c.env)) return c.redirect(schoologyHome(pending.d), 302);
+    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(si.length ? { si } : {}), ...(pending.l ? { la: true as const } : {}), ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
     setSession(c, session);
-    console.log(JSON.stringify({ event: "schoology_signin_ok" }));
+    if (pending.l) c.header("Set-Cookie", launchCookie("", secure), { append: true });
+    console.log(JSON.stringify({ event: "schoology_signin_ok", ...(pending.l ? { launch: true } : {}) }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);
   } catch (error) {
     if (error instanceof OAuthError) return signinBack(c, error.code === "schoology_refused" ? "schoology_refused_token" : error.code, error);

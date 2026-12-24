@@ -25,6 +25,8 @@ export interface SessionData extends Credentials {
    * Averages.io school is (index.ts fullscreenTester). Missing on sessions from before it was kept.
    */
   si?: string[];
+  /** Opened from inside Schoology, checked by its signature (src/schoologyLaunch.ts): their school has installed Averages.io. */
+  la?: true;
   p?: SessionProfile;
 }
 
