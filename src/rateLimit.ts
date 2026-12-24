@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "links" | "previews" | "csp" | "launch";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "leaderboard" | "links" | "previews" | "csp" | "launch";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -36,6 +36,8 @@ export const RATE_RULES: Record<RateRule["name"], RateRule> = {
   translate: { name: "translate", limit: 20, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_TRANSLATE" },
   // Ask A.I. (src/ask.ts): one model call each; the daily limit is separate
   ask: { name: "ask", limit: 10, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_ASK" },
+  // a sync can read 30 turn-in histories, so few a minute (translate's binding: the same 20 a minute, counted by name)
+  leaderboard: { name: "leaderboard", limit: 20, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_TRANSLATE" },
   // link previews and their pictures (src/linkPreview.ts): each one is a fetch of another site, so one account can't
   // turn the API into a crawler. A message thread shows a few at a time.
   // the app's CSP reports (POST /csp-report): no session, so per address; a page with many violations sends a burst
@@ -85,6 +87,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   if (path === "/translate") return RATE_RULES.translate;
   if (path === "/ai/ask") return RATE_RULES.ask;
   if (path === "/ai/perms" || path === "/ai/usage" || path === "/streak") return RATE_RULES.data;
+  if (under(path, "/leaderboard")) return RATE_RULES.leaderboard;
   if (under(path, "/calendar")) return method === "GET" && path.endsWith(".ics") ? null : RATE_RULES.billing;
   return null;
 }

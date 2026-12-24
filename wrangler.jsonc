@@ -53,7 +53,8 @@
       { "name": "ASK_USAGE", "class_name": "AskUsage" },
       // Deleting stored data after 6 months without use (src/inactivity.ts): one tiny store per student (their id and
       // the day they last used Averages.io), US jurisdiction. Secret for the one-time start: INACTIVITY_ADMIN_KEY.
-      { "name": "INACTIVITY", "class_name": "InactivityStore" }
+      { "name": "INACTIVITY", "class_name": "InactivityStore" },
+      { "name": "LEADERBOARD", "class_name": "LeaderboardStore" }
     ]
   },
   // Workers AI: Advanced translation's server fallback, a Plus perk (src/translate.ts).
@@ -121,7 +122,8 @@
     { "tag": "v14", "deleted_classes": ["AdminStore"] },
     { "tag": "v15", "new_sqlite_classes": ["EmailList"] },
     { "tag": "v16", "new_sqlite_classes": ["AskUsage"] },
-    { "tag": "v17", "new_sqlite_classes": ["InactivityStore"] }
+    { "tag": "v17", "new_sqlite_classes": ["InactivityStore"] },
+    { "tag": "v18", "new_sqlite_classes": ["LeaderboardStore"] }
   ],
   // Every 15 minutes: the automatic outage check (src/health.ts).
   "triggers": { "crons": ["*/15 * * * *"] }

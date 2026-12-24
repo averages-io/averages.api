@@ -50,6 +50,9 @@ export const TOPICS: HelpTopic[] = [
     say: ["Not always. A.I. can be wrong, so check anything important on the page it links to. The grades and due dates in Schoology are the real ones."] },
   { id: "agent", re: q("\\b(?:webmcp|my (?:own )?(?:ai |a\\.i\\. )?agents?|onboard (?:my|an?) (?:ai |a\\.i\\. )?agent)\\b"), to: set("ai"),
     say: ["Averages can work with an A.I. agent in Chrome on a computer. Open **Settings > A.I. Models**, choose **Onboard your AI agent**, and paste the guide it copies into your agent.", "Agents can only read. They can't turn in work or change anything in Schoology."] },
+  // ---- leaderboards
+  { id: "leaderboard", re: q("\\bleader ?boards?\\b", "\\b(?:game|games|kahoot|blooket|gimkit|sports?|nba|nfl|track)\\b"), to: page("Courses"),
+    say: ["Each class has a **Leaderboard** tab at the end of its page. It's only for people who join, everyone gets a made-up name, and it opens once 5 people in the class are in.", "Turning work in on time is 10 points, plus 5 if it's a day early. An A adds 10, a B 7, a C 4 and a D 1. Each assignment counts once, and if a grade changes, its points change too.", "To leave, open the tab and choose **Leave**. That deletes your name and points."] },
   // ---- the look
   { id: "windowed", re: q("\\b(?:windowed|full ?screen)\\b|\\bold (?:look|layout|version|design) of (?:averages|the app)\\b", "\\b(?:video|game|file|pdf|preview|word)\\b"), to: set("appearance"),
     say: ["Averages has two layouts with the same classes and grades. **Fullscreen** uses the whole screen. **Windowed** is a lighter version in a window over your wallpaper.", "Switch in **Settings > Appearance**, under **Window**."] },

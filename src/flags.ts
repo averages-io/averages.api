@@ -43,6 +43,9 @@ export const DEFAULTS = {
   // Off = the website still signs in the Averages.io school and SIGNIN_SCHOOLS (src/signinSchools.ts). People already
   // signed in stay signed in. Turn on in Flagship, or with FEATURES_ON="gated-signin".
   "gated-signin": false,
+  // Class leaderboards (src/leaderboardRoutes.ts): the Leaderboard tab on a course page. On for everyone. Off = no tab
+  // and nothing answers, for anyone (what's saved stays for when it's back on, and leaving or deleting still works).
+  leaderboard: true,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
@@ -191,5 +194,7 @@ export function featureForRoute(method: string, path: string): FeatureKey[] {
   // Turning the calendar link off stays open, like notifications.
   if ((path === "/calendar" || path.startsWith("/calendar/")) && m !== "DELETE") need.push("calendar-sync");
   if (path === "/data/grades") need.push("live-grades");
+  // Leaving a leaderboard stays open, like turning notifications off.
+  if (path.startsWith("/leaderboard/") && m !== "DELETE") need.push("leaderboard");
   return need;
 }

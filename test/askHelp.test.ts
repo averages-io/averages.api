@@ -16,6 +16,7 @@ const id = (s: string, h: { q: string }[] = []) => appHelp(s, h)?.id ?? null;
 
 console.log("the right topic");
 const ASKED: Record<string, string[]> = {
+  leaderboard: ["how does the leaderboard work", "how do I leave the leaderboard", "can I join the class leaderboard"],
 "cancel-plus":["how do I cancel plus","cancel my subscription","can I unsubscribe"],
     refund:["can I get a refund","why was I charged twice"],
   plus:["how much is averages plus","what do I get with plus","what does plus include","is averages free","is this app free","how much does the app cost","how do I get plus"],
@@ -68,6 +69,8 @@ const PLAIN: [string, string][] = [["turn off dark mode", "dark"],
   ["what is averages.io", "about"],
   ["tell me about averages plus", "plus"],
   ["explain potato mode", "potato"],
+  ["how does the leaderboard work", "leaderboard"],
+  ["how do I leave the leaderboard", "leaderboard"],
   ["do i need plus for notifications", "plus"]];
 for (const [s, k] of PLAIN) check(s, id(s), k);
 

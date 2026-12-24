@@ -195,6 +195,8 @@ export { SessionGuard } from "./sessionGuard.ts";
 export { EmailList } from "./emailList.ts";
 export { AskUsage } from "./askUsage.ts";
 export { InactivityStore } from "./inactivity.ts";
+export { LeaderboardStore } from "./leaderboardStore.ts";
+import { leaderboardRoutes, leaveAll, myBoards, type BoardStore, type ClassesStore } from "./leaderboardRoutes.ts";
 import { forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
 import { storeCounter, type UsageStub } from "./askUsage.ts";
 import { isLocalRequest } from "./util.ts";
@@ -213,6 +215,8 @@ type Bindings = {
   SESSIONS?: DurableObjectNamespace;
   /** Deleting stored data after 6 months without use (src/inactivity.ts): one tiny store per student. */
   INACTIVITY?: DurableObjectNamespace;
+  /** Class leaderboards (src/leaderboardStore.ts): one tiny store per class, and one per student who joined any. */
+  LEADERBOARD?: DurableObjectNamespace;
   /** The one-time start for students from before that (POST /admin/inactivity/*, scripts/inactivity-backfill.mjs). A secret. */
   INACTIVITY_ADMIN_KEY?: string;
   /** The sign-in page's invisible Turnstile widget (src/turnstile.ts): public site key (a var) and its secret. Both or neither. */
@@ -298,6 +302,18 @@ function syncKV(env: Bindings, uid: string, requestUrl: string): KVLike {
 function streakStore(env: Bindings, uid: string, requestUrl: string): StreakStoreLike {
   const ns = isLocalRequest(requestUrl) ? env.SYNC : env.SYNC.jurisdiction("us" as DurableObjectJurisdiction);
   return ns.get(ns.idFromName(uid)) as unknown as StreakStoreLike;
+}
+
+/** A leaderboard store by name ("s:<class>", "u:<student>"), in the US (same local-dev exception). */
+function leaderboardStore(env: Bindings, name: string, requestUrl: string): (BoardStore & ClassesStore) | null {
+  if (!env.LEADERBOARD) return null;
+  const ns = isLocalRequest(requestUrl) ? env.LEADERBOARD : env.LEADERBOARD.jurisdiction("us" as DurableObjectJurisdiction);
+  return ns.get(ns.idFromName(name)) as unknown as BoardStore & ClassesStore;
+}
+/** This student's own leaderboard store, and the class ones by class id (the reviewer's pretend school has its own). */
+function leaderboardsOf(env: Bindings, uid: string, requestUrl: string): [ClassesStore, (section: string) => BoardStore, string] | null {
+  const own = leaderboardStore(env, `u:${uid}`, requestUrl);
+  return own ? [own, (section) => leaderboardStore(env, (uid.startsWith("r:") ? "r:" : "s:") + section, requestUrl)!, uid] : null;
 }
 
 /** This student's CanvaStore, in the US (same local-dev exception as syncKV above). */
@@ -402,7 +418,7 @@ function inactivityStore(env: Bindings, uid: string, requestUrl: string): Inacti
  * Requests that store something on our servers, all Classic-only: the 6-month clock starts with the first one. Reads
  * (and everything Incognito asks for) never start it; they only move a clock that's already there.
  */
-const STORES_DATA = /^\/(sync\/(settings|seen)|streak|ai\/perms|canva\/(edit|save|designs\/[^/]+\/open)|cloud\/[a-z]+\/(token|drafts)|email\/verify|push\/subscribe|calendar(\/touch)?\/?|media\/.+)$/;
+const STORES_DATA = /^\/(sync\/(settings|seen)|streak|ai\/perms|canva\/(edit|save|designs\/[^/]+\/open)|cloud\/[a-z]+\/(token|drafts)|email\/verify|push\/subscribe|calendar(\/touch)?\/?|media\/.+|leaderboard\/\d+(\/join)?)$/;
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** The student is using Averages.io (src/inactivity.ts). Never in the demo, Incognito or the reviewer's sandbox. */
 function noteActive(c: any, session: SessionData, create: boolean): void {
@@ -1807,7 +1823,8 @@ app.get("/account/export", requireSession, async (c) => {
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
-  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak] = await Promise.all([
+  const boards = isIncognito(session) ? null : leaderboardsOf(c.env, session.uid, c.req.url);
+  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak, leaderboards] = await Promise.all([
     isIncognito(session) ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
@@ -1819,17 +1836,19 @@ app.get("/account/export", requireSession, async (c) => {
     !isIncognito(session) && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
     list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
     !isIncognito(session) && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
+    boards ? myBoards(...boards).catch(() => ({ unavailable: true })) : Promise.resolve([]),
   ]);
   // the 6-month clock (src/inactivity.ts): the day last used, and when the data goes if not used again
   const lastUsed = !isIncognito(session) && c.env.INACTIVITY ? await inactivityStore(c.env, session.uid, c.req.url).state().catch(() => null) : null;
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
-    about: "Everything Averages.io keeps about you, as of exportedAt. Your grades, assignments and files aren't kept by Averages.io: they stay in Schoology.",
+    about: "Everything Averages.io keeps about you, as of exportedAt. Your grades, assignments and files aren't kept by Averages.io: they stay in Schoology. If you joined a class leaderboard, your point totals there are kept (they're partly worked out from your grades).",
     exportedAt: new Date().toISOString(),
     account: { id: session.uid, signIn: "Schoology", mode: isIncognito(session) ? "Incognito" : "Classic" },
     syncedSettings: sync ? withoutPictures(sync) : null,
     verifiedEmail,
     onTimeStreak: streak,
+    leaderboards,
     notifications: push,
     calendarLink: calendar,
     plus: billing,
@@ -1843,7 +1862,7 @@ app.get("/account/export", requireSession, async (c) => {
 
 /**
  * Deletes everything the API keeps about a student: synced settings and pictures, the Ask A.I. choice, the on-time
- * streak, notifications, the calendar link, Canva, Google Drive and OneDrive (with their drafts lists) and the verified
+ * streak, class leaderboards, notifications, the calendar link, Canva, Google Drive and OneDrive (with their drafts lists) and the verified
  * email. Strict: the answer counts what couldn't be deleted. Used by Delete account and by switching to Incognito.
  */
 async function forgetStudent(c: any, session: SessionData): Promise<number> {
@@ -1856,6 +1875,7 @@ async function forgetStudentData(env: any, uid: string, requestUrl: string): Pro
     env.SYNC ? deleteSyncRecord(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
     env.SYNC ? deleteAskChoice(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
     env.SYNC ? deleteStreak(streakStore(env, uid, requestUrl), uid) : Promise.resolve(),
+    (() => { const b = leaderboardsOf(env, uid, requestUrl); return b ? leaveAll(...b) : Promise.resolve(); })(),
     // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
     deleteAllMedia(env.MEDIA as unknown as MediaBucket | undefined, uid, true),
     forgetPush(env, uid, requestUrl, undefined, true),
@@ -3609,6 +3629,13 @@ app.route("/media", mediaRoutes({
   secret: (c) => c.env.SESSION_SECRET,
 }) as any);
 
+app.route("/leaderboard", leaderboardRoutes({
+  requireSession, fromOurApp: notFromOurApp, studentTimeZone,
+  board: leaderboardStore, classes: (env: any, uid: string, url: string) => leaderboardStore(env, `u:${uid}`, url),
+  plus: async (c: any) => !plusRequired(c.env) ? "free" : (await hasPlusNow(c.env, c.get("session").uid, c.req.url).catch(() => false)) ? "yes" : "no",
+  // only by school id: the old rule by address would count every school on the shared app.schoology.com
+  alone: (c: any) => { const ids = averagesSchoolIds(c.env), si = c.get("session").si; return Array.isArray(si) && si.some((id: unknown) => ids.includes(String(id))); },
+}) as any);
 app.route("/submit", submitRoutes({ requireSession, fromOurApp: notFromOurApp }));
 app.route("/comments", commentsRoutes({ requireSession, fromOurApp: notFromOurApp }));
 app.route(

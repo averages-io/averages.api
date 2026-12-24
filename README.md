@@ -32,6 +32,10 @@ fixed Schoology calls, so you can see exactly what is asked for.
 
 - **Grades and schoolwork are never stored.** They pass through the Worker to your
   browser on each request.
+- **Only if you join a class leaderboard:** a made-up name, your background and two point
+  totals for that class (this month and this term). Points come partly from grades, but no
+  grade or assignment is kept. Leaving deletes them, and so does deleting your account,
+  switching to Incognito, or 6 months without an update.
 - **Only if you turn them on:** your synced settings, profile picture and background;
   your Canva, Google Drive and OneDrive connections; your notification subscriptions;
   your calendar link. Each is deleted when you turn it off or disconnect, and
@@ -40,7 +44,8 @@ fixed Schoology calls, so you can see exactly what is asked for.
   when). Switching to Incognito or deleting your account deletes it.
 - **Averages Plus:** your Stripe customer and subscription IDs and status. Card
   details stay with Stripe.
-- **Where:** everything is kept in Cloudflare's US jurisdiction, one store per student.
+- **Where:** everything is kept in Cloudflare's US jurisdiction, one store per student
+  (a leaderboard has one per class).
 - **Nothing else.** No analytics, no tracking, no ads.
 
 Everything kept about you can be downloaded from Settings (`GET /account/export`). The
