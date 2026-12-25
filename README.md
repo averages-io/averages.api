@@ -45,7 +45,7 @@ fixed Schoology calls, so you can see exactly what is asked for.
 - **Averages Plus:** your Stripe customer and subscription IDs and status. Card
   details stay with Stripe.
 - **Where:** everything is kept in Cloudflare's US jurisdiction, one store per student
-  (a leaderboard has one per class).
+  (a leaderboard has one per class, and what a district's admin turned off has one per district).
 - **Nothing else.** No analytics, no tracking, no ads.
 
 Everything kept about you can be downloaded from Settings (`GET /account/export`). The

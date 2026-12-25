@@ -1,6 +1,7 @@
 // Browser notifications: one PushStore Durable Object per student who turned them on.
 
-import { notificationsPlus } from "./plus.ts";
+import { hasPlusNow, notificationsPlus } from "./plus.ts";
+import { schoolOffInBackground } from "./schoolRules.ts";
 import { DurableObject } from "cloudflare:workers";
 import { openValue, type SessionData } from "./session.ts";
 import { getAssignments, getGrades, getMessages, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
@@ -400,6 +401,10 @@ export class PushStore extends DurableObject<PushEnv> {
         await this.deleteAll();
         return;
       }
+
+      // the student's school turned notifications off (or that can't be read right now): send nothing and keep
+      // everything, in case it's turned back on. After 30 days src/inactivity.ts deletes it.
+      if ((await schoolOffInBackground(this.env, session, "bell", () => hasPlusNow(this.env as any, session.uid, API_ORIGIN).catch(() => false))) !== false) return;
 
       let plusOk = true;
       try {

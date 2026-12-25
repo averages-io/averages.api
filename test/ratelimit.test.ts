@@ -36,7 +36,7 @@ check("billing: every /billing/* route, per student; Stripe's webhook not limite
 check("look-alike paths don't count as a prefix", [name("GET", "/database"), name("GET", "/messagesx"), name("GET", "/pushy")], [null, null, null]);
 check("the numbers", Object.values(RATE_RULES).map((r) => [r.name, r.limit, r.windowMs, r.by]), [
   ["launch", 600, 60000, "ip"],
-  ["signin", 30, 60000, "ip"],
+  ["signin", 30, 60000, "ip"], ["admin", 120, 60000, "ip"],
   ["data", 90, 60000, "student"],
   ["send", 10, 60000, "student"],
   ["submit", 90, 60000, "student"],

@@ -7,6 +7,7 @@ import { getAssignments, getSections, SchoologyError } from "./schoology.ts";
 import { schoologyLocalMs, timeLabel } from "./adapt.ts";
 import { safeTimeZone } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
+import { schoolOffInBackground } from "./schoolRules.ts";
 import { hasPlusNow, plusRequired, type PlusEnv, type PlusStoreFor } from "./plus.ts";
 import { featureOn } from "./flags.ts";
 import { isLocalRequest } from "./util.ts";
@@ -443,6 +444,12 @@ export function calendarRoutes(deps: CalendarDeps) {
           "X-Robots-Tag": "noindex",
         },
       });
+
+    // the student's school turned calendar sync off: an empty calendar that says so, for as long as it's off
+    const holder = parseSession(await openValue(feed.cred?.sealed ?? "", c.env.PUSH_SECRET!, CALENDAR_PURPOSE));
+    const off = holder ? await schoolOffInBackground(c.env, holder, "cal", () => hasPlusNow(c.env, feed!.uid, c.req.url, deps.plusStoreFor).catch(() => false)) : false;
+    if (off === null) return c.text("Try again later", 503);
+    if (off) return send(buildIcs([], { now: t, tz, notice: { title: "Calendar sync is off", text: "Your school turned off calendar sync in Averages.io, so this calendar has stopped updating." } }));
 
     const plus = await plusOf(c, feed.uid);
     if (plus === false) {

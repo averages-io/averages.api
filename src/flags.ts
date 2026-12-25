@@ -46,6 +46,10 @@ export const DEFAULTS = {
   // Class leaderboards (src/leaderboardRoutes.ts): the Leaderboard tab on a course page. On for everyone. Off = no tab
   // and nothing answers, for anyone (what's saved stays for when it's back on, and leaving or deleting still works).
   leaderboard: true,
+  // The admin panel (app.averages.io/admin, src/adminRoutes.ts) and what schools' admins turned off in it
+  // (src/schoolRules.ts). Off = only the Averages.io school: nobody else can open it, and no other school's switches
+  // count. On = every district. Turn on in Flagship, or with FEATURES_ON="admin-panel".
+  "admin-panel": false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */

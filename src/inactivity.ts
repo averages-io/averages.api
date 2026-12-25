@@ -9,6 +9,8 @@
 //   - they have a subscription that hasn't ended (Plus: kept, and looked at again in a week),
 //   - the billing store can't say (kept, looked at again in a week: never deleted on a guess),
 //   - something couldn't be deleted (kept, tried again the next day).
+// It also looks at the student's school once a week: 30 days after an admin turned something off (src/schoolRules.ts),
+// what the student had stored for it is deleted.
 // Billing records aren't part of it (the Privacy Policy keeps them for as long as the law asks).
 
 import { DurableObject } from "cloudflare:workers";
@@ -29,6 +31,9 @@ export const RETRY_MS = DAY_MS;
 export interface ActivityRecord {
   uid: string;
   day: number;
+  /** Their district's Schoology school id, and what was already deleted because it turned something off (when it did). */
+  school?: string;
+  done?: Record<string, number>;
 }
 
 /** The same uids the rest of the API accepts: Schoology's numeric ids. */
@@ -46,6 +51,8 @@ export const startOfDay = (ms: number) => Math.floor(ms / DAY_MS) * DAY_MS;
 export interface InactivityActions {
   forget(env: any, uid: string): Promise<number>;
   subscription(env: any, uid: string): Promise<boolean>;
+  /** What the student's school turned off 30 days ago or more is deleted. Throws when it couldn't all be. */
+  school?(env: any, uid: string, school: string, done: Record<string, number>, now: number): Promise<{ done: Record<string, number>; next: number; all: boolean }>;
 }
 let ACTIONS: InactivityActions | null = null;
 export function setInactivityActions(actions: InactivityActions | null): void {
@@ -56,22 +63,25 @@ export function inactivityActions(): InactivityActions | null {
   return ACTIONS;
 }
 
-export type InactivityOutcome = "none" | "moved" | "kept_plus" | "kept_unsure" | "retry" | "deleted";
+export type InactivityOutcome = "none" | "moved" | "kept_plus" | "kept_unsure" | "retry" | "deleted" | "school";
 
 export class InactivityStore extends DurableObject {
   /**
    * The student used Averages.io today. Never moves the day back. Without `create`, only a record that's already
    * there is moved (null when there's none): just using the app never starts one.
    */
-  async touch(uid: string, now = Date.now(), create = false): Promise<ActivityRecord | null> {
+  async touch(uid: string, now = Date.now(), create = false, school = ""): Promise<ActivityRecord | null> {
     if (!validUid(uid)) throw new Error("inactivity_bad_uid");
     const rec = await this.ctx.storage.get<ActivityRecord>("r");
     if (!rec && !create) return null;
     const day = Math.max(startOfDay(now), rec && rec.uid === uid ? rec.day : 0);
-    const next = { uid, day };
-    if (!rec || rec.uid !== uid || rec.day !== day) await this.ctx.storage.put("r", next);
-    const due = day + INACTIVE_MS;
-    if ((await this.ctx.storage.getAlarm()) !== due) await this.ctx.storage.setAlarm(due);
+    const was = rec && rec.uid === uid ? rec : null, at = UID_RE.test(school) ? school : was?.school;
+    const next: ActivityRecord = { uid, day, ...(at ? { school: at, ...(was?.school === at && was.done ? { done: was.done } : {}) } : {}) };
+    if (!was || was.day !== day || was.school !== at) await this.ctx.storage.put("r", next);
+    const due = day + INACTIVE_MS, alarm = await this.ctx.storage.getAlarm();
+    // with a school: at least a look a week, and one that's already sooner stays
+    if (at) { if (alarm === null || alarm <= now || alarm > Math.min(due, now + RECHECK_MS)) await this.ctx.storage.setAlarm(Math.min(due, now + RECHECK_MS)); }
+    else if (alarm !== due) await this.ctx.storage.setAlarm(due);
     return next;
   }
 
@@ -117,11 +127,21 @@ export class InactivityStore extends DurableObject {
         return (outcome = "none");
       }
       const due = rec.day + INACTIVE_MS;
+      const actions = ACTIONS;
       if (now < due) {
-        await s.setAlarm(due);
+        if (!rec.school || !actions?.school) {
+          await s.setAlarm(due);
+          return (outcome = "moved");
+        }
+        const r = await actions.school(this.env, rec.uid, rec.school, rec.done ?? {}, now);
+        // they may have used Averages.io meanwhile: only the list of what's done is written, onto what's there now
+        const latest = await s.get<ActivityRecord>("r");
+        if (!latest) return (outcome = "none");
+        if (r.all) { await s.deleteAlarm(); await s.deleteAll(); return (outcome = "school"); }
+        if (JSON.stringify(latest.done ?? {}) !== JSON.stringify(r.done)) await s.put("r", { ...latest, done: r.done });
+        await s.setAlarm(Math.min(latest.day + INACTIVE_MS, r.next));
         return (outcome = "moved");
       }
-      const actions = ACTIONS;
       if (!actions) {
         await s.setAlarm(now + RETRY_MS);
         return (outcome = "retry");
@@ -180,7 +200,7 @@ export class InactivityStore extends DurableObject {
 
 /** What noteActivity needs: the student's InactivityStore. */
 export interface ActivityStoreLike {
-  touch(uid: string, now?: number, create?: boolean): Promise<unknown>;
+  touch(uid: string, now?: number, create?: boolean, school?: string): Promise<unknown>;
 }
 
 /* The day (UTC) this Worker copy last told each student's store (so a busy student costs one call per copy per day). */
@@ -194,7 +214,7 @@ const NOTED_MAX = 20000;
  * plain request earlier doesn't hold it back. Resolves when told (or straight away when it was told recently).
  * Never throws: a store that can't be reached is tried again on the student's next request.
  */
-export async function noteActivity(uid: string, store: () => ActivityStoreLike, now = Date.now(), create = false): Promise<boolean> {
+export async function noteActivity(uid: string, store: () => ActivityStoreLike, now = Date.now(), create = false, school = ""): Promise<boolean> {
   if (!validUid(uid)) return false;
   const key = (create ? "c:" : "t:") + uid;
   const day = startOfDay(now);
@@ -202,7 +222,7 @@ export async function noteActivity(uid: string, store: () => ActivityStoreLike, 
   if (NOTED.size >= NOTED_MAX) NOTED.delete(NOTED.keys().next().value as string);
   NOTED.set(key, day);
   try {
-    await store().touch(uid, now, create);
+    await store().touch(uid, now, create, school);
     return true;
   } catch (err) {
     NOTED.delete(key);

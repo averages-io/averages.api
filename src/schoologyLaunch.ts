@@ -12,6 +12,8 @@
 // The XML reader below only takes what these notes hold. Anything else (a DOCTYPE, comments, CDATA, processing
 // instructions, unknown entities) is refused.
 
+import { adminNote, type AdminNote } from "./adminSession.ts";
+
 /** Schoology's public certificate, from its own PHP SDK (github.com/schoology/schoology_php_sdk, app.schoology.com.crt), good until 2032-02-27. */
 export const SCHOOLOGY_CERT = "MIICSTCCAbICCQC4iB6PJ+OYjzANBgkqhkiG9w0BAQUFADBpMQswCQYDVQQGEwJVUzERMA8GA1UECAwITmV3IFlvcmsxETAPBgNVBAcMCE5ldyBZb3JrMRgwFgYDVQQKDA9TY2hvb2xvZ3ksIEluYy4xGjAYBgNVBAMMEWFwcC5zY2hvb2xvZ3kuY29tMB4XDTIyMDMwMTIxMzYzN1oXDTMyMDIyNzIxMzYzN1owaTELMAkGA1UEBhMCVVMxETAPBgNVBAgMCE5ldyBZb3JrMREwDwYDVQQHDAhOZXcgWW9yazEYMBYGA1UECgwPU2Nob29sb2d5LCBJbmMuMRowGAYDVQQDDBFhcHAuc2Nob29sb2d5LmNvbTCBnzANBgkqhkiG9w0BAQEFAAOBjQAwgYkCgYEA1lH4ZAusYZAmNXP7VQa/il5/r7s9nIWeJO7zC/eg3hm7X/fvk0VFL1WTA9JVcJqr2GT5yJYjnRLGR2snTsCeonE8C/iCyOlBDlEe8Wbj79qV1PKy8GnB4UEXrTAbieKJCwTiXd6XGVSe5rbV75AAUqcKQOGc41U6sbx4u09QoHsCAwEAATANBgkqhkiG9w0BAQUFAAOBgQBgcjwiN2PE2VfmGYAfbIbg4g9hh563vCe0TP1jdrLUoSRkbAdWPCLOTjt8RN3N+Jk9skx37HI4kiWmOt+cKsVXqDLFnlO82imlmVYkG8x/bAni2z3hREkWrzRmQdSaO6Lf05p2CLI/TMIBcNc1+sHRje73aZn37Dvh6L+NAWs/iw==";
 
@@ -209,8 +211,8 @@ export interface Launch {
   uid: string;
   /** Their school's Schoology address. */
   domain: string;
-  /** Everything else the note says, for the admin check page only (src/adminCheck.ts). */
-  x?: [string, string][];
+  /** Only when the note says they're an admin (src/adminSession.ts). */
+  a?: AdminNote;
 }
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
 const time = (v: string): number => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) ? Date.parse(v) : NaN);
@@ -219,7 +221,7 @@ const time = (v: string): number => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/
  * The student and school in a note from Schoology (the SAMLResponse form field), or a LaunchError.
  * `consumerKey` is ours: Schoology names the app the note is for by its consumer key.
  */
-export async function readLaunch(field: unknown, opts: { consumerKey: string; certs: string[]; now?: number; everything?: boolean }): Promise<Launch> {
+export async function readLaunch(field: unknown, opts: { consumerKey: string; certs: string[]; now?: number }): Promise<Launch> {
   if (typeof field !== "string" || !field || field.length > LAUNCH_MAX_BYTES) return bad("size");
   let xml = "";
   try { xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes(field, "base64")); } catch (e) { if (e instanceof LaunchError) throw e; bad("utf8"); }
@@ -249,15 +251,12 @@ export async function readLaunch(field: unknown, opts: { consumerKey: string; ce
   if (!/^[0-9]{1,20}$/.test(uid)) bad("uid");
   if (!HOST.test(raw)) bad("domain");
   const who: Launch = { uid, domain: raw === "schoology.com" || raw === "www.schoology.com" ? "app.schoology.com" : raw };
-  // read from the signed part, like the rest; short enough for a cookie
-  if (opts.everything) {
-    const named = kids(assertion, NS.a, "AttributeStatement").flatMap((s) => kids(s, NS.a, "Attribute"));
-    who.x = named.slice(0, 20).map((a) => [attr(a, "Name").slice(0, 40), kids(a, NS.a, "AttributeValue").map(words).join(" | ").slice(0, 80)]);
-  }
+  const admin = adminNote(values);
+  if (admin) who.a = admin;
   return who;
 }
 
 /** What the sealed cookie holds between opening it and Continue. */
-export const validLaunch = (v: unknown): v is Launch => { const l = v as Launch; return !!l && typeof l.uid === "string" && /^[0-9]{1,20}$/.test(l.uid) && typeof l.domain === "string" && HOST.test(l.domain); };
+export const validLaunch = (v: unknown): v is Launch => { const l = v as Launch; return !!l && typeof l.uid === "string" && /^[0-9]{1,20}$/.test(l.uid) && typeof l.domain === "string" && HOST.test(l.domain) && (l.a === undefined || (!!l.a && typeof l.a.n === "string" && typeof l.a.r === "string" && typeof l.a.t === "string")); };
 export const launchCookie = (value: string, secure: boolean): string =>
   [`${LAUNCH_COOKIE}=${value}`, "Path=/auth/schoology", "HttpOnly", ...(secure ? ["Secure"] : []), "SameSite=Lax", `Max-Age=${value ? LAUNCH_TTL_SECONDS : 0}`].join("; ");

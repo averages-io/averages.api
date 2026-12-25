@@ -28,6 +28,12 @@ export interface SessionData extends Credentials {
   /** Opened from inside Schoology, checked by its signature (src/schoologyLaunch.ts): their school has installed Averages.io. */
   la?: true;
   p?: SessionProfile;
+  /**
+   * Worked out for each request and never sealed (index.ts underSchool): what's off for this student because of their
+   * school (src/schoolRules.ts), and whether that's why they're in Incognito.
+   */
+  off?: string[];
+  schoolInc?: true;
 }
 
 /** n: display name, f: first name, em: email, pic: photo link. */

@@ -25,6 +25,9 @@ export function billingStoreFor(env: PlusEnv, uid: string, requestUrl: string): 
 
 /** Billing is on (the switch) and set up (key and store): Plus perks need Plus. */
 export function plusRequired(env: PlusEnv, billingSwitch: boolean = featureOn(env, "billing")): boolean {
+  // the student's school turned Plus off (src/schoolRules.ts): its perks are only for someone still in a month they paid for
+  const off = (env as { SCHOOL_OFF?: unknown }).SCHOOL_OFF;
+  if (Array.isArray(off) && off.includes("plus")) return true;
   return billingSwitch && billingConfigured(env) && !!env.BILLING;
 }
 

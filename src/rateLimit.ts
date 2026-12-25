@@ -4,7 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import { DEMO_UID } from "./session.ts";
 
 export interface RateRule {
-  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "leaderboard" | "links" | "previews" | "csp" | "launch";
+  name: "signin" | "data" | "send" | "submit" | "push" | "canva" | "canvaPoll" | "canvaBrowse" | "cloud" | "media" | "photos" | "billing" | "emailCode" | "emailVerify" | "translate" | "ask" | "leaderboard" | "links" | "previews" | "csp" | "launch" | "admin";
   limit: number;
   windowMs: number;
   by: "ip" | "student";
@@ -18,6 +18,7 @@ export const RATE_RULES: Record<RateRule["name"], RateRule> = {
   // opening it from inside Schoology: a whole class can do it at once from one school address
   launch: { name: "launch", limit: 600, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_LAUNCH" },
   signin: { name: "signin", limit: 30, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_SIGNIN" },
+  admin: { name: "admin", limit: 120, windowMs: MINUTE, by: "ip", binding: "RATE_LIMIT_CANVA_POLL" },
   data: { name: "data", limit: 90, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_DATA" },
   send: { name: "send", limit: 10, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_SEND" },
   submit: { name: "submit", limit: 90, windowMs: MINUTE, by: "student", binding: "RATE_LIMIT_SUBMIT" },
@@ -56,7 +57,9 @@ function under(path: string, prefix: string): boolean {
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
   if ((method === "POST" && path === "/auth/session") || (method === "GET" && path === "/auth/schoology/start")) return RATE_RULES.signin;
-  if (path === "/auth/schoology/check" || path === "/auth/schoology/check/ask") return RATE_RULES.signin;   // src/adminCheck.ts
+  // the admin panel (src/adminRoutes.ts): no student session, so per address
+  if (path === "/auth/schoology/admin") return RATE_RULES.signin;
+  if (path === "/admin/session" || path === "/admin/switches" || path === "/admin/leaving") return RATE_RULES.admin;
   if (path === "/auth/schoology/launch" || path === "/auth/schoology/launched" || path === "/auth/schoology/continue" || path === "/auth/schoology/callback") return RATE_RULES.launch;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;

@@ -91,6 +91,7 @@ export function billingRoutes(deps: BillingDeps) {
         uid: session.uid,
         appOrigin: deps.appOrigin(c.req.url),
         customerId: await store.customerId(),
+        school: session.si?.[0],
       });
       return c.json({ url: checkout.url });
     } catch (error) {

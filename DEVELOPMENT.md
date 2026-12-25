@@ -37,6 +37,7 @@ to the US, so on `localhost` (only) stores open without the `us` jurisdiction.
 | `src/schoology.ts`, `src/oauth.ts`, `src/schoologySignin.ts` | Signed Schoology calls and Sign in with Schoology |
 | `src/adapt.ts` | Schoology's answers shaped for the app, and grade predictions |
 | `src/*Store.ts` | Durable Objects (one per student, US): sync, Canva, cloud, push, billing, calendar, health. `leaderboardStore.ts` has one per class |
+| `src/schoolRules.ts`, `adminSession.ts`, `adminRoutes.ts` | The admin panel (app.averages.io/admin): what a district's admin turned off and how it reaches every request (`underSchool` in `index.ts`), the admin sign-in, and its routes. Switch: `admin-panel` |
 | `src/flags.ts` | Feature switches |
 | `src/health.ts` | The 15-minute check behind the outage banner and `/status` |
 | `src/reviewSandbox.ts` | The reviewer account: a pretend Schoology inside the Worker |

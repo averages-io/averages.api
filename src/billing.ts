@@ -159,8 +159,10 @@ const planPage = (appOrigin: string) => `${appOrigin}/settings?section=plan&bill
 
 export async function createCheckoutSession(
   env: BillingEnv,
-  input: { uid: string; appOrigin: string; customerId?: string | null }
+  input: { uid: string; appOrigin: string; customerId?: string | null; school?: string }
 ): Promise<{ id: string; url: string }> {
+  // the school: so its plans can be found if the school turns Plus off (endRenewals)
+  const about = { uid: input.uid, ...(/^\d{1,20}$/.test(input.school ?? "") ? { school: input.school } : {}) };
   const price = await findPlusPrice(env);
   const back = planPage(input.appOrigin);
   const params: Record<string, unknown> = {
@@ -170,8 +172,8 @@ export async function createCheckoutSession(
     success_url: `${back}success`,
     cancel_url: `${back}cancelled`,
     client_reference_id: referenceId(input.uid),
-    metadata: { uid: input.uid },
-    subscription_data: { metadata: { uid: input.uid } },
+    metadata: about,
+    subscription_data: { metadata: about },
   };
   if (input.customerId && /^cus_[A-Za-z0-9]+$/.test(input.customerId)) params.customer = input.customerId;
   const session = await stripeRequest(env, "POST", "/v1/checkout/sessions", params, { version: MANAGED_PAYMENTS_VERSION });
@@ -345,6 +347,25 @@ export function updateFromEvent(event: any): BillingUpdate | null {
     };
   }
   return null;
+}
+
+/**
+ * A school turned Plus off: none of its students' plans renew. They keep the month they paid for. Stripe tells us about
+ * each one (the webhook), so nothing is written here. Answers how many; throws when Stripe can't be reached.
+ */
+export async function endRenewals(env: BillingEnv, school: string): Promise<number> {
+  if (!billingConfigured(env) || !/^\d{1,20}$/.test(school)) return 0;
+  let page: string | undefined, ended = 0;
+  do {
+    const found = await stripeRequest(env, "GET", "/v1/subscriptions/search", { query: `metadata['school']:'${school}'`, limit: 100, ...(page ? { page } : {}) });
+    for (const sub of Array.isArray(found?.data) ? found.data : []) {
+      if (!/^sub_[A-Za-z0-9]{1,255}$/.test(String(sub?.id)) || !hasPlus(sub.status) || endingOf(sub)) continue;
+      await stripeRequest(env, "POST", `/v1/subscriptions/${sub.id}`, { cancel_at_period_end: "true" });
+      ended++;
+    }
+    page = found?.has_more && typeof found.next_page === "string" ? found.next_page : undefined;
+  } while (page);
+  return ended;
 }
 
 export async function endSubscriptionNow(env: BillingEnv, uid: string, subscriptionId: string): Promise<BillingUpdate> {

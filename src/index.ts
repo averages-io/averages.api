@@ -123,13 +123,18 @@ import {
   validPending,
   OAUTH_COOKIE,
   type Consumer,
+  type PendingSignIn,
 } from "./schoologySignin.ts";
+import type { Credentials } from "./oauth.ts";
+import { billingConfigured } from "./billing.ts";
 import { handleRetryBatch, type RetryHandlers, type RetryMessage } from "./retryQueue.ts";
 import { withFlags, featureOn, featureForRoute, earlyKey, FEATURE_KEYS, FLAG_WAIT_MS, SCHOOL_WHEN_OFF, type FeatureKey, type Features } from "./flags.ts";
 import { newTiming, runTimed, withServerTiming } from "./timing.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
 import { sessionAllowed, signinAllowed, websiteSchool } from "./signinSchools.ts";
-import { adminCheckOn, askAboutRole, checkPage, shorten } from "./adminCheck.ts";
+import { adminRoutes } from "./adminRoutes.ts";
+import { ADMIN_PURPOSE, ADMIN_TTL_S, TAB_HEADER, adminCookie, isTabHash, type AdminSession } from "./adminSession.ts";
+import { FLAGS_OF, KEEP_MS, LOOK_MS, SWITCHES, offFor, offSince, panelOn, schoolOff, schoolRules, schoolRulesStore, type Switch } from "./schoolRules.ts";
 import { LAUNCH_COOKIE, LAUNCH_MAX_BYTES, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS, LaunchError, launchCerts, launchCookie, readLaunch, validLaunch, type Launch } from "./schoologyLaunch.ts";
 import { nowSeconds, safeTimeZone, wallClock } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
@@ -163,7 +168,7 @@ import { pushConfigured } from "./pushStore.ts";
 import { forgetPush, pushRoutes } from "./push.ts";
 import { submitRoutes } from "./submitRoutes.ts";
 import { commentsRoutes } from "./comments.ts";
-import { addSharedPhotos, deleteAllMedia, legacyKey, mediaRoutes, syncShareSections, type MediaBucket } from "./media.ts";
+import { addSharedPhotos, deleteAllMedia, legacyKey, mediaRoutes, setShare, syncShareSections, type MediaBucket } from "./media.ts";
 import {
   adaptHistory,
   findSubmittedFile,
@@ -197,8 +202,9 @@ export { EmailList } from "./emailList.ts";
 export { AskUsage } from "./askUsage.ts";
 export { InactivityStore } from "./inactivity.ts";
 export { LeaderboardStore } from "./leaderboardStore.ts";
+export { SchoolRulesStore } from "./schoolRules.ts";
 import { leaderboardRoutes, leaveAll, myBoards, type BoardStore, type ClassesStore } from "./leaderboardRoutes.ts";
-import { forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
+import { INACTIVE_MS, forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
 import { storeCounter, type UsageStub } from "./askUsage.ts";
 import { isLocalRequest } from "./util.ts";
 
@@ -218,6 +224,8 @@ type Bindings = {
   INACTIVITY?: DurableObjectNamespace;
   /** Class leaderboards (src/leaderboardStore.ts): one tiny store per class, and one per student who joined any. */
   LEADERBOARD?: DurableObjectNamespace;
+  /** What each district's admin turned off (src/schoolRules.ts): one tiny store per district. */
+  SCHOOL_RULES?: DurableObjectNamespace;
   /** The one-time start for students from before that (POST /admin/inactivity/*, scripts/inactivity-backfill.mjs). A secret. */
   INACTIVITY_ADMIN_KEY?: string;
   /** The sign-in page's invisible Turnstile widget (src/turnstile.ts): public site key (a var) and its secret. Both or neither. */
@@ -387,7 +395,7 @@ app.use("*", async (c, next) => {
     // Required for the httpOnly session cookie to travel at all.
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type"],
+    allowHeaders: ["Content-Type", TAB_HEADER],
     exposeHeaders: ["Retry-After", "Content-Disposition", "X-Media-Version", FP_HEADER],
   })(c, next);
 });
@@ -424,7 +432,9 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** The student is using Averages.io (src/inactivity.ts). Never in the demo, Incognito or the reviewer's sandbox. */
 function noteActive(c: any, session: SessionData, create: boolean): void {
   if (!c.env.INACTIVITY || isDemo(session) || isIncognito(session) || !validUid(session.uid)) return;
-  const told = noteActivity(session.uid, () => inactivityStore(c.env, session.uid, c.req.url), Date.now(), create);
+  // their school, only where schools' switches count: for deleting what was stored 30 days after one is turned off
+  const si = String(session.si?.[0] ?? ""), school = panelOn(c.env, si, averagesSchoolIds(c.env)) ? si : "";
+  const told = noteActivity(session.uid, () => inactivityStore(c.env, session.uid, c.req.url), Date.now(), create, school);
   try {
     c.executionCtx.waitUntil(told);
   } catch {
@@ -447,7 +457,47 @@ async function openGuarded(c: any, token: string, raw: Request): Promise<Session
     if (await sessionEnded(session, () => guardFor(c.env, session!.uid, c.req.url))) return null;
   }
   if (session && !sessionAllowed(session, c.env)) return null;
-  return session;
+  return session ? underSchool(c, session) : null;
+}
+
+/** The student's district (Schoology's school id), or "" when there's none to ask about. Throws when Schoology can't say. */
+async function schoolIdOf(env: any, session: SessionData): Promise<string> {
+  if (isDemo(session) || String(session.uid).startsWith("r:")) return "";
+  if (Array.isArray(session.si)) return String(session.si[0] ?? "");
+  // signed in before the ids were kept (they run out within 15 days): asked once an hour per Worker copy
+  if (!featureOn(env, "admin-panel")) return "";
+  const hit = SCHOOL_OF.get(session.uid);
+  if (hit && Date.now() - hit.at < SCHOOL_KEEP_MS) return hit.ids[0] ?? "";
+  const me = await getMe(session);
+  if (String((me as any)?.uid ?? (me as any)?.id ?? "") !== String(session.uid)) throw new Error("school_of_someone_else");
+  if (SCHOOL_OF.size >= 5000) SCHOOL_OF.clear();
+  SCHOOL_OF.set(session.uid, { ids: schoolIdsOf(me), at: Date.now() });
+  return schoolIdsOf(me)[0] ?? "";
+}
+
+/**
+ * The session with what the student's school turned off (src/schoolRules.ts). Every route opens sessions through here,
+ * so this is where a school's switches take hold. With Sync across devices off, the student is in Incognito for this
+ * request, exactly like someone under 13, so everything that refuses Incognito refuses them.
+ * When the school's choices can't be read, every switch counts as off (never on); the rest of the app keeps working.
+ */
+async function underSchool(c: any, session: SessionData): Promise<SessionData> {
+  let off: Switch[];
+  try {
+    const school = await schoolIdOf(c.env, session);
+    if (!school || !panelOn(c.env, school, averagesSchoolIds(c.env))) return session;
+    const rules = await schoolRules(c.env, school, c.req.url);
+    if (!Object.keys(rules.off).length) return session;
+    // Plus off: someone still in a month they paid for keeps its features until it ends
+    let paid = false;
+    if (rules.off.plus && !rules.off.sync && c.env.BILLING && billingConfigured(c.env as any)) {
+      try { paid = await hasPlusNow(c.env as any, session.uid, c.req.url); } catch { paid = false; }
+    }
+    off = offFor(rules, paid);
+  } catch {
+    off = SWITCHES.filter((k) => k !== "sync");
+  }
+  return { ...session, off, ...(off.includes("sync") && !isIncognito(session) ? { inc: true as const, schoolInc: true as const } : {}) };
 }
 
 app.use("*", async (c, next) => {
@@ -501,11 +551,31 @@ app.use("*", async (c, next) => {
   }
 });
 
+/** This request's switches, with what the student's school turned off taken out of them (openedSession has it). */
+app.use("*", async (c, next) => {
+  if (c.req.method === "OPTIONS") return next();
+  const off = (await openedSession(c))?.off as Switch[] | undefined;
+  if (off?.length) {
+    const flags = new Set(off.flatMap((k) => FLAGS_OF[k])), env = c.env as any;
+    env.SCHOOL_OFF = off;
+    env.FEATURES = Object.fromEntries(FEATURE_KEYS.map((k) => [k, featureOn(env, k) && !flags.has(k)]));
+    if (Array.isArray(env.EARLY)) env.EARLY = env.EARLY.filter((k: FeatureKey) => !flags.has(k));
+    // photos for classmates has no switch of its own. Turning it off, or deleting a photo, always works.
+    if (off.includes("photo") && c.req.method === "GET" && /^\/media\/(photo\/share|peer\/)/.test(c.req.path) || off.includes("photo") && c.req.method === "POST" && c.req.path === "/media/photo/share" && (await c.req.raw.clone().json().catch(() => null) as { on?: unknown } | null)?.on !== false) {
+      c.header("Cache-Control", "private, no-store");
+      return c.json({ error: "feature_off", feature: "photo", school: true }, 503);
+    }
+  }
+  return next();
+});
+
 const NAVIGATED = /^\/(canva\/(connect|callback|return)|cloud\/[^/]+\/(connect|callback))$/;
 app.use("*", async (c, next) => {
   if (c.req.method === "OPTIONS") return next();
   const path = new URL(c.req.url).pathname;
-  const offs = featureForRoute(c.req.method, path).filter((k) => !featureOn(c.env, k));
+  const schoolOffs: string[] = Array.isArray((c.env as any).SCHOOL_OFF) ? (c.env as any).SCHOOL_OFF.flatMap((k: Switch) => FLAGS_OF[k]) : [];
+  // disconnecting or deleting your own things works whatever the school turned off
+  const offs = featureForRoute(c.req.method, path).filter((k) => !featureOn(c.env, k) && !(c.req.method === "DELETE" && schoolOffs.includes(k)));
   let off = offs[0];
   if (off && offs.every((k) => earlyKey(c.env, k))) {
     const session = await openedSession(c);
@@ -520,7 +590,7 @@ app.use("*", async (c, next) => {
   if (c.req.method === "GET" && NAVIGATED.test(path)) {
     return c.redirect(`${appOrigin(c.req.url)}/settings?feature_off=${off}`);
   }
-  return c.json({ error: "feature_off", feature: off }, 503);
+  return c.json({ error: "feature_off", feature: off, ...(schoolOffs.includes(off) ? { school: true } : {}) }, 503);
 });
 
 /** A new session on this browser: the __Host- token, the front door's hint, and any old-name cookie gone. */
@@ -866,12 +936,12 @@ async function sandboxTokens(url: string): Promise<Response> {
 }
 
 /** On to Schoology's Approve page, with what the way back needs sealed in a cookie. */
-async function toSchoology(c: any, consumer: Consumer, domain: string, launchedAs?: string, check = false) {
+async function toSchoology(c: any, consumer: Consumer, domain: string, launchedAs?: string, admin?: NonNullable<PendingSignIn["a"]>) {
   const sandbox = isSandboxConsumer(consumer);
   try {
     const req = await requestToken(consumer, sandbox ? (url) => sandboxTokens(url) : undefined);
     const secure = !isLocalRequest(c.req.url);
-    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}), ...(check ? { chk: true } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
+    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}), ...(admin ? { a: admin } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
     c.header("Set-Cookie", pendingCookie(sealed, secure));
     c.header("Cache-Control", "no-store");
     const callback = sandbox ? `${new URL(c.req.url).origin}/auth/schoology/callback` : `${appOrigin(c.req.url)}/auth/schoology/callback`;
@@ -881,7 +951,7 @@ async function toSchoology(c: any, consumer: Consumer, domain: string, launchedA
   } catch (error) {
     const code = error instanceof OAuthError ? error.code : "schoology_error";
     if (!(error instanceof OAuthError)) console.error("schoology_signin_start_failed", error);
-    return signinBack(c, code);
+    return admin ? adminBack(c, "schoology", error) : signinBack(c, code);
   }
 }
 
@@ -923,9 +993,11 @@ app.on(["GET", "POST"], "/auth/schoology/launch", async (c) => {
       const raw = await c.req.text();
       note = raw.length > LAUNCH_MAX_BYTES * 2 ? null : new URLSearchParams(raw).get("SAMLResponse");
     }
-    const who = await readLaunch(note, { consumerKey: consumer.key, certs: launchCerts(c.env as any), everything: adminCheckOn(c.env as any) });
+    const who = await readLaunch(note, { consumerKey: consumer.key, certs: launchCerts(c.env as any) });
     c.header("Set-Cookie", launchCookie(await sealValue(who, c.env.SESSION_SECRET, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS), secure));
     console.log(JSON.stringify({ event: "schoology_launch_ok" }));
+    // an admin goes to the panel (only once it's on for their school: until then, the same as before)
+    if (who.a && panelOn(c.env, who.a.n, averagesSchoolIds(c.env as any))) return c.redirect(`${appOrigin(c.req.url)}/admin?launch=1`, 303);
     return c.redirect(`${appOrigin(c.req.url)}/?launch=1`, 303);
   } catch (error) {
     if (!(error instanceof LaunchError)) console.error("schoology_launch_failed", error);
@@ -947,7 +1019,8 @@ async function launchedBy(c: any): Promise<Launch | null> {
 app.get("/auth/schoology/launched", async (c) => {
   c.header("Cache-Control", "private, no-store");
   const who = await launchedBy(c);
-  return c.json({ launch: who && { uid: who.uid, domain: who.domain } });
+  // admin: for the admin page, the district's name and what's in the way, if anything
+  return c.json({ launch: who && { uid: who.uid, domain: who.domain }, ...(who?.a ? { admin: { school: who.a.t, problem: adminProblem(c.env, who) } } : {}) });
 });
 
 /** Continue, after opening it from Schoology. */
@@ -960,17 +1033,31 @@ app.get("/auth/schoology/continue", async (c) => {
   return who ? toSchoology(c, consumer, who.domain, who.uid) : signinBack(c, "launch_expired");
 });
 
-/** The admin check (src/adminCheck.ts), only while ADMIN_CHECK is "1": what Schoology's note says about whoever opened it. */
-app.get("/auth/schoology/check", async (c) => {
-  if (!adminCheckOn(c.env as any)) return c.json({ error: "not_found" }, 404);
-  const who = await launchedBy(c);
-  return checkPage(who?.x ? { note: who.x.map(([k, v]) => [k, shorten(v)]) } : {});
-});
-app.get("/auth/schoology/check/ask", async (c) => {
-  if (!adminCheckOn(c.env as any)) return c.json({ error: "not_found" }, 404);
-  const consumer = consumerFrom(c.env), who = await launchedBy(c);
-  if (!consumer || !c.env.SESSION_SECRET || !who) return checkPage({});
-  return toSchoology(c, consumer, who.domain, who.uid, true);
+/** What stops this admin from using the panel, as the code its page shows, or "" when nothing does. */
+function adminProblem(env: Bindings, who: Launch | null): string {
+  if (!who) return "expired";
+  if (!who.a) return "not_admin";
+  if (who.a.no) return who.a.no;
+  return panelOn(env, who.a.n, averagesSchoolIds(env as any)) && env.SCHOOL_RULES ? "" : "not_open";
+}
+function adminBack(c: any, code: string, detail?: unknown) {
+  const status = detail instanceof SchoologyError || detail instanceof OAuthError ? detail.status : undefined;
+  console.log(JSON.stringify({ event: "admin_signin_back", code, ...(status ? { status } : {}) }));
+  return c.redirect(`${appOrigin(c.req.url)}/admin?error=${encodeURIComponent(code)}`, 302);
+}
+/**
+ * Continue, on the admin page. The note said they're an admin; Schoology's own sign-in now has to say it's the same
+ * person, in the same district, with the same role. `k` is the fingerprint of a key only that tab has.
+ */
+app.get("/auth/schoology/admin", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const consumer = consumerFrom(c.env), who = c.env.SESSION_SECRET ? await launchedBy(c) : null;
+  if (!consumer || !c.env.SESSION_SECRET) return adminBack(c, "not_configured");
+  if (!featureOn(c.env, "schoology-oauth")) return adminBack(c, "not_open");
+  const no = adminProblem(c.env, who), k = c.req.query("k");
+  if (no) return adminBack(c, no);
+  if (!isTabHash(k)) return adminBack(c, "expired");
+  return toSchoology(c, consumer, who!.domain, who!.uid, { n: who!.a!.n, t: who!.a!.t, r: who!.a!.r, k });
 });
 
 /** Testing only: "approves" straight away, like a student clicking Approve on Schoology. */
@@ -996,8 +1083,8 @@ app.get("/auth/schoology/callback", async (c) => {
   if (!sandbox && !pending.l && !signinAllowed(pending.d, c.env)) return c.redirect(schoologyHome(pending.d), 302);
   const token = c.req.query("oauth_token") ?? "";
   // No token back means they said no (or closed it); a different one isn't this browser's sign-in.
-  if (!token) return signinBack(c, "denied");
-  if (!sameToken(token, pending.t)) return signinBack(c, "expired");
+  if (!token) return pending.a ? adminBack(c, "denied") : signinBack(c, "denied");
+  if (!sameToken(token, pending.t)) return pending.a ? adminBack(c, "expired") : signinBack(c, "expired");
   try {
     const acc = await accessToken(consumer, { token: pending.t, secret: pending.s }, sandbox ? (url) => sandboxTokens(url) : undefined);
     const creds = sandbox
@@ -1006,13 +1093,9 @@ app.get("/auth/schoology/callback", async (c) => {
     const me = await getMe(creds);
     const uid = sandbox ? REVIEW_UID : String(me.uid ?? me.id ?? "");
     if (!uid) return signinBack(c, "no_user_id");
+    // the admin panel: never a student session, whatever happens next
+    if (pending.a) return await adminSignedIn(c, pending, me, uid, creds, sandbox);
     if (!sandbox && pending.l && pending.l !== uid) return signinBack(c, "launch_other_account");
-    // the admin check page: shows what Schoology says and stops here, with nobody signed in
-    if (pending.chk) {
-      if (!adminCheckOn(c.env as any)) return signinBack(c, "feature_off");
-      const page = checkPage({ asked: await askAboutRole(me as any, (path) => schoologyGet(path, creds)) });
-      return c.newResponse(page.body, 200, Object.fromEntries(page.headers));
-    }
     if (!sandbox && (await isFacultyAccount(me, creds))) return signinBack(c, "teacher_account");
     const p = await profileChecked(me);
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
@@ -1025,6 +1108,7 @@ app.get("/auth/schoology/callback", async (c) => {
     console.log(JSON.stringify({ event: "schoology_signin_ok", ...(pending.l ? { launch: true } : {}) }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);
   } catch (error) {
+    if (pending.a) return adminBack(c, "schoology", error);
     // opened from inside Schoology, their school clearly has it: its own message, not "your district hasn't added it"
     const refused = pending.l ? "launch_refused" : "schoology_refused";
     if (error instanceof OAuthError) return signinBack(c, error.code === "schoology_refused" ? `${refused}_token` : error.code, error);
@@ -1033,6 +1117,24 @@ app.get("/auth/schoology/callback", async (c) => {
     return signinBack(c, "schoology_error");
   }
 });
+
+/**
+ * The end of an admin's sign-in. Everything has to agree with the signed note: the same person, the same district, the
+ * same role, and that role is staff. Anything Schoology doesn't clearly say is a no. The access token isn't kept: the
+ * panel never reads Schoology.
+ */
+async function adminSignedIn(c: any, pending: PendingSignIn, me: any, uid: string, creds: Credentials, sandbox: boolean) {
+  const a = pending.a!, secure = !isLocalRequest(c.req.url);
+  c.header("Set-Cookie", launchCookie("", secure), { append: true });
+  if (sandbox || !pending.l || pending.l !== uid) return adminBack(c, "other_account");
+  if (String(me?.school_id ?? "") !== a.n || String(me?.role_id ?? "") !== a.r) return adminBack(c, "not_admin");
+  if (!(await isFacultyAccount(me, creds))) return adminBack(c, "not_admin");
+  if (!panelOn(c.env, a.n, averagesSchoolIds(c.env))) return adminBack(c, "not_open");
+  const session: AdminSession = { n: a.n, t: a.t, k: a.k, at: nowSeconds() };
+  c.header("Set-Cookie", adminCookie(await sealValue(session, c.env.SESSION_SECRET, ADMIN_PURPOSE, ADMIN_TTL_S)), { append: true });
+  console.log(JSON.stringify({ event: "admin_signin_ok" }));
+  return c.redirect(`${appOrigin(c.req.url)}/admin`, 302);
+}
 
 /** Schoology refused the student's own sign-in (401): the session ends. */
 function schoologySignedOut(c: any) {
@@ -1074,6 +1176,8 @@ app.get("/auth/me", requireSession, async (c) => {
       // and for a session sealed before this field existed (it fills in at the next sign-in).
       studentId: p.sid ?? "",
       incognito: isIncognito(session),
+      // their school's admin turned these off (src/schoolRules.ts); schoolIncognito: that's why they're in Incognito
+      ...(session.off?.length ? { schoolOff: session.off, schoolIncognito: session.schoolInc === true } : {}),
       provider: "schoology",
     });
   };
@@ -1843,24 +1947,26 @@ app.get("/account/export", requireSession, async (c) => {
   const session = c.get("session");
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  // put in Incognito by their school: what they had is still here for 30 days, so the download still lists it
+  const nothing = isIncognito(session) && !session.schoolInc;
   const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
-  const boards = isIncognito(session) ? null : leaderboardsOf(c.env, session.uid, c.req.url);
+  const boards = nothing ? null : leaderboardsOf(c.env, session.uid, c.req.url);
   const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak, leaderboards] = await Promise.all([
-    isIncognito(session) ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
+    nothing ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
     askSelf(c, "GET", "/billing/status"),
     askSelf(c, "GET", "/cloud/status"),
     askSelf(c, "GET", "/canva/status"),
     // the Drafts lists: names, links and which assignment each is for
-    !isIncognito(session) && c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
-    !isIncognito(session) && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
+    !nothing && c.env.CLOUD ? cloudStore(c.env, session.uid, c.req.url).driveDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
+    !nothing && c.env.CANVA ? canvaStore(c.env, session.uid, c.req.url).allDrafts().catch(() => ({ unavailable: true })) : Promise.resolve([]),
     list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
-    !isIncognito(session) && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
+    !nothing && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
     boards ? myBoards(...boards).catch(() => ({ unavailable: true })) : Promise.resolve([]),
   ]);
   // the 6-month clock (src/inactivity.ts): the day last used, and when the data goes if not used again
-  const lastUsed = !isIncognito(session) && c.env.INACTIVITY ? await inactivityStore(c.env, session.uid, c.req.url).state().catch(() => null) : null;
+  const lastUsed = !nothing && c.env.INACTIVITY ? await inactivityStore(c.env, session.uid, c.req.url).state().catch(() => null) : null;
   c.header("Content-Disposition", 'attachment; filename="averages-io-data.json"');
   return c.json({
     about: "Everything Averages.io keeps about you, as of exportedAt. Your grades, assignments and files aren't kept by Averages.io: they stay in Schoology. If you joined a class leaderboard, your point totals there are kept (they're partly worked out from your grades).",
@@ -1877,7 +1983,8 @@ app.get("/account/export", requireSession, async (c) => {
     drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
     // read from Schoology each time and never kept: said here so the download covers it (src/photos.ts)
     facultyPhotos: "Your classes' faculty profile pictures come from Schoology each time and aren't kept. To tell Schoology's built-in avatars from real photos, our server reads each picture once and keeps only the yes-or-no answer, by the picture's address, for up to 30 days. Students' Schoology pictures aren't shown.",
-    lastUsed: lastUsed ? { day: new Date(lastUsed.day).toISOString().slice(0, 10), deletedAfter: lastUsed.alarm ? new Date(lastUsed.alarm).toISOString().slice(0, 10) : null } : null,
+    ...(session.off?.length ? { turnedOffByYourSchool: { features: session.off, note: "Your school turned these off. What was stored for them isn't used, and is deleted 30 days after it was turned off. Until then it may show as unavailable above." } } : {}),
+    lastUsed: lastUsed ? { day: new Date(lastUsed.day).toISOString().slice(0, 10), deletedAfter: new Date(lastUsed.day + INACTIVE_MS).toISOString().slice(0, 10) } : null,
   });
 });
 
@@ -1918,7 +2025,50 @@ setInactivityActions({
     const st = await billingStore(env, uid, "https://api.averages.io").status();
     return !ENDED_STATUSES.has(String((st as { status?: unknown } | null)?.status ?? ""));
   },
+  school: (env, uid, school, done, now) => forgetWhatSchoolTurnedOff(env, uid, school, done, now),
 });
+/**
+ * 30 days after a school turned something off, what the student had stored for it is deleted (src/inactivity.ts asks
+ * every week). `done`: what was already deleted, and for which turning off. Throws when something couldn't be deleted,
+ * so it's tried again.
+ */
+export async function forgetWhatSchoolTurnedOff(env: any, uid: string, school: string, done: Record<string, number>, now: number): Promise<{ done: Record<string, number>; next: number; all: boolean }> {
+  const url = "https://api.averages.io", later = now + LOOK_MS;
+  const live = await withFlags(env);
+  if (!panelOn(live, school, averagesSchoolIds(env))) return { done: {}, next: later, all: false };
+  // the store itself, never a remembered answer: this deletes things
+  const rules = env.SCHOOL_RULES ? await schoolRulesStore(env, school, url).read() : { off: {} };
+  const bucket = env.MEDIA as unknown as MediaBucket | undefined;
+  const deletes: Partial<Record<Switch, () => Promise<unknown>>> = {
+    ask: async () => { if (env.SYNC) await deleteAskChoice(syncKV(env, uid, url), uid); },
+    bell: () => forgetPush(env, uid, url, undefined, true),
+    cal: () => forgetCalendar(env, uid, url, undefined, true),
+    canva: async () => { if (env.CANVA) await canvaStore(env, uid, url).disconnect(uid); },
+    drive: async () => { if (env.CLOUD) for (const app of CLOUD_APPS) await cloudStore(env, uid, url).disconnect(uid, app, { revokeShared: true }); },
+    photo: async () => { if (bucket) await setShare(bucket, uid, null); },
+    board: async () => { const b = leaderboardsOf(env, uid, url); if (b) await leaveAll(...b); },
+  };
+  const out: Record<string, number> = {};
+  let next = later;
+  const due = (k: Switch) => { const since = offSince(rules, k); return since === null ? null : since; };
+  const sync = due("sync");
+  if (sync !== null && now >= sync + KEEP_MS) {
+    if (await forgetStudentData(env, uid, url)) throw new Error("school_off_not_all_deleted");
+    return { done: {}, next: later, all: true };
+  }
+  if (sync !== null) next = Math.min(next, sync + KEEP_MS);
+  for (const k of Object.keys(deletes) as Switch[]) {
+    const since = due(k);
+    if (since === null) continue;
+    if (done[k] === since) { out[k] = since; continue; }
+    if (now < since + KEEP_MS) { next = Math.min(next, since + KEEP_MS); continue; }
+    // off only because Plus is, and they're still in a month they paid for: not yet
+    if ((k === "ask" || k === "bell" || k === "cal") && !rules.off[k] && !rules.off.sync && env.BILLING && (await hasPlusNow(live, uid, url))) continue;
+    await deletes[k]!();
+    out[k] = since;
+  }
+  return { done: out, next, all: false };
+}
 /** Delete account and Incognito: the clock goes too (nothing is left for it to delete). Logged, never fatal. */
 async function forgetInactivity(c: any, uid: string): Promise<void> {
   forgetNoted(uid);
@@ -2255,15 +2405,11 @@ function appOrigin(requestUrl: string): string {
 }
 
 /**
- * The session for routes the browser NAVIGATES to (connect, callback, return):
- * those answer with redirects, never a JSON 401 page, so they read the cookie
- * themselves instead of using requireSession.
+ * The session for routes the browser NAVIGATES to (connect, callback, return): those answer with redirects, never a
+ * JSON 401 page, so they don't use requireSession. The same session it gives, with what their school turned off.
  */
-async function sessionFrom(c: any): Promise<SessionData | null> {
-  const token = sessionToken(c.req.header("Cookie") ?? null);
-  if (!token || !c.env.SESSION_SECRET) return null;
-  const session = await openSession(token, c.env.SESSION_SECRET);
-  return session && sessionAllowed(session, c.env) ? session : null;
+function sessionFrom(c: any): Promise<SessionData | null> {
+  return openedSession(c);
 }
 
 /** An error code safe to hand to the app; anything unexpected becomes `fallback` (and is logged). */
@@ -2747,7 +2893,8 @@ app.get("/config/schools", (c) => {
 });
 
 app.get("/config/cloud", (c) => {
-  c.header("Cache-Control", "public, max-age=60");
+  c.header("Cache-Control", schoolOff(c.env, "drive") ? "private, no-store" : "public, max-age=60");
+  c.header("Vary", "Cookie");
   const cfg = cloudConfig(c.env);
   // A switched-off integration looks unconfigured to older pages too.
   if (!featureOn(c.env, "drive-integration")) cfg.google = null;
@@ -2786,6 +2933,7 @@ export function fullscreenTester(session: SessionData | null, env: { AVERAGES_SC
 }
 /** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "ai-ask", "webmcp"): on = every student; off = only the Averages.io school (fullscreenTester). */
 export function schoolFeature(env: any, key: FeatureKey, session: SessionData | null): boolean {
+  if (SWITCHES.some((k) => FLAGS_OF[k].includes(key) && schoolOff(env, k))) return false;   // their school turned it off
   return featureOn(env, key) || fullscreenTester(session, env);
 }
 export function serverTranslateFor(env: any, session: SessionData | null): boolean {
@@ -2807,8 +2955,9 @@ app.get("/config/features", async (c) => {
   // Server translation, A.I. search and Windowed themes while their switch is off: only the Averages.io school.
   const schoolKeys = SCHOOL_WHEN_OFF.filter((k) => !features[k]);
   const trPerStudent = schoolKeys.length > 0;
-  const perStudent = fsPerStudent || trPerStudent;
-  const who = perStudent ? await sessionFrom(c) : null;
+  const signedIn = await sessionFrom(c), bySchool = Array.isArray(signedIn?.off) && signedIn!.off!.length > 0;
+  const perStudent = fsPerStudent || trPerStudent || !!signedIn;
+  const who = signedIn;
   if (fsPerStudent) features.fullscreen = fullscreenTester(who, c.env as any);
   for (const k of schoolKeys) features[k] = schoolFeature(c.env, k, who);
   // an outage is told to everyone, whether or not they use the part that is down
@@ -2818,6 +2967,8 @@ app.get("/config/features", async (c) => {
   if (perStudent) c.header("Vary", "Cookie");
   return c.json({
     features,
+    // off because of the student's school: the app says "Turned off by your school"
+    ...(bySchool ? { school: signedIn!.off } : {}),
     early: FEATURE_KEYS.filter((k) => !features[k] && earlyKey(c.env, k)),
     maintenance: featureOn(c.env, "maintenance-banner") ? { message: msg || "Averages.io is experiencing degraded performance right now. Some things may be slow or not work." } : auto ? { message: auto, automatic: true } : null,
   });
@@ -3237,6 +3388,7 @@ app.get("/cloud/status", requireSession, async (c) => {
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
   c.header("Cache-Control", "private, no-store");
   const answer: Record<string, unknown> = {};
+  if (schoolOff(c.env, "drive")) return c.json({ error: "feature_off", feature: "drive-integration", school: true }, 503);
   for (const cloudApp of CLOUD_APPS) {
     answer[cloudApp] = { configured: cloudConfigured(c.env, cloudApp), connected: false, lost: false, email: "", name: "", scopes: [] };
   }
@@ -3491,7 +3643,7 @@ app.delete("/cloud/:app/connection", requireSession, async (c) => {
 async function classmatePhotos(c: any, answer: { CLASSMATES: Record<string, { id: string; photo: string }[]>; partial?: boolean }): Promise<void> {
   const session = c.get("session") as SessionData;
   const bucket = c.env.MEDIA as MediaBucket | undefined;
-  if (!bucket || !c.env.SESSION_SECRET || isDemo(session) || isIncognito(session)) return;
+  if (!bucket || !c.env.SESSION_SECRET || isDemo(session) || isIncognito(session) || schoolOff(c.env, "photo")) return;
   try {
     const sections = Object.keys(answer.CLASSMATES || {});
     if (!answer.partial && sections.length) await syncShareSections(bucket, session.uid, sections);
@@ -3618,6 +3770,13 @@ app.get("/links/image", requireSession, async (c) => {
     return c.json({ error: "not_available" }, 502);
   }
 });
+
+/** The admin panel (src/adminRoutes.ts). */
+app.route("/admin", adminRoutes({
+  fromOurApp: notFromOurApp,
+  allowedOrigin: (c: any, origin: string) => allowedOrigins(c.req.url).includes(origin),
+  panelOn: (env: any, school: string) => panelOn(env, school, averagesSchoolIds(env)),
+}) as any);
 
 /** Browser notifications (src/push.ts). */
 app.route("/push", pushRoutes({ requireSession, fromOurApp: notFromOurApp }));

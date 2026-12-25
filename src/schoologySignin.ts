@@ -120,7 +120,7 @@ export interface PendingSignIn {
   d: string; // school domain
   u13: boolean; // under 13: Incognito only
   l?: string; // opened from inside Schoology: the student's id in its note, who has to be the one who signs in
-  chk?: true; // the admin check page (src/adminCheck.ts): shows what Schoology says and signs nobody in
+  a?: { n: string; t: string; r: string; k: string }; // the admin panel (src/adminSession.ts): what the note said, and the tab's fingerprint
 }
 
 export function validPending(v: unknown): v is PendingSignIn {

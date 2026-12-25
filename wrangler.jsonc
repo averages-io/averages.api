@@ -31,8 +31,6 @@
     "TURNSTILE_HOSTNAMES": "app.averages.io",
     // Who can email students@averages.io (src/broadcast.ts); each needs a DKIM signature from averages.io (Resend)
     "STUDENTS_LIST_SENDERS": "help@averages.io, martin.volkov@averages.io",
-    // The admin check page (src/adminCheck.ts), only until the admin panel is built. Anything but "1" = it isn't there.
-    "ADMIN_CHECK": "1",
     "VAPID_PUBLIC_KEY": "BOiujaTWwvcGdegG6HdCOCkyuYqKK-WgOMx8HAde1XZP4jN9wPfnDvjlLdjOFKNImJWzR3GHRf8vvsAmVZXyGg0"
   },
   "durable_objects": {
@@ -56,7 +54,9 @@
       // Deleting stored data after 6 months without use (src/inactivity.ts): one tiny store per student (their id and
       // the day they last used Averages.io), US jurisdiction. Secret for the one-time start: INACTIVITY_ADMIN_KEY.
       { "name": "INACTIVITY", "class_name": "InactivityStore" },
-      { "name": "LEADERBOARD", "class_name": "LeaderboardStore" }
+      { "name": "LEADERBOARD", "class_name": "LeaderboardStore" },
+      // What each district's admin turned off (src/schoolRules.ts): one tiny store per district, US jurisdiction.
+      { "name": "SCHOOL_RULES", "class_name": "SchoolRulesStore" }
     ]
   },
   // Workers AI: Advanced translation's server fallback, a Plus perk (src/translate.ts).
@@ -125,7 +125,8 @@
     { "tag": "v15", "new_sqlite_classes": ["EmailList"] },
     { "tag": "v16", "new_sqlite_classes": ["AskUsage"] },
     { "tag": "v17", "new_sqlite_classes": ["InactivityStore"] },
-    { "tag": "v18", "new_sqlite_classes": ["LeaderboardStore"] }
+    { "tag": "v18", "new_sqlite_classes": ["LeaderboardStore"] },
+    { "tag": "v19", "new_sqlite_classes": ["SchoolRulesStore"] }
   ],
   // Every 15 minutes: the automatic outage check (src/health.ts).
   "triggers": { "crons": ["*/15 * * * *"] }
