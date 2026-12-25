@@ -3,7 +3,7 @@
 
 import { Hono } from "hono";
 import { ADMIN_COOKIE, ADMIN_MAX_S, ADMIN_PURPOSE, ADMIN_TTL_S, LEAVING_S, TAB_HEADER, adminCookie, clearAdminCookie, tabHash, validAdmin, type AdminSession } from "./adminSession.ts";
-import { SWITCHES, isSwitch, noteRules, schoolRulesStore, type SchoolRecord } from "./schoolRules.ts";
+import { ADMIN_SWITCHES, isSwitch, noteRules, schoolRulesStore, type SchoolRecord } from "./schoolRules.ts";
 import { openValue, readCookie, sealValue } from "./session.ts";
 import { sameToken } from "./schoologySignin.ts";
 
@@ -31,7 +31,7 @@ async function keep(c: any, a: AdminSession, seconds: number): Promise<void> {
 
 export function adminRoutes(deps: AdminDeps) {
   const app = new Hono<{ Variables: { admin: AdminSession } }>();
-  const answer = (a: AdminSession, r: SchoolRecord) => ({ school: a.t, on: Object.fromEntries(SWITCHES.map((k) => [k, !r.off[k]])) });
+  const answer = (a: AdminSession, r: SchoolRecord) => ({ school: a.t, on: Object.fromEntries(ADMIN_SWITCHES.map((k) => [k, !r.off[k]])) });
 
   /** Signed in as an admin, in this tab, from our own app, and the panel is on for their school. Otherwise nothing. */
   const guard = async (c: any, next: () => Promise<void>) => {

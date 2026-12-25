@@ -2065,7 +2065,7 @@ export async function forgetWhatSchoolTurnedOff(env: any, uid: string, school: s
     if (done[k] === since) { out[k] = since; continue; }
     if (now < since + KEEP_MS) { next = Math.min(next, since + KEEP_MS); continue; }
     // off only because Plus is, and they're still in a month they paid for: not yet
-    if ((k === "ask" || k === "bell" || k === "cal") && !rules.off[k] && !rules.off.sync && env.BILLING && (await hasPlusNow(live, uid, url))) continue;
+    if ((k === "ask" || k === "bell" || k === "cal") && !rules.off.sync && env.BILLING && (await hasPlusNow(live, uid, url))) continue;
     await deletes[k]!();
     out[k] = since;
   }

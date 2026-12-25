@@ -10,7 +10,7 @@ import { InactivityStore, INACTIVE_MS, RECHECK_MS, forgetNoted } from "../src/in
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { CalendarStore } from "../src/calendar.ts";
 import { forgetPlus } from "../src/plus.ts";
-import { KEEP_MS, NEEDS, RULES_KEEP_MS, RULES_WAIT_MS, SWITCHES, SchoolRulesStore, offFor, offSince, schoolOffInBackground, works, type SchoolRecord, type Switch } from "../src/schoolRules.ts";
+import { ADMIN_SWITCHES, KEEP_MS, NEEDS, RULES_KEEP_MS, RULES_WAIT_MS, SWITCHES, SchoolRulesStore, offFor, offSince, schoolOffInBackground, works, type SchoolRecord, type Switch } from "../src/schoolRules.ts";
 import { LAUNCH_COOKIE, LaunchError, readLaunch } from "../src/schoologyLaunch.ts";
 import { OAUTH_COOKIE } from "../src/schoologySignin.ts";
 import { forgetGuards } from "../src/sessionGuard.ts";
@@ -128,7 +128,7 @@ const inside: any = await openValue(ok.admin.split("=")[1], SECRET, ADMIN_PURPOS
 check("nothing in it about the person, and no Schoology key", [Object.keys(inside).sort(), /ACC1|S2|9001|Dana/.test(JSON.stringify(inside))], [["at", "k", "n", "t"], false]);
 const inn = { cookie: ok.admin, tab: TAB };
 let r = await go("/admin/session", inn);
-check("the panel opens with everything on", [r.status, await r.json()], [200, { school: "Lincoln Unified", on: Object.fromEntries(SWITCHES.map((k) => [k, true])) }]);
+check("the panel opens with everything on", [r.status, await r.json()], [200, { school: "Lincoln Unified", on: Object.fromEntries(ADMIN_SWITCHES.map((k) => [k, true])) }]);
 
 console.log("\npeople who must not get in");
 for (const [who, note, as] of [["a student", "student", "9003"], ["a student (note says nothing)", "studentMissing", "9003"], ["a teacher", "teacher", "9002"], ["a student named like an admin", "studentNamedAdmin", "9003"]] as const) {
@@ -212,6 +212,8 @@ const fresh = async () => ({ cookie: `${ADMIN_COOKIE}=${await sealValue({ n: DIS
 const flip = async (key: any, on: any, o: any = {}) => { const x = await go("/admin/switches", { ...(await fresh()), method: "PUT", json: { key, on }, ...o }); if (x.status === 401) throw new Error("the admin isn't signed in"); return [x.status, x.status === 200 ? (await x.json()).on[key] : (await x.json()).error]; };
 check("off, then on", [await flip("canva", false), await flip("canva", true)], [[200, false], [200, true]]);
 check("anything that isn't a switch", [await flip("everything", false), await flip("__proto__", false), await flip("canva", "no"), await flip("canva", 0), await flip(["canva"], false)], [[400, "invalid_body"], [400, "invalid_body"], [400, "invalid_body"], [400, "invalid_body"], [400, "invalid_body"]]);
+check("what Plus includes has no switch of its own: Plus is all or nothing", [await flip("ask", false), await flip("bell", false), await flip("cal", false), await flip("lang", false)], Array(4).fill([400, "invalid_body"]));
+check("and the panel isn't told about any", Object.keys((await (await go("/admin/session", inn)).json()).on), ["plus", "canva", "drive", "sync", "photo", "board"]);
 const other = { cookie: `${ADMIN_COOKIE}=${await sealValue({ n: "6660001", t: "Other", k: HASH, at: Math.floor(clock / 1000) }, SECRET, ADMIN_PURPOSE, 600)}`, tab: TAB };
 await flip("canva", false, other);
 check("one district's switches never touch another's", [(await (await go("/admin/session", inn)).json()).on.canva, (await (await go("/admin/session", other)).json()).on.canva], [true, false]);
@@ -234,7 +236,8 @@ const closed = async (x: Response) => { if (x.status === 401) throw new Error("t
 const knock = async (cookie: string, k: Switch, env?: any) => { const out: boolean[] = []; for (const [m, p, j] of DOORS[k]) out.push(await closed(await go(p, { method: m, cookie, json: j, env }))); return out; };
 const BILL = { FEATURES_ON: ENV.FEATURES_ON + ",billing" };
 const elsewhere = await session("9103", { si: ["6660009"] });
-for (const k of SWITCHES) {
+DOORS.plus.push(...DOORS.ask, ...DOORS.bell, ...DOORS.cal, ...DOORS.lang);
+for (const k of ADMIN_SWITCHES) {
   const env = k === "plus" || k === "sync" ? BILL : undefined;
   const before = await knock(student, k, env);
   await flip(k, false);
@@ -299,16 +302,16 @@ console.log("\nhow long pages wait for it");
 }
 
 console.log("\nwhen things go wrong");
-await flip("ask", false);
+await flip("plus", false);
 clock += RULES_KEEP_MS + 1000; ENV.SCHOOL_RULES.down = true;
 check("the store is down: the last answer still counts", [await closed(await go("/ai/ask", { method: "POST", json: { q: "x" }, cookie: student })), await closed(await go("/canva/designs", { cookie: student }))], [true, false]);
 clock += 11 * 60_000;
 check("down for longer: closed, never open", [await closed(await go("/ai/ask", { method: "POST", json: { q: "x" }, cookie: student })), await closed(await go("/canva/designs", { cookie: student }))], [true, true]);
 r = await go("/auth/me", { cookie: student }); me = await r.json();
 check("and students can still use the app, in Classic", [r.status, me.incognito], [200, false]);
-check("an admin's change isn't said to be saved when it wasn't", await flip("ask", true), [503, "unavailable"]);
+check("an admin's change isn't said to be saved when it wasn't", await flip("plus", true), [503, "unavailable"]);
 ENV.SCHOOL_RULES.down = false; clock = t0;
-await flip("ask", true);
+await flip("plus", true);
 const old = await session("9003", { si: undefined }); signedInAs = "9003";
 await flip("canva", false);
 check("signed in before we kept the school: Schoology is asked", await closed(await go("/canva/designs", { cookie: old })), true);
@@ -318,39 +321,44 @@ console.log("\nthe rules");
 const rec = (...ks: Switch[]): SchoolRecord => ({ off: Object.fromEntries(ks.map((k, i) => [k, 1000 + i])) });
 check("Plus off takes its four", offFor(rec("plus")), ["plus", "ask", "bell", "cal", "lang"]);
 check("sync off takes everything that needs an account; Drive stays", offFor(rec("sync")), SWITCHES.filter((k) => k !== "drive"));
-check("a student in a month they paid for keeps the four, except one that's off itself", [offFor(rec("plus"), true), offFor(rec("plus", "ask"), true)], [["plus"], ["plus", "ask"]]);
+check("a student in a month they paid for keeps the four", offFor(rec("plus"), true), ["plus"]);
 check("paid or not, sync off is off", offFor(rec("sync", "plus"), true).includes("ask"), true);
 check("nothing needs itself", SWITCHES.every((k) => { let n = 0; for (let a: Switch | undefined = k; a; a = NEEDS[a]) if (++n > 5) return false; return true; }), true);
 check("off since the first thing that turned it off", [offSince({ off: { plus: 50, ask: 90 } }, "ask"), offSince({ off: { sync: 10, plus: 50 } }, "bell"), offSince(rec(), "ask")], [50, 10, null]);
 check("works", [works(rec("plus"), "ask"), works(rec("ask"), "plus"), works(rec(), "ask")], [false, true, true]);
 
 console.log("\n30 days");
-await flip("bell", false);
-const rules = ENV.SCHOOL_RULES.all.get(DISTRICT), since = (await rules.read()).off.bell;
-clock += 5 * DAY; await flip("bell", false);
-check("turning off what's already off doesn't start the 30 days again", (await rules.read()).off.bell, since);
+await flip("plus", false);
+const rules = ENV.SCHOOL_RULES.all.get(DISTRICT), since = (await rules.read()).off.plus;
+clock += 5 * DAY; await flip("plus", false);
+check("turning off what's already off doesn't start the 30 days again", (await rules.read()).off.plus, since);
 let deleted: string[] = [];
 const spy = (name: string) => ({ idFromName: (n: string) => ({ n }), jurisdiction() { return this; }, get: () => new Proxy({}, { get: (_t, p) => async () => { if (/delete|remove|disconnect/i.test(String(p))) deleted.push(name); return null; } }) });
 const env30 = { ...ENV, PUSH: spy("push"), CALENDAR: spy("calendar"), CANVA: spy("canva"), CLOUD: spy("cloud") };
 let d = await forgetWhatSchoolTurnedOff(env30, "9003", DISTRICT, {}, since + KEEP_MS - 1000);
 check("29 days: nothing is deleted, and it looks again exactly when 30 are up", [deleted, d.next, d.all], [[], since + KEEP_MS, false]);
 d = await forgetWhatSchoolTurnedOff(env30, "9003", DISTRICT, {}, since + KEEP_MS);
-check("30 days: that one thing, nothing else", [deleted, Object.keys(d.done)], [["push"], ["bell"]]);
+check("30 days: what Plus kept, nothing else", [deleted, Object.keys(d.done)], [["push", "calendar"], ["ask", "bell", "cal"]]);
 deleted = []; d = await forgetWhatSchoolTurnedOff(env30, "9003", DISTRICT, d.done, since + KEEP_MS + DAY);
 check("not again a day later", deleted, []);
-await flip("bell", true); deleted = [];
+{
+  class Pays { async status() { return { plus: true, status: "active" }; } }
+  deleted = []; forgetPlus(); d = await forgetWhatSchoolTurnedOff({ ...env30, BILLING: namespace(Pays, () => ENV) }, "9003", DISTRICT, {}, since + 40 * DAY); forgetPlus();
+  check("not while they're still in a month they paid for", [deleted, Object.keys(d.done)], [[], []]);
+}
+await flip("plus", true); deleted = [];
 await forgetWhatSchoolTurnedOff(env30, "9003", DISTRICT, {}, since + 90 * DAY);
 check("turned back on: never", deleted, []);
 deleted = [];
-await flip("bell", false);
-const off2 = (await rules.read()).off.bell;
+await flip("plus", false);
+const off2 = (await rules.read()).off.plus;
 await forgetWhatSchoolTurnedOff({ ...env30, ...OFF }, "9003", DISTRICT, {}, off2 + 90 * DAY);
 check("not while the admin panel is switched off", deleted, []);
 ENV.SCHOOL_RULES.down = true; let threw = false;
 try { await forgetWhatSchoolTurnedOff(env30, "9003", DISTRICT, {}, off2 + 90 * DAY); } catch { threw = true; }
 ENV.SCHOOL_RULES.down = false;
 check("not when it can't tell what's off", [deleted, threw], [[], true]);
-await flip("bell", true);
+await flip("plus", true);
 
 console.log("\neach student's own clock");
 forgetNoted(); clock = t0;
@@ -376,21 +384,45 @@ await flip("canva", true);
 }
 
 console.log("\npaying students");
+// an alarm is gone once it goes off, as in the real store
+const ring = async () => { rules.ctx.storage.alarm = null; await rules.alarm(); };
 clock = t0; stripe = []; subs = [{ id: "sub_1", status: "active" }, { id: "sub_2", status: "active", cancel_at_period_end: true }, { id: "sub_3", status: "canceled" }];
 ENV.STRIPE_SECRET_KEY = "sk_test_" + "x".repeat(24);
 await flip("plus", false);
 check("nothing happens at Stripe for a day, in case it was a wrong click", [stripe, rules.ctx.storage.alarm], [[], clock + DAY]);
-console.log = () => {}; await rules.alarm(); console.log = quiet;
+console.log = () => {}; await ring(); console.log = quiet;
 check("then only plans that would renew are set to end after the month they paid for", stripe, [`GET /v1/subscriptions/search?metadata['school']:'${DISTRICT}'`, "POST /v1/subscriptions/sub_1 cancel_at_period_end=true"]);
+check("and it looks again every day while Plus is off", rules.ctx.storage.alarm, clock + DAY);
+stripe = []; clock += DAY; subs = [{ id: "sub_1", status: "active", cancel_at_period_end: true }, { id: "sub_9", status: "active" }];
+console.log = () => {}; await ring(); console.log = quiet;
+check("so a plan someone kept going doesn't renew either", stripe.filter((x) => x.startsWith("POST")), ["POST /v1/subscriptions/sub_9 cancel_at_period_end=true"]);
+check("nobody is ever sent money or ended early", stripe.some((x) => /refund|DELETE|credit/i.test(x)), false);
 await flip("plus", true); stripe = [];
-check("back on within the day: nothing at all", rules.ctx.storage.alarm, null);
+check("back on: nothing more happens", rules.ctx.storage.alarm, null);
+await flip("sync", false);
+check("sync off takes Plus with it, so those plans don't renew either", rules.ctx.storage.alarm, clock + DAY);
+await flip("canva", false); await flip("canva", true);
+check("another switch meanwhile changes nothing about that", rules.ctx.storage.alarm, clock + DAY);
+console.log = () => {}; await ring(); console.log = quiet;
+check("(they are ended)", stripe.filter((x) => x.startsWith("POST")).length, 1);
+stripe = []; await flip("plus", false); await flip("sync", true);
+check("sync back on with Plus still off: still counting", rules.ctx.storage.alarm !== null, true);
+{
+  const e = rules.env, on = e.FEATURES_ON; e.FEATURES_ON = OFF.FEATURES_ON ?? ""; delete e.AVERAGES_SCHOOL_IDS;
+  console.log = () => {}; await ring(); console.log = quiet; e.FEATURES_ON = on;
+  check("the admin panel switched off since: nobody's plan is touched", stripe, []);
+}
+await flip("plus", true);
+await rules.ctx.storage.put("r", { off: { ask: 5, bell: 5, canva: 5 } });
+check("a feature turned off by itself before there was one switch: it's back", (await rules.read()).off, { canva: 5 });
+await rules.ctx.storage.put("r", { off: {} }); stripe = [];
 
 console.log("\nwork with nobody signed in");
 const bg = (k: Switch, paid = false) => { const e = console.error; console.error = () => {}; return schoolOffInBackground(ENV, { si: [DISTRICT] }, k, async () => paid).finally(() => { console.error = e; }); };
 check("notifications: sent while on", await bg("bell"), false);
-await flip("bell", false);
-check("not while the school has them off", await bg("bell"), true);
-await flip("bell", true); await flip("plus", false);
+await flip("sync", false);
+check("not while the school has sync off", await bg("bell", true), true);
+await flip("sync", true); await flip("plus", false);
 check("Plus off: not, unless they're in a month they paid for", [await bg("bell"), await bg("bell", true)], [true, false]);
 await flip("plus", true);
 clock += 20 * 60_000; ENV.SCHOOL_RULES.down = true;
@@ -402,9 +434,9 @@ check("a sign-in from before we kept the school", await schoolOffInBackground(EN
   const made: any = await (await go("/calendar", { method: "POST", json: { tz: "UTC" }, cookie: student, env })).json();
   const file = new URL(made.url ?? "https://x/none").pathname, feed = async () => { const x = await go(file, { origin: null, env }); return [x.status, /Calendar sync is off/.test(await x.text())]; };
   const on = await feed();
-  await flip("cal", false);
+  await flip("plus", false);
   const off = await feed();
-  await flip("cal", true);
+  await flip("plus", true);
   check("the calendar link: says it's off while it is, and the same link works again after", [on[1], off, (await feed())[1]], [false, [200, true], false]);
 }
 {
@@ -412,10 +444,12 @@ check("a sign-in from before we kept the school", await schoolOffInBackground(EN
   const env = { ...BILL, BILLING: namespace(Bill, () => ENV) };
   forgetPlus(); await flip("plus", false);
   const got = [await closed(await go("/ai/ask", { method: "POST", json: { q: "x" }, cookie: student, env })), await closed(await go("/billing/checkout", { method: "POST", json: {}, cookie: student, env }))];
-  await flip("ask", false);
+  await flip("plus", true); await flip("sync", false);
   got.push(await closed(await go("/ai/ask", { method: "POST", json: { q: "x" }, cookie: student, env })));
-  await flip("ask", true); await flip("plus", true); forgetPlus();
-  check("mid-month with Plus off: keeps Ask A.I., can't buy again, and loses it if Ask A.I. itself is off", got, [false, true, true]);
+  const b: any = await (await go("/billing/status", { cookie: student, env })).json();
+  await flip("sync", true); forgetPlus();
+  check("mid-month with Plus off: keeps Ask A.I., can't buy again. Sync off: loses it", got, [false, true, true]);
+  check("and can still see their plan is ending", [b.plus, b.cancelAtPeriodEnd], [true, true]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -350,7 +350,8 @@ export function updateFromEvent(event: any): BillingUpdate | null {
 }
 
 /**
- * A school turned Plus off: none of its students' plans renew. They keep the month they paid for. Stripe tells us about
+ * A school turned Plus off: none of its students' plans renew. They keep the month they paid for. The key needs to write
+ * subscriptions for this, and nothing here can send money back. Stripe tells us about
  * each one (the webhook), so nothing is written here. Answers how many; throws when Stripe can't be reached.
  */
 export async function endRenewals(env: BillingEnv, school: string): Promise<number> {

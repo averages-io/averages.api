@@ -11,7 +11,6 @@ import { isLocalRequest } from "./util.ts";
 
 export const SWITCHES = ["plus", "ask", "bell", "cal", "lang", "canva", "drive", "sync", "photo", "board"] as const;
 export type Switch = (typeof SWITCHES)[number];
-export const isSwitch = (v: unknown): v is Switch => typeof v === "string" && (SWITCHES as readonly string[]).includes(v);
 
 /**
  * What each one can't work without. Without Sync across devices everyone is in Incognito, so whatever Incognito turns
@@ -21,6 +20,13 @@ export const NEEDS: Partial<Record<Switch, Switch>> = {
   plus: "sync", canva: "sync", photo: "sync", board: "sync",
   ask: "plus", bell: "plus", cal: "plus", lang: "plus",
 };
+
+/**
+ * The ones an admin can turn off. What Averages Plus includes comes and goes with it: everyone pays the same, so
+ * everyone gets the same.
+ */
+export const ADMIN_SWITCHES = SWITCHES.filter((k) => NEEDS[k] !== "plus");
+export const isSwitch = (v: unknown): v is Switch => typeof v === "string" && (ADMIN_SWITCHES as readonly string[]).includes(v);
 
 /** The switches (src/flags.ts) each one stands for. photo and sync have none of their own: index.ts handles them. */
 export const FLAGS_OF: Record<Switch, FeatureKey[]> = {
@@ -37,7 +43,7 @@ export const works = (r: SchoolRecord, k: Switch): boolean => !r.off[k] && (!NEE
 
 /** Everything that's off for a student. `paid`: they're still in a month of Plus they paid for, so Plus being off doesn't reach its features yet. */
 export function offFor(r: SchoolRecord, paid = false): Switch[] {
-  return SWITCHES.filter((k) => !(paid && NEEDS[k] === "plus" && works(r, "sync") ? !r.off[k] : works(r, k)));
+  return SWITCHES.filter((k) => !(paid && NEEDS[k] === "plus" && works(r, "sync")) && !works(r, k));
 }
 
 /** Since when something has been off (its own switch, or one it needs), or null while it works. */
@@ -58,7 +64,7 @@ export const LOOK_MS = 7 * DAY_MS;
 const clean = (v: unknown): SchoolRecord => {
   const off: SchoolRecord["off"] = {};
   const raw = (v as SchoolRecord | undefined)?.off;
-  if (raw && typeof raw === "object") for (const k of SWITCHES) if (typeof raw[k] === "number" && raw[k]! > 0) off[k] = raw[k];
+  if (raw && typeof raw === "object") for (const k of ADMIN_SWITCHES) if (typeof raw[k] === "number" && raw[k]! > 0) off[k] = raw[k];
   return { off };
 };
 
@@ -71,20 +77,23 @@ export class SchoolRulesStore extends DurableObject {
     if (on) delete r.off[k];
     else r.off[k] ??= now;
     await this.ctx.storage.put({ r, school });
-    // Plus off: nobody's plan renews. A day later, so turning it back on after a wrong click changes nothing.
-    if (k === "plus") {
-      if (on) await this.ctx.storage.deleteAlarm();
-      else if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + DAY_MS);
-    }
+    // Plus off (its own switch, or sync, which it needs): nobody's plan renews. A day later, so turning it back on after
+    // a wrong click changes nothing.
+    if (works(r, "plus")) await this.ctx.storage.deleteAlarm();
+    else if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now + DAY_MS);
     return r;
   }
 
+  /** Once a day for as long as Plus is off: a plan someone kept going, or was paying for at that moment, doesn't renew either. */
   async alarm(): Promise<void> {
     const r = await this.read(), school = await this.ctx.storage.get<string>("school");
-    if (!r.off.plus || !school) return;
+    if (works(r, "plus") || !school) return;
     try {
+      // the admin panel was turned off since: schools' switches don't count, so nobody's plan is touched
+      if (!panelOn(await withFlags(this.env as any), school, averagesSchools(this.env))) { await this.ctx.storage.setAlarm(Date.now() + DAY_MS); return; }
       const ended = await endRenewals(this.env as unknown as BillingEnv, school);
-      console.log("school_plus_renewals_ended", ended);
+      if (ended) console.log("school_plus_renewals_ended", ended);
+      await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
     } catch (err) {
       console.error("school_plus_renewals_failed", err instanceof Error ? err.message : String(err));
       await this.ctx.storage.setAlarm(Date.now() + DAY_MS / 24);
@@ -154,6 +163,9 @@ export async function schoolRules(env: SchoolRulesEnv, school: string, requestUr
   }
 }
 
+/** The Averages.io school's ids, from the settings. */
+const averagesSchools = (env: any): string[] => (String(env.AVERAGES_SCHOOL_IDS ?? "").trim() || String(env.UNLIMITED_ASK_SCHOOLS ?? "")).split(",").map((x) => x.trim());
+
 /** Whether schools' switches count at all: the admin-panel switch, or the Averages.io school while it's off. */
 export function panelOn(env: object, school: string, averagesSchools: string[]): boolean {
   return SCHOOL_ID.test(school) && (featureOn(env, "admin-panel") || averagesSchools.includes(school));
@@ -166,9 +178,8 @@ export function panelOn(env: object, school: string, averagesSchools: string[]):
 export async function schoolOffInBackground(env: any, session: { si?: string[] }, k: Switch, paid: () => Promise<boolean>): Promise<boolean | null> {
   const school = String(session.si?.[0] ?? "");
   if (!school) return false;
-  const ids = String(env.AVERAGES_SCHOOL_IDS ?? "").trim() || String(env.UNLIMITED_ASK_SCHOOLS ?? "");
   const live = env.FEATURES ? env : await withFlags(env);
-  if (!panelOn(live, school, ids.split(",").map((x: string) => x.trim()))) return false;
+  if (!panelOn(live, school, averagesSchools(env))) return false;
   try {
     const r = await schoolRules(env, school, "https://api.averages.io");
     if (works(r, k)) return false;
