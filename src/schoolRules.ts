@@ -105,11 +105,16 @@ export function schoolRulesStore(env: SchoolRulesEnv, school: string, requestUrl
   return ns.get(ns.idFromName(school)) as unknown as SchoolRulesStub;
 }
 
-/** How long one answer is used in this Worker copy: a changed switch reaches everyone within this. */
+/**
+ * How long one answer is used in this Worker copy without asking again. For the rest of the minute (RULES_WAIT_MS) it's
+ * still used, and asked for again behind the request, so nobody waits. After that the request waits for a new answer: a
+ * changed switch reaches everyone within a minute.
+ */
 export const RULES_KEEP_MS = 20_000;
+export const RULES_WAIT_MS = 60_000;
 /** When the store can't answer, the last answer still counts for this long. */
 export const RULES_STALE_MS = 10 * 60_000;
-const kept = new WeakMap<object, Map<string, { r: SchoolRecord; at: number }>>();
+const kept = new WeakMap<object, Map<string, { r: SchoolRecord; at: number; asked?: number }>>();
 const keptFor = (env: SchoolRulesEnv) => { const ns = env.SCHOOL_RULES as unknown as object; let m = kept.get(ns); if (!m) kept.set(ns, (m = new Map())); return m; };
 
 /** The school's record just written: this Worker copy uses it straight away. */
@@ -119,15 +124,29 @@ export function noteRules(env: SchoolRulesEnv, school: string, r: SchoolRecord, 
   m.set(school, { r, at: now });
 }
 
-/** What a school turned off. Throws when it can't be known (then index.ts treats every switch as off, never as on). */
-export async function schoolRules(env: SchoolRulesEnv, school: string, requestUrl: string, now = Date.now()): Promise<SchoolRecord> {
+/**
+ * What a school turned off. Throws when it can't be known (then index.ts treats every switch as off, never as on).
+ * behind: runs work after the answer is sent (waitUntil). Without it, an answer past RULES_KEEP_MS is waited for.
+ */
+export async function schoolRules(env: SchoolRulesEnv, school: string, requestUrl: string, behind?: (work: Promise<unknown>) => void, now = Date.now()): Promise<SchoolRecord> {
   if (!env.SCHOOL_RULES) return NOTHING_OFF;
   const hit = keptFor(env).get(school);
   if (hit && now - hit.at < RULES_KEEP_MS) return hit.r;
-  try {
+  const ask = async () => {
     const r = clean(await schoolRulesStore(env, school, requestUrl).read());
-    noteRules(env, school, r, now);
+    // a switch changed here while this was being read: that newer answer stays
+    if (keptFor(env).get(school) === hit) noteRules(env, school, r, now);
     return r;
+  };
+  if (hit && behind && now - hit.at < RULES_WAIT_MS) {
+    if (now - (hit.asked ?? 0) >= 5000) {
+      hit.asked = now;
+      behind(ask().catch((err) => console.error("school_rules_unavailable", err instanceof Error ? err.message : String(err))));
+    }
+    return hit.r;
+  }
+  try {
+    return await ask();
   } catch (err) {
     console.error("school_rules_unavailable", err instanceof Error ? err.message : String(err));
     if (hit && now - hit.at < RULES_STALE_MS) return hit.r;

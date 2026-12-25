@@ -10,9 +10,10 @@ import { InactivityStore, INACTIVE_MS, RECHECK_MS, forgetNoted } from "../src/in
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { CalendarStore } from "../src/calendar.ts";
 import { forgetPlus } from "../src/plus.ts";
-import { KEEP_MS, NEEDS, RULES_KEEP_MS, SWITCHES, SchoolRulesStore, offFor, offSince, schoolOffInBackground, works, type SchoolRecord, type Switch } from "../src/schoolRules.ts";
+import { KEEP_MS, NEEDS, RULES_KEEP_MS, RULES_WAIT_MS, SWITCHES, SchoolRulesStore, offFor, offSince, schoolOffInBackground, works, type SchoolRecord, type Switch } from "../src/schoolRules.ts";
 import { LAUNCH_COOKIE, LaunchError, readLaunch } from "../src/schoologyLaunch.ts";
 import { OAUTH_COOKIE } from "../src/schoologySignin.ts";
+import { forgetGuards } from "../src/sessionGuard.ts";
 import { SESSION_COOKIE, openValue, sealSession, sealValue } from "../src/session.ts";
 
 let passed = 0, failed = 0;
@@ -265,6 +266,37 @@ check("back on: Classic again, as if nothing happened", [me.incognito, "schoolOf
 const kid = await session("9004", { inc: true });
 me = await (await go("/auth/me", { cookie: kid })).json();
 check("someone under 13 stays in Incognito whatever the school picks", [me.incognito, "schoolIncognito" in me], [true, false]);
+
+console.log("\nhow long pages wait for it");
+{
+  const store = ENV.SCHOOL_RULES.all.get(DISTRICT), tick = () => new Promise((r) => setTimeout(r, 5));
+  const canva = async () => closed(await go("/canva/designs", { cookie: student }));
+  await flip("canva", true); await canva();
+  // turned off through another Worker copy: this one hasn't heard
+  await store.set(DISTRICT, "canva", false, clock);
+  clock += RULES_KEEP_MS + 1000;
+  const first = await canva(); await tick();
+  check("a change made elsewhere: asked for behind one request, in place for the next", [first, await canva()], [false, true]);
+  await store.set(DISTRICT, "canva", true, clock); clock += RULES_WAIT_MS + 1000;
+  await canva(); await store.set(DISTRICT, "canva", false, clock); clock += RULES_WAIT_MS + 1000;
+  check("over a minute old: never used, the request waits for the new answer", await canva(), true);
+  // an older answer that comes back late doesn't undo a switch changed here meanwhile
+  clock += RULES_KEEP_MS + 1000;
+  const read = store.read.bind(store); let let_go: () => void = () => {}; const held = new Promise<void>((r) => { let_go = r; });
+  store.read = async () => { const r = await read(); await held; return r; };
+  await canva(); store.read = read; await flip("canva", true); let_go(); await tick();
+  check("an answer that comes back late doesn't undo a newer change", await canva(), false);
+  // the two lookups every request makes run together, not one after the other
+  let now = 0, most = 0; const slow = async (v: any) => { most = Math.max(most, ++now); await tick(); now--; return v; };
+  const ns = (o: any): any => { const n: any = { jurisdiction: () => n, idFromName: (x: string) => x, get: () => o }; return n; };
+  forgetGuards();
+  r = await go("/auth/me", { cookie: student, env: { SESSIONS: ns({ endedAt: () => slow(0) }), SCHOOL_RULES: ns({ read: () => slow({ off: {} }) }) } });
+  check("signed out everywhere and the school's switches are asked at the same time", [r.status, most], [200, 2]);
+  forgetGuards();
+  r = await go("/auth/me", { cookie: student, env: { SESSIONS: ns({ endedAt: () => slow(9e9) }), SCHOOL_RULES: ns({ read: () => slow({ off: {} }) }) } });
+  check("and signed out everywhere still signs them out", r.status, 401);
+  forgetGuards();
+}
 
 console.log("\nwhen things go wrong");
 await flip("ask", false);

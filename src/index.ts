@@ -452,12 +452,14 @@ async function openGuarded(c: any, token: string, raw: Request): Promise<Session
     session = await openSession(token, previous);
     if (session) reseal.set(raw, session);
   }
-  // signed out everywhere since this sign-in (demo and the reviewer are shared, so never)
-  if (session && c.env.SESSIONS && !isDemo(session) && !String(session.uid).startsWith("r:")) {
-    if (await sessionEnded(session, () => guardFor(c.env, session!.uid, c.req.url))) return null;
-  }
-  if (session && !sessionAllowed(session, c.env)) return null;
-  return session ? underSchool(c, session) : null;
+  if (!session || !sessionAllowed(session, c.env)) return null;
+  // Every page waits for this, so both are asked at the same time.
+  const open = session, [ended, ruled] = await Promise.all([
+    // signed out everywhere since this sign-in (demo and the reviewer are shared, so never)
+    c.env.SESSIONS && !isDemo(open) && !String(open.uid).startsWith("r:") ? sessionEnded(open, () => guardFor(c.env, open.uid, c.req.url)) : false,
+    underSchool(c, open),
+  ]);
+  return ended ? null : ruled;
 }
 
 /** The student's district (Schoology's school id), or "" when there's none to ask about. Throws when Schoology can't say. */
@@ -486,7 +488,7 @@ async function underSchool(c: any, session: SessionData): Promise<SessionData> {
   try {
     const school = await schoolIdOf(c.env, session);
     if (!school || !panelOn(c.env, school, averagesSchoolIds(c.env))) return session;
-    const rules = await schoolRules(c.env, school, c.req.url);
+    const rules = await schoolRules(c.env, school, c.req.url, (work) => { try { c.executionCtx.waitUntil(work); } catch { /* no execution context (tests): it finishes on its own */ } });
     if (!Object.keys(rules.off).length) return session;
     // Plus off: someone still in a month they paid for keeps its features until it ends
     let paid = false;
