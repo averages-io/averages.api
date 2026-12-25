@@ -31,6 +31,8 @@
     "TURNSTILE_HOSTNAMES": "app.averages.io",
     // Who can email students@averages.io (src/broadcast.ts); each needs a DKIM signature from averages.io (Resend)
     "STUDENTS_LIST_SENDERS": "help@averages.io, martin.volkov@averages.io",
+    // The admin check page (src/adminCheck.ts), only until the admin panel is built. Anything but "1" = it isn't there.
+    "ADMIN_CHECK": "1",
     "VAPID_PUBLIC_KEY": "BOiujaTWwvcGdegG6HdCOCkyuYqKK-WgOMx8HAde1XZP4jN9wPfnDvjlLdjOFKNImJWzR3GHRf8vvsAmVZXyGg0"
   },
   "durable_objects": {

@@ -209,6 +209,8 @@ export interface Launch {
   uid: string;
   /** Their school's Schoology address. */
   domain: string;
+  /** Everything else the note says, for the admin check page only (src/adminCheck.ts). */
+  x?: [string, string][];
 }
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
 const time = (v: string): number => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) ? Date.parse(v) : NaN);
@@ -217,7 +219,7 @@ const time = (v: string): number => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/
  * The student and school in a note from Schoology (the SAMLResponse form field), or a LaunchError.
  * `consumerKey` is ours: Schoology names the app the note is for by its consumer key.
  */
-export async function readLaunch(field: unknown, opts: { consumerKey: string; certs: string[]; now?: number }): Promise<Launch> {
+export async function readLaunch(field: unknown, opts: { consumerKey: string; certs: string[]; now?: number; everything?: boolean }): Promise<Launch> {
   if (typeof field !== "string" || !field || field.length > LAUNCH_MAX_BYTES) return bad("size");
   let xml = "";
   try { xml = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes(field, "base64")); } catch (e) { if (e instanceof LaunchError) throw e; bad("utf8"); }
@@ -246,7 +248,13 @@ export async function readLaunch(field: unknown, opts: { consumerKey: string; ce
   const uid = single("uid"), raw = single("domain").toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "").replace(/\.$/, "");
   if (!/^[0-9]{1,20}$/.test(uid)) bad("uid");
   if (!HOST.test(raw)) bad("domain");
-  return { uid, domain: raw === "schoology.com" || raw === "www.schoology.com" ? "app.schoology.com" : raw };
+  const who: Launch = { uid, domain: raw === "schoology.com" || raw === "www.schoology.com" ? "app.schoology.com" : raw };
+  // read from the signed part, like the rest; short enough for a cookie
+  if (opts.everything) {
+    const named = kids(assertion, NS.a, "AttributeStatement").flatMap((s) => kids(s, NS.a, "Attribute"));
+    who.x = named.slice(0, 20).map((a) => [attr(a, "Name").slice(0, 40), kids(a, NS.a, "AttributeValue").map(words).join(" | ").slice(0, 80)]);
+  }
+  return who;
 }
 
 /** What the sealed cookie holds between opening it and Continue. */

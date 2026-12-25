@@ -56,6 +56,7 @@ function under(path: string, prefix: string): boolean {
 export function ruleFor(method: string, path: string): RateRule | null {
   if (method === "OPTIONS" || path === "/") return null;
   if ((method === "POST" && path === "/auth/session") || (method === "GET" && path === "/auth/schoology/start")) return RATE_RULES.signin;
+  if (path === "/auth/schoology/check" || path === "/auth/schoology/check/ask") return RATE_RULES.signin;   // src/adminCheck.ts
   if (path === "/auth/schoology/launch" || path === "/auth/schoology/launched" || path === "/auth/schoology/continue" || path === "/auth/schoology/callback") return RATE_RULES.launch;
   if (method === "POST" && path === "/email/code") return RATE_RULES.emailCode;
   if (method === "POST" && path === "/email/verify") return RATE_RULES.emailVerify;

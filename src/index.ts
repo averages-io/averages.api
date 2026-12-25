@@ -129,6 +129,7 @@ import { withFlags, featureOn, featureForRoute, earlyKey, FEATURE_KEYS, FLAG_WAI
 import { newTiming, runTimed, withServerTiming } from "./timing.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "./reviewSandbox.ts";
 import { sessionAllowed, signinAllowed, websiteSchool } from "./signinSchools.ts";
+import { adminCheckOn, askAboutRole, checkPage, shorten } from "./adminCheck.ts";
 import { LAUNCH_COOKIE, LAUNCH_MAX_BYTES, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS, LaunchError, launchCerts, launchCookie, readLaunch, validLaunch, type Launch } from "./schoologyLaunch.ts";
 import { nowSeconds, safeTimeZone, wallClock } from "./timeZone.ts";
 import { schoologyZone } from "./sourceZone.ts";
@@ -865,12 +866,12 @@ async function sandboxTokens(url: string): Promise<Response> {
 }
 
 /** On to Schoology's Approve page, with what the way back needs sealed in a cookie. */
-async function toSchoology(c: any, consumer: Consumer, domain: string, launchedAs?: string) {
+async function toSchoology(c: any, consumer: Consumer, domain: string, launchedAs?: string, check = false) {
   const sandbox = isSandboxConsumer(consumer);
   try {
     const req = await requestToken(consumer, sandbox ? (url) => sandboxTokens(url) : undefined);
     const secure = !isLocalRequest(c.req.url);
-    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
+    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}), ...(check ? { chk: true } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
     c.header("Set-Cookie", pendingCookie(sealed, secure));
     c.header("Cache-Control", "no-store");
     const callback = sandbox ? `${new URL(c.req.url).origin}/auth/schoology/callback` : `${appOrigin(c.req.url)}/auth/schoology/callback`;
@@ -922,7 +923,7 @@ app.on(["GET", "POST"], "/auth/schoology/launch", async (c) => {
       const raw = await c.req.text();
       note = raw.length > LAUNCH_MAX_BYTES * 2 ? null : new URLSearchParams(raw).get("SAMLResponse");
     }
-    const who = await readLaunch(note, { consumerKey: consumer.key, certs: launchCerts(c.env as any) });
+    const who = await readLaunch(note, { consumerKey: consumer.key, certs: launchCerts(c.env as any), everything: adminCheckOn(c.env as any) });
     c.header("Set-Cookie", launchCookie(await sealValue(who, c.env.SESSION_SECRET, LAUNCH_PURPOSE, LAUNCH_TTL_SECONDS), secure));
     console.log(JSON.stringify({ event: "schoology_launch_ok" }));
     return c.redirect(`${appOrigin(c.req.url)}/?launch=1`, 303);
@@ -945,7 +946,8 @@ async function launchedBy(c: any): Promise<Launch | null> {
 /** For the sign-in page: who Schoology just opened it as, or null. */
 app.get("/auth/schoology/launched", async (c) => {
   c.header("Cache-Control", "private, no-store");
-  return c.json({ launch: await launchedBy(c) });
+  const who = await launchedBy(c);
+  return c.json({ launch: who && { uid: who.uid, domain: who.domain } });
 });
 
 /** Continue, after opening it from Schoology. */
@@ -956,6 +958,19 @@ app.get("/auth/schoology/continue", async (c) => {
   if (!c.env.SESSION_SECRET) return signinBack(c, "server_misconfigured");
   const who = await launchedBy(c);
   return who ? toSchoology(c, consumer, who.domain, who.uid) : signinBack(c, "launch_expired");
+});
+
+/** The admin check (src/adminCheck.ts), only while ADMIN_CHECK is "1": what Schoology's note says about whoever opened it. */
+app.get("/auth/schoology/check", async (c) => {
+  if (!adminCheckOn(c.env as any)) return c.json({ error: "not_found" }, 404);
+  const who = await launchedBy(c);
+  return checkPage(who?.x ? { note: who.x.map(([k, v]) => [k, shorten(v)]) } : {});
+});
+app.get("/auth/schoology/check/ask", async (c) => {
+  if (!adminCheckOn(c.env as any)) return c.json({ error: "not_found" }, 404);
+  const consumer = consumerFrom(c.env), who = await launchedBy(c);
+  if (!consumer || !c.env.SESSION_SECRET || !who) return checkPage({});
+  return toSchoology(c, consumer, who.domain, who.uid, true);
 });
 
 /** Testing only: "approves" straight away, like a student clicking Approve on Schoology. */
@@ -992,6 +1007,12 @@ app.get("/auth/schoology/callback", async (c) => {
     const uid = sandbox ? REVIEW_UID : String(me.uid ?? me.id ?? "");
     if (!uid) return signinBack(c, "no_user_id");
     if (!sandbox && pending.l && pending.l !== uid) return signinBack(c, "launch_other_account");
+    // the admin check page: shows what Schoology says and stops here, with nobody signed in
+    if (pending.chk) {
+      if (!adminCheckOn(c.env as any)) return signinBack(c, "feature_off");
+      const page = checkPage({ asked: await askAboutRole(me as any, (path) => schoologyGet(path, creds)) });
+      return c.newResponse(page.body, 200, Object.fromEntries(page.headers));
+    }
     if (!sandbox && (await isFacultyAccount(me, creds))) return signinBack(c, "teacher_account");
     const p = await profileChecked(me);
     // The access token rides in the sealed session cookie, like a personal key does: never stored on our servers.
