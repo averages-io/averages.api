@@ -6,8 +6,9 @@ import { resetRateLimits } from "../src/rateLimit.ts";
 import { forgetAllReads } from "../src/schoology.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 import { LeaderboardStore } from "../src/leaderboardStore.ts";
-import { boardAnswer, gradePoints, gradeTotals, inTerm, onTimePoints, places, spanOf, STALE_MS, withTotals, type Member } from "../src/leaderboard.ts";
+import { boardAnswer, gradePoints, gradeTotals, inTerm, monthEnds, onTimePoints, places, spanOf, STALE_MS, termEnds, withTotals, type Member } from "../src/leaderboard.ts";
 import { FIRST, NAME_MAX, THINGS, validName } from "../src/leaderboardNames.ts";
+import { adaptTerms } from "../src/terms.ts";
 import { forgetSettled } from "../src/leaderboardRoutes.ts";
 import { SANDBOX_KEY, SANDBOX_SECRET, REVIEW_UID } from "../src/reviewSandbox.ts";
 
@@ -41,7 +42,17 @@ const info = new Map<string, any>([["1", { title: "Q1", start: "2026-08-20", end
   check("no terms: the school year, turning over in July", [spanOf({}, undefined, new Map(), NOW, "UTC").term, spanOf({}, undefined, new Map(), Date.UTC(2027, 4, 1), "UTC").term, spanOf({}, undefined, new Map(), Date.UTC(2027, 7, 1), "UTC").term], ["y2026", "y2026", "y2027"]);
   check("Schoology couldn't say: no answer, not the wrong term", [spanOf({ grading_periods: [1, 2] }, undefined, new Map([["1", info.get("1")]]), NOW, "UTC").term, spanOf({ grading_periods: [1, 2] }, undefined, new Map(), NOW, "UTC").term], ["", ""]);
   check("the only term counts, dates or not", spanOf({ grading_periods: [2] }, { period: [{ period_id: "p2", period_title: "Year" }] }, new Map(), NOW, "UTC"), { month: "2026-12", term: "p2", title: "Year", start: "", end: "", scope: {} });
-  check("the month is the school's, not UTC's", spanOf({}, undefined, new Map(), Date.UTC(2027, 0, 1, 3), "America/Los_Angeles").month, "2026-12");
+  const flip = Date.UTC(2027, 0, 1), zones = ["America/Los_Angeles", "UTC", "Asia/Tokyo"], monthAt = (ms: number) => zones.map((z) => spanOf({}, undefined, new Map(), ms, z).month);
+  check("a new month starts at 0:00 UTC on the 1st, wherever the school is", [monthAt(flip - 1), monthAt(flip)], [Array(3).fill("2026-12"), Array(3).fill("2027-01")]);
+  check("when it's over: the next 0:00 UTC on a 1st", [monthEnds(NOW), monthEnds(flip - 1), monthEnds(flip)], [flip, flip, Date.UTC(2027, 1, 1)]);
+  check("a grade posted in the last minute counts there, one at 0:00 in the new one", [flip - 60_000, flip].map((at) => gradeTotals({ period: [{ period_id: "p2", assignment: [{ assignment_id: 1, grade: 95, max_points: 100, timestamp: at / 1000 }] }] }, [], spanOf({}, undefined, new Map(), flip + 1, "America/Los_Angeles"), "America/Los_Angeles").month), [0, 10]);
+  check("a term is over at midnight at the school, after its last day", [termEnds("2027-01-22", "America/Los_Angeles"), termEnds("2027-01-22", "UTC"), termEnds("", "UTC"), termEnds(undefined, "UTC")], [Date.UTC(2027, 0, 23, 8), Date.UTC(2027, 0, 23), null, null]);
+  // the same terms, asked both ways: Automatic (the bundle's TERM) and the leaderboard
+  const g = [{ section_id: "9", period: [{ period_id: "p1" }, { period_id: "p2" }, { period_id: "p3" }] }];
+  const days = [[2026, 7, 1], [2026, 8, 5], [2026, 9, 30], [2026, 9, 31], [2026, 10, 2], [2026, 11, 15], [2027, 0, 22], [2027, 0, 25], [2027, 5, 1]].flatMap(([y, m, d]) => [0, 7, 9, 23].map((h) => Date.UTC(y, m, d, h)));
+  check("the term is the one Automatic picks: before, during, between and after terms", days.filter((at) => zones.some((z) => spanOf({ grading_periods: [1, 2, 3] }, g[0], info, at, z).term !== adaptTerms(g, info, at, z).TERM)), []);
+  const bare = new Map<string, any>([["1", { title: "Q1" }], ["2", { title: "Q2" }], ["4", { title: "Q3" }]]), graded = { section_id: "9", period: [{ period_id: "p1", assignment: [{ assignment_id: 1, timestamp: 1000 }] }, { period_id: "p2", assignment: [{ assignment_id: 2, timestamp: 2000 }] }, { period_id: "p4" }] };
+  check("terms without dates: the newest grade's, as Automatic; no grades yet: no answer", [spanOf({ grading_periods: [1, 2, 4] }, graded, bare, NOW, "UTC").term, adaptTerms([graded], bare, NOW, "UTC").TERM, spanOf({ grading_periods: [1, 2, 4] }, undefined, bare, NOW, "UTC").term], ["p2", "p2", ""]);
   check("filed under the term, or on one of its days", [inTerm(sp, 2, null, "UTC"), inTerm(sp, 1, Date.UTC(2026, 8, 1), "UTC"), inTerm(sp, "", Date.UTC(2026, 10, 9), "UTC"), inTerm(sp, "0", Date.UTC(2026, 8, 9), "UTC"), inTerm(sp, 3, Date.UTC(2026, 11, 1), "UTC")], [true, false, true, false, true]);
   const s = (n: number) => Math.floor(n / 1000);
   const entry = { section_id: "9", period: [{ period_id: "p2", assignment: [
@@ -158,6 +169,7 @@ console.log("\njoining");
   check("five in: open. Everyone but the first has the A only", open.month, [{ i: 1, name: "Lucky Turtle", points: 35 }, { i: 2, name: "Zen Fox", points: 10, me: true }, { i: 3, name: "Zen Owl", points: 10 }, { i: 4, name: "Zen Crab", points: 10 }, { i: 5, name: "Zen Seal", points: 10 }]);
   check("the term by name; no student ids anywhere", [open.termTitle, /"(uid|id)"/.test(JSON.stringify(open)), "count" in open], ["Fall", false, false]);
   const said = (await req("9", "GET", B)).data;
+  check("when the month and the term are over, and no loose dates", [open.ends, "termEnd" in open], [[monthEnds(Date.now()), Date.UTC(2099, 0, 2)], false]);
   check("someone in the class who hasn't joined sees no names or points", [said.joined, said.open, "month" in said, JSON.stringify(said).includes("Zen")], [false, true, false, false]);
 }
 

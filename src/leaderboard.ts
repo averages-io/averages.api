@@ -38,6 +38,13 @@ export function onTimePoints(turnIns: { created: number; draft: boolean }[], due
   return { points: ON_TIME + (at <= due - DAY_MS ? DAY_EARLY : 0), at };
 }
 
+/** The month a moment is in ("2026-12"), in UTC: a new one starts for every class at the same moment, 0:00 UTC on the 1st. */
+export const monthOf = (ms: number): string => new Date(ms).toISOString().slice(0, 7);
+/** When this month's board starts over. */
+export function monthEnds(now: number): number { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); }
+/** When a term is over: the midnight after its last day ("YYYY-MM-DD") at the school, or null without a date. */
+export function termEnds(end: string | undefined, tz: string): number | null { const ms = end ? schoologyLocalMs(`${end} 23:59:59`, tz) : null; return ms === null ? null : ms + 1000; }
+
 /** The month and the grading term a class's points count in. Everyone in the class gets the same answer. */
 export interface Span {
   /** "2026-12" */
@@ -53,10 +60,11 @@ export interface Span {
 
 /**
  * Only from what the class itself says (its own grading periods), never from the student's other classes or grades: a
- * student in quarter classes and one in semester classes would otherwise be ranked over different terms.
+ * student in quarter classes and one in semester classes would otherwise be ranked over different terms. The current one
+ * is picked the way Automatic picks it (terms.ts currentTerm). Which term a student is looking at is never asked.
  */
 export function spanOf(section: Raw | undefined, entry: Raw | undefined, info: Map<string, Raw>, now: number, tz: string): Span {
-  const today = dayIn(now, tz), month = today.slice(0, 7);
+  const today = dayIn(now, tz), month = monthOf(now);
   const own = periodIdsOf(section ? [section] : [], []);
   const ids = own.length ? own : periodIdsOf([], entry ? [entry] : []);
   const day = (v: unknown) => /^(\d{4}-\d{2}-\d{2})/.exec(String(v ?? ""))?.[1] ?? "";
@@ -73,11 +81,18 @@ export function spanOf(section: Raw | undefined, entry: Raw | undefined, info: M
   }
   // the school year turns over in July
   const y = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 7 ? 1 : 0);
-  if (!ids.length) return { month, term: `y${y}`, title: "", start: "", end: "", scope: null };
+  if (!ids.length) return { month, term: `y${y}`, title: "", start: "", end: `${y + 1}-06-30`, scope: null };
   // a term Schoology wouldn't give right now may be the current one: better no answer than the wrong term
-  const unsure = !terms.length || (terms.length < ids.length && !terms.some((t) => t.start && t.start <= today && today <= t.end));
+  // no term has dates: the one with the newest grade, as Automatic does. Someone with no grades yet can't say
+  const newest = new Map<string, number>();
+  for (const p of asArray(entry?.period)) for (const r of asArray(p?.assignment)) {
+    const at = schoologyTime(r?.timestamp) ?? 0, id = "p" + periodNumber(p?.period_id);
+    if (at > (newest.get(id) ?? 0)) newest.set(id, at);
+  }
+  const blind = terms.length > 1 && !terms.some((t) => t.start && t.end) && !terms.some((t) => newest.has(t.id));
+  const unsure = blind || !terms.length || (terms.length < ids.length && !terms.some((t) => t.start && t.start <= today && today <= t.end));
   if (unsure) return { month, term: "", title: "", start: "", end: "", scope: null };
-  const id = terms.length === 1 ? terms[0].id : currentTerm(terms, new Map(), now, tz);
+  const id = terms.length === 1 ? terms[0].id : currentTerm(terms, newest, now, tz);
   const t = terms.find((x) => x.id === id)!;
   return { month, term: id, title: t.title, start: t.start, end: t.end, scope: termScope(terms, id) };
 }
@@ -110,7 +125,7 @@ export function gradeTotals(entry: Raw | undefined, assignments: Raw[], span: Sp
     const points = gradePoints(score.earned, score.possible);
     if (!points) continue;
     const at = schoologyTime(row?.timestamp);
-    if (at && dayIn(at, tz).slice(0, 7) === span.month) out.month += points;
+    if (at && monthOf(at) === span.month) out.month += points;
     const a = due.get(id);
     if (inTerm(span, periodNumber(gp.get(id)) ? gp.get(id) : a?.grading_period, schoologyLocalMs(a?.due, tz) ?? at, tz)) out.term += points;
   }
@@ -173,12 +188,14 @@ export interface BoardAnswer {
   termTitle?: string;
   /** Which month and term the places are for, so the app knows when a new one has started. */
   spans?: [string, string];
+  /** The last day of the term ("YYYY-MM-DD"), when Schoology says: leaderboardRoutes.ts turns it into `ends`. */
+  termEnd?: string;
   /** Things nobody in the class has: what Shuffle picks from. */
   free: string[];
 }
 
 /** What one student is told: made-up names and totals only, never who anyone is or how many are below them. */
-export function boardAnswer(members: Map<string, Member>, uid: string, span: { month: string; term: string; title?: string }, need: number, things: readonly string[]): BoardAnswer {
+export function boardAnswer(members: Map<string, Member>, uid: string, span: { month: string; term: string; title?: string; end?: string }, need: number, things: readonly string[]): BoardAnswer {
   const mine = members.get(uid), open = members.size >= need;
   const used = new Set([...members].filter(([id]) => id !== uid).map(([, m]) => thingOf(m.name)));
   const left = things.filter((t) => !used.has(t));
@@ -188,6 +205,7 @@ export function boardAnswer(members: Map<string, Member>, uid: string, span: { m
   out.me = { name: mine.name, bg: mine.bg, month: mine.month === span.month ? mine.monthPoints : 0, term: mine.term === span.term ? mine.termPoints : 0 };
   if (span.title) out.termTitle = span.title;
   if (open) out.spans = [span.month, span.term];
+  if (open && span.end) out.termEnd = span.end;
   if (open) { out.month = places(members, uid, "month", span.month); out.term = places(members, uid, "term", span.term); }
   return out;
 }

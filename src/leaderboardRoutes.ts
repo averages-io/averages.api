@@ -9,9 +9,9 @@ import { Hono } from "hono";
 import { getAssignments, getGrades, getSections, SchoologyError } from "./schoology.ts";
 import { schoologyLocalMs } from "./adapt.ts";
 import { adaptHistory, getHistory, turnInAssignments } from "./submit.ts";
-import { dayIn, periodIdsOf, periodInfo } from "./terms.ts";
+import { periodIdsOf, periodInfo } from "./terms.ts";
 import { schoologyZone } from "./sourceZone.ts";
-import { BACKGROUNDS, gradeTotals, inTerm, onTimePoints, OPENS_AT, spanOf, type BoardAnswer, type Member, type Span, type Totals } from "./leaderboard.ts";
+import { BACKGROUNDS, gradeTotals, inTerm, monthEnds, monthOf, onTimePoints, OPENS_AT, spanOf, termEnds, type BoardAnswer, type Member, type Span, type Totals } from "./leaderboard.ts";
 import { validName } from "./leaderboardNames.ts";
 import type { Refusal, SpanKeys } from "./leaderboardStore.ts";
 import { isDemoSession, isIncognitoSession, type SessionData } from "./session.ts";
@@ -75,7 +75,7 @@ export async function pointsFor(session: SessionData, section: Raw, zone: string
   const ask: { id: string; due: number; term: boolean }[] = [];
   const add = (got: { points: number; at: number } | null, term: boolean) => {
     if (!got) return;
-    if (dayIn(got.at, zone).slice(0, 7) === span.month) totals.month += got.points;
+    if (monthOf(got.at) === span.month) totals.month += got.points;
     if (term) totals.term += got.points;
   };
   const key = (a: { id: string; due: number }) => `${session.uid}:${a.id}:${a.due}`;
@@ -87,7 +87,7 @@ export async function pointsFor(session: SessionData, section: Raw, zone: string
     if (!due) continue;
     const term = inTerm(span, a?.grading_period, due, zone);
     // due before this month began and not this term's: it can't count in either
-    if (!term && dayIn(due, zone).slice(0, 7) < span.month) continue;
+    if (!term && monthOf(due) < span.month) continue;
     const item = { id: t.id, due, term };
     if (SETTLED.has(key(item))) add(SETTLED.get(key(item))!, term);
     else ask.push(item);
@@ -140,8 +140,9 @@ export function leaderboardRoutes(deps: LeaderboardDeps) {
   const mine = (c: any) => deps.classes(c.env, c.get("session").uid, c.req.url)!;
   const zoneOf = (c: any) => schoologyZone(c.get("session"), deps.studentTimeZone(c));
   const answer = async (c: any, zone: string, plus?: "free" | "yes" | "no") => {
-    const [board, has] = await Promise.all([storeOf(c)!.board(c.get("session").uid, dayIn(Date.now(), zone).slice(0, 7), deps.alone(c) ? 1 : OPENS_AT), plus ?? deps.plus(c)]);
-    return c.json({ ...board, plus: has });
+    const now = Date.now(), [{ termEnd, ...board }, has] = await Promise.all([storeOf(c)!.board(c.get("session").uid, monthOf(now), deps.alone(c) ? 1 : OPENS_AT), plus ?? deps.plus(c)]);
+    // when the month and the term are over (ms; null: Schoology gave no date), for "5 days left"
+    return c.json({ ...board, ...(board.spans ? { ends: [monthEnds(now), termEnds(termEnd, zone)] } : {}), plus: has });
   };
   /** This class in the student's own list from Schoology, or null when they aren't in it. */
   const classOf = async (c: any): Promise<{ section: Raw | null; list: Raw[] }> => {
@@ -168,7 +169,7 @@ export function leaderboardRoutes(deps: LeaderboardDeps) {
       if (!section) return c.json({ error: "not_in_class" }, 403);
       const zone = await zoneOf(c), now = Date.now();
       const [{ span, totals }, plus] = await Promise.all([pointsFor(session, section, zone, now), deps.plus(c)]);
-      const keys = { month: span.month, term: span.term, title: span.title };
+      const keys = { month: span.month, term: span.term, title: span.title, end: span.end };
       // noted first: a class that's noted but not joined is harmless, a joined one that isn't noted couldn't be deleted
       await mine(c).note(c.req.param("section"));
       if (isSandboxCreds(session)) await storeOf(c)!.pretend(pretendMembers(keys, now));
@@ -190,7 +191,7 @@ export function leaderboardRoutes(deps: LeaderboardDeps) {
       }
       const zone = await zoneOf(c), now = Date.now();
       const [{ span, totals }, plus] = await Promise.all([pointsFor(session, section, zone, now), deps.plus(c)]);
-      const keys = { month: span.month, term: span.term, title: span.title };
+      const keys = { month: span.month, term: span.term, title: span.title, end: span.end };
       if (isSandboxCreds(session)) await store.pretend(pretendMembers(keys, now));
       await store.update(session.uid, plus !== "no", keys, totals, now);
       return await answer(c, zone, plus);

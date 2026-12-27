@@ -5,7 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 import { OPENS_AT, STALE_MS, boardAnswer, withTotals, type BoardAnswer, type Member, type Totals } from "./leaderboard.ts";
 import { THINGS, thingOf } from "./leaderboardNames.ts";
 
-export interface SpanKeys { month: string; term: string; title?: string }
+export interface SpanKeys { month: string; term: string; title?: string; end?: string }
 
 /** Why a name or background wasn't saved. */
 export type Refusal = "name_taken" | "not_joined";
@@ -23,16 +23,16 @@ export class LeaderboardStore extends DurableObject {
     await this.ctx.storage.setAlarm(Math.min(...[...members.values()].map((m) => m.at)) + STALE_MS);
   }
 
-  /** The class's term as last worked out (its name and Schoology's id), so reading the board asks Schoology nothing. */
+  /** The class's term as last worked out (its name, last day and Schoology's id), so reading the board asks Schoology nothing. */
   private async noteSpan(span: SpanKeys): Promise<void> {
     if (!span.term) return;
-    const was = await this.ctx.storage.get<{ term: string; title?: string }>("term");
-    if (was?.term !== span.term || was?.title !== span.title) await this.ctx.storage.put("term", { term: span.term, title: span.title ?? "" });
+    const was = await this.ctx.storage.get<SpanKeys>("term"), end = span.end ?? "";
+    if (was?.term !== span.term || was?.title !== span.title || (was?.end ?? "") !== end) await this.ctx.storage.put("term", { term: span.term, title: span.title ?? "", end });
   }
 
   async board(uid: string, month: string, need = OPENS_AT): Promise<BoardAnswer> {
-    const t = await this.ctx.storage.get<{ term: string; title?: string }>("term");
-    return boardAnswer(await this.members(), uid, { month, term: t?.term ?? "", title: t?.title }, need, THINGS);
+    const t = await this.ctx.storage.get<SpanKeys>("term");
+    return boardAnswer(await this.members(), uid, { month, term: t?.term ?? "", title: t?.title, end: t?.end }, need, THINGS);
   }
 
   /** Whether this student is in, and the name they go by. */
