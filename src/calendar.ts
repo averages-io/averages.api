@@ -453,7 +453,7 @@ export function calendarRoutes(deps: CalendarDeps) {
 
     const plus = await plusOf(c, feed.uid);
     if (plus === false) {
-      return send(buildIcs([], { now: t, tz, notice: { title: "Averages Plus has ended", text: "Calendar sync is part of Averages Plus, so this calendar has stopped updating. Pick Plus in Averages.io Settings > Account to turn it back on, then add the new link." } }));
+      return send(buildIcs([], { now: t, tz, notice: { title: "Averages Plus has ended", text: "Calendar sync is part of Averages Plus, so this calendar has stopped updating. Pick Plus in Averages.io Settings > Plan to turn it back on, then add the new link." } }));
     }
     // a calendar app checking the link is there (HEAD): nothing is read, nothing counted
     if (c.req.method === "HEAD") return send("");

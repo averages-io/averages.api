@@ -773,32 +773,6 @@ app.post("/auth/session", async (c) => {
     });
   }
 
-  /**
-   * Demo mode: "demo" as both the key and the secret.
-   *
-   * This is the ONLY way into the sample-data version of the app. It goes
-   * through sign-in like any other credential and produces a real session
-   * cookie, which matters: it means the server decides who gets in, so nobody
-   * can reach an app page by editing browser storage or typing a URL. There is
-   * no client-side shortcut and no local flag to forge.
-   *
-   * A demo session carries no Schoology credentials at all — it can't, because
-   * there are none — so every authenticated route below refuses it rather than
-   * attempting a signed call with empty keys.
-   */
-  if (key.toLowerCase() === "demo" && secret.toLowerCase() === "demo") {
-    const token = await sealSession(
-      { key: "", secret: "", uid: DEMO_UID },
-      c.env.SESSION_SECRET
-    );
-    setSession(c, token);
-    return c.json({
-      ok: true,
-      demo: true,
-      user: { uid: DEMO_UID, name: "Demo Student", firstName: "Demo", email: "", pictureUrl: "" },
-    });
-  }
-
   // A student's own Schoology API key would skip their district's install of Averages.io, so it isn't
   // accepted: students sign in with Schoology, from a school that has installed the app.
   return c.json({ error: "key_signin_closed" }, 403);
@@ -2082,14 +2056,29 @@ async function forgetInactivity(c: any, uid: string): Promise<void> {
   }
 }
 
+/**
+ * Delete account and Incognito stop while the student has Plus: it would keep charging someone with no account. The
+ * same when billing can't say right now: nothing is deleted on a guess. Null: go ahead.
+ */
+async function stillPaying(c: any, uid: string): Promise<Response | null> {
+  if (!c.env.BILLING) return null;
+  try {
+    const st = await billingStore(c.env, uid, c.req.url).status();
+    return st.plus ? c.json({ error: "plus_active", status: st.status }, 409) : null;
+  } catch (err) {
+    console.error("account_billing_unknown", err instanceof Error ? err.message : String(err));
+    return c.json({ error: "billing_unavailable" }, 503);
+  }
+}
+
 app.delete("/account", requireSession, async (c) => {
   const session = c.get("session");
   const foreign = notFromOurApp(c);
   if (foreign) return foreign;
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  const billing = await askSelf(c, "GET", "/billing/status");
-  if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
+  const paying = await stillPaying(c, session.uid);
+  if (paying) return paying;
   const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
   await forgetInactivity(c, session.uid);
@@ -2196,8 +2185,8 @@ app.post("/account/incognito", requireSession, async (c) => {
   if (foreign) return foreign;
   c.header("Cache-Control", "private, no-store");
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
-  const billing = await askSelf(c, "GET", "/billing/status");
-  if (billing && billing.plus === true) return c.json({ error: "plus_active", status: billing.status ?? "" }, 409);
+  const paying = await stillPaying(c, session.uid);
+  if (paying) return paying;
   const failed = await forgetStudent(c, session);
   if (failed) return c.json({ error: "delete_incomplete", failed }, 502);
   await forgetInactivity(c, session.uid);

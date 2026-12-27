@@ -12,7 +12,7 @@ talks to this Worker, and only this Worker talks to Schoology.
 ## What it does
 
 - **Sign-in:** Sign in with Schoology (the school's own sign-in page), plus a
-  personal-API-key sign-in and a demo account.
+  key for the App Center reviewers that opens a pretend school.
 - **Your school data:** classes, grades, assignments, the gradebook, updates,
   calendar events, files, messages and contacts, shaped for the app's pages, with
   grade predictions worked out on the way through.

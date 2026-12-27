@@ -69,9 +69,9 @@ check("Cloudflare can't be asked: refused, with its own message (Cloudflare's gu
 r = await go(BASE, "/auth/schoology/start?domain=app.schoology.com");
 check("Turnstile off: no token needed", (r.headers.get("Location") ?? "").startsWith("https://app.schoology.com/oauth/authorize"), true);
 const post = (env: any, body: unknown) => go(env, "/auth/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-r = await post(ON, { key: "demo", secret: "demo" });
+r = await post(ON, { key: "k", secret: "s" });
 check("API-key sign-in without a token: 400 verify_failed", [r.status, (await r.json()).error], [400, "verify_failed"]);
-r = await post(ON, { key: "demo", secret: "demo", turnstile: "good" });
+r = await post(ON, { key: "k", secret: "s", turnstile: "good" });
 check("with a real token: goes on to the usual checks", r.status !== 400 || (await r.json()).error !== "verify_failed", true);
 
 console.log(`\n${passed} passed, ${failed} failed`);

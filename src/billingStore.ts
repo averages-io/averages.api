@@ -20,6 +20,9 @@ export class BillingStore extends DurableObject {
   customerId(): Promise<string | null> {
     return this.account.customerId();
   }
+  checkout(id: string): Promise<string | null> {
+    return this.account.checkout(id);
+  }
   apply(update: BillingUpdate): Promise<boolean> {
     return this.account.apply(update);
   }

@@ -31,6 +31,7 @@ type Call = { url: string; method: string; headers: Record<string, string>; form
 const calls: Call[] = [];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let prices: unknown[] = [{ id: "price_PLUS123", lookup_key: "plus_monthly" }];
+let expireAnswer: () => Response = () => json({ id: "cs_x", status: "expired" });
 let checkoutAnswer: () => Response = () => json({ id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" });
 
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -42,6 +43,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
   if (u.origin !== "https://api.stripe.com") throw new Error(`unexpected network call: ${url}`);
   if (u.pathname === "/v1/prices") return json({ object: "list", data: prices });
   if (u.pathname === "/v1/checkout/sessions") return checkoutAnswer();
+  if (/^\/v1\/checkout\/sessions\/cs_[A-Za-z0-9_]+\/expire$/.test(u.pathname)) return expireAnswer();
   if (u.pathname === "/v1/billing_portal/sessions") return json({ id: "bps_1", url: "https://billing.stripe.com/p/session/test_1" });
   if (/^\/v1\/subscriptions\/sub_[A-Za-z0-9]+$/.test(u.pathname) && init.method === "DELETE") return json({ id: u.pathname.split("/").pop(), object: "subscription", status: "canceled", customer: "cus_A1", canceled_at: Math.floor(Date.now() / 1000), metadata: {} });
   throw new Error(`unexpected Stripe call: ${u.pathname}`);
@@ -246,6 +248,18 @@ const sam = await cookieFor("4001");
   calls.length = 0;
   await call("/billing/checkout", { method: "POST", cookie: sam, json: {} });
   check("price cached: no second lookup", calls.filter((c) => c.url.endsWith("/v1/prices")).length, 0);
+  // two payment pages can't both be paid: opening a new one closes the one before it
+  const who = await cookieFor("4010"), closed = () => calls.filter((c) => c.url.endsWith("/expire")).map((c) => c.url.split("/").at(-2));
+  const open = async (id: string) => { calls.length = 0; checkoutAnswer = () => json({ id, url: `https://checkout.stripe.com/c/pay/${id}` }); return call("/billing/checkout", { method: "POST", cookie: who, json: {} }); };
+  await open("cs_test_a"); check("first payment page: nothing to close", closed(), []);
+  await open("cs_test_b"); check("a second one: the first is closed", closed(), ["cs_test_a"]);
+  expireAnswer = () => json({ error: { type: "invalid_request_error" } }, 400);
+  const third = await open("cs_test_c"); check("one that can't be closed doesn't stop the new one", [closed(), third.res.status, third.data.url], [["cs_test_b"], 200, "https://checkout.stripe.com/c/pay/cs_test_c"]);
+  check("someone else's is never touched", (await (async () => { calls.length = 0; await call("/billing/checkout", { method: "POST", cookie: sam, json: {} }); return closed(); })()).includes("cs_test_c"), false);
+  const day = new BillingAccount(new MemoryStorage());
+  check("a day later Stripe has closed it already", [await day.checkout("cs_1", 0), await day.checkout("cs_2", 25 * 3600_000), await day.checkout("cs_3", 26 * 3600_000)], [null, null, "cs_2"]);
+  expireAnswer = () => json({ id: "cs_x", status: "expired" });
+  checkoutAnswer = () => json({ id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" });
 }
 {
   clearPriceCache();

@@ -5,6 +5,7 @@ import { isDemoSession, isIncognitoSession, type SessionData } from "./session.t
 import {
   BillingError,
   billingConfigured,
+  closeCheckout,
   createCheckoutSession,
   createPortalSession,
   endSubscriptionNow,
@@ -28,6 +29,8 @@ export interface BillingStoreApi {
   customerId(): Promise<string | null>;
   apply(update: BillingUpdate): Promise<boolean>;
   record(): Promise<BillingRecord | null>;
+  /** Notes the payment page just opened, and returns the one before it. */
+  checkout(id: string): Promise<string | null>;
 }
 
 export type BillingRouteEnv = BillingEnv & { BILLING?: DurableObjectNamespace };
@@ -93,6 +96,8 @@ export function billingRoutes(deps: BillingDeps) {
         customerId: await store.customerId(),
         school: session.si?.[0],
       });
+      const before = await store.checkout(checkout.id);
+      if (before) await closeCheckout(c.env, before);
       return c.json({ url: checkout.url });
     } catch (error) {
       return billingFailure(c, error, "billing_checkout_failed");

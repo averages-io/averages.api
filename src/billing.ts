@@ -154,7 +154,7 @@ function referenceId(uid: string): string | undefined {
   return /^[A-Za-z0-9_-]{1,200}$/.test(uid) ? uid : undefined;
 }
 
-/** Where Stripe sends people back: Settings > Plan (Windowed calls it Plus, and opens it for any ?billing=). */
+/** Where Stripe sends people back: Settings > Plan (opened for any ?billing=). */
 const planPage = (appOrigin: string) => `${appOrigin}/settings?section=plan&billing=`;
 
 export async function createCheckoutSession(
@@ -179,6 +179,12 @@ export async function createCheckoutSession(
   const session = await stripeRequest(env, "POST", "/v1/checkout/sessions", params, { version: MANAGED_PAYMENTS_VERSION });
   if (typeof session.url !== "string" || !session.url.startsWith("https://")) throw new BillingError("billing_stripe_error");
   return { id: String(session.id ?? ""), url: session.url };
+}
+
+/** A payment page nobody paid on stops working. Never throws: one that was paid or ran out can't be closed, and that's fine. */
+export async function closeCheckout(env: BillingEnv, id: string): Promise<void> {
+  if (!/^cs_[A-Za-z0-9_]{1,255}$/.test(id)) return;
+  try { await stripeRequest(env, "POST", `/v1/checkout/sessions/${id}/expire`); } catch { /* logged by stripeRequest */ }
 }
 
 /** Stripe's customer page (cancel, change card, invoices). Returns its URL. */
@@ -428,7 +434,7 @@ export function publicStatus(record: BillingRecord | null): BillingStatus {
   };
 }
 
-const RECORD_KEY = "billing";
+const RECORD_KEY = "billing", CHECKOUT_KEY = "checkout";
 /** A subscription in one of these is over for good. */
 const ENDED = new Set(["canceled", "incomplete_expired"]);
 
@@ -453,6 +459,16 @@ export class BillingAccount {
 
   async customerId(): Promise<string | null> {
     return (await this.record())?.customerId || null;
+  }
+
+  /**
+   * The payment page just opened. Returns the one from before it, if it could still be open (Stripe's last a day): only
+   * the newest one may work, or paying on two of them would be two subscriptions.
+   */
+  async checkout(id: string, now = Date.now()): Promise<string | null> {
+    const was = await this.storage.get<{ id: string; at: number }>(CHECKOUT_KEY);
+    await this.storage.put(CHECKOUT_KEY, { id, at: now });
+    return was && was.id !== id && now - was.at < 24 * 3600_000 ? was.id : null;
   }
 
   /** Applies one webhook's change. Returns whether anything changed. */

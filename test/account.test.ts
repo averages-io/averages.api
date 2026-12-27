@@ -187,5 +187,23 @@ console.log("\ndelete your account: everything, or it says so");
   check("teachers come with their school email", [r.res.status, withMail.length > 0, withMail.every((c: any) => /@sample\.example\.org$/.test(c.email))], [200, true, true]);
 }
 
+// Delete account and Incognito never go ahead while Plus would keep charging, or while nobody can say whether it would
+{
+  const gone: string[] = [];
+  const ns = (stub: any) => { const n: any = { jurisdiction: () => n, idFromName: (x: string) => x, get: () => stub }; return n; };
+  ENV.SYNC = ns({ getRecord: async () => null, putRecord: async () => {}, deleteKey: async () => {}, deleteRecord: async (k: string) => { gone.push(k); } });
+  const cookie = `${SESSION_COOKIE}=${await sealSession({ key: "k", secret: "s", token: "t", tokenSecret: "u", uid: "42", sd: "app.schoology.com", si: ["1"] } as any, SECRET)}`;
+  const status = (plus: boolean, name: string) => async () => ({ plus, status: name, renewsAt: null, cancelAtPeriodEnd: false, manageable: plus, price: null });
+  for (const [path, method] of [["/account", "DELETE"], ["/account/incognito", "POST"]]) {
+    const go = async (st: () => Promise<unknown>) => { gone.length = 0; ENV.BILLING = ns({ status: st }); const r = await call(path, { method, cookie, ...(method === "POST" ? { json: {} } : {}) }); return [r.res.status, r.data.error ?? "ok", gone.length > 0]; };
+    check(`${path}: with Plus, refused and nothing deleted`, await go(status(true, "active")), [409, "plus_active", false]);
+    check(`${path}: billing can't answer, nothing deleted`, await go(async () => { throw new Error("down"); }), [503, "billing_unavailable", false]);
+    check(`${path}: Plus over, deleted`, await go(status(false, "canceled")), [200, "ok", true]);
+  }
+  delete ENV.BILLING; delete ENV.SYNC;
+  const demo = await call("/auth/session", { method: "POST", json: { key: "demo", secret: "demo" }, cookie: null });
+  check("the old demo sign-in is closed, and makes no session", [demo.res.status, demo.data.error, /averages_session=[^;]/.test(demo.res.headers.get("Set-Cookie") ?? "")], [403, "key_signin_closed", false]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
