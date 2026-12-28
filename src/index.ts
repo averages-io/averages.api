@@ -53,7 +53,7 @@ import {
 } from "./schoology.ts";
 import {
   adaptAssignmentDetail,
-  adaptAssignments,
+  gradedExtra, adaptAssignments,
   discussionsAsWork,
   freshenUpdated,
   assignmentTypesSeen,
@@ -2306,7 +2306,7 @@ app.get("/data/bundle", requireSession, async (c) => {
     if (termAlias.size) for (const id of Object.keys(assignmentsBySection)) assignmentsBySection[id] = aliasWork(assignmentsBySection[id], termAlias);
 
     const srcZone = await zoneP;
-    const { OVERDUE, UPCOMING, TODAY } = adaptAssignments(assignmentsBySection, shownIn, Date.now(), srcZone);
+    const { OVERDUE, UPCOMING, TODAY } = adaptAssignments(assignmentsBySection, shownIn, Date.now(), srcZone, gradedExtra(grades));
     try {
       freshenUpdated(COURSES, grades, assignmentsBySection);
     } catch {
@@ -2720,7 +2720,9 @@ app.get("/data/files", async (c) => {
   c.header("Cache-Control", "private, no-store");
   try {
     const { COURSES } = adaptCourses(await getSections(session.uid, session), []);
-    const courses = COURSES.slice(0, 12).map((course) => ({ id: course.id, name: course.name, color: course.color }));
+    // ?course=<id>: only that class's files (a class page needs no others), still only one of the student's own classes
+    const one = c.req.query("course") ?? "";
+    const courses = COURSES.filter((course) => !one || String(course.id) === one).slice(0, 12).map((course) => ({ id: course.id, name: course.name, color: course.color }));
     const bySection: Record<string, { documents: any[] | null; assignments: any[] | null }> = {};
     let next = 0;
     const worker = async () => {

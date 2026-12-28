@@ -5,7 +5,7 @@
 
 import type { AskRef, Perm } from "./ask.ts";
 import { loadTerms, periodInfo, type Term } from "./terms.ts";
-import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf } from "./adapt.ts";
+import { adaptCourses, adaptCourseFiles, attachedFiles, assignmentScore, adaptMessages, adaptAssignmentDetail, GPA_SCALE, computeProjectedGPA, gradeRows, letterFromPct, scoreOf, gradingRules, gradedExtra } from "./adapt.ts";
 import { getAssignment, getAssignmentsWithAttachments, getDiscussions, getDocuments, getGrades, getMessages, getSections, type TraceEntry } from "./schoology.ts";
 import { fetchSchoologyEvents, fetchSchoologyPeople, fetchSchoologyUpdates, getAdminEnrollments, folderItemTitles, getFolder, getGradingCategories, parseFolder, teacherRows } from "./extras.ts";
 import { getThread } from "./messages.ts";
@@ -910,7 +910,7 @@ function targetPct(v: unknown): number | null {
   const n = parseFloat(s.replace("%", ""));
   return Number.isFinite(n) && n > 0 && n <= 120 ? n : null;
 }
-type GCat = { id: string; name: string; weight: number; e: number; p: number; n: number };
+type GCat = { id: string; name: string; weight: number; e: number; p: number; n: number; /** every score counts the same: e and p are then counted in scores, not points */ each?: boolean; };
 type GRow = { id: string; title: string; e: number; p: number; at: number; cat: string; comment: string; missing: boolean };
 /** One class's scores by grading category, and the grade our code works out from them. */
 async function gradebookOf(sid: string, rd: ReturnType<typeof reader>) {
@@ -935,10 +935,16 @@ async function gradebookOf(sid: string, rd: ReturnType<typeof reader>) {
   let cats: GCat[] = list.map((c) => ({ id: String(c?.id ?? ""), name: plain(c?.title ?? c?.name, 60) || "Category", weight: Number(c?.weight) > 0 ? Number(c.weight) : 0, e: 0, p: 0, n: 0 }));
   const weighted = cats.some((c) => c.weight > 0);
   if (!weighted) cats = [{ id: "", name: "All work", weight: 100, e: 0, p: 0, n: 0 }];
+  else { const rules = gradingRules(entry, list); for (const c of cats) if (rules.get(c.id)?.each) c.each = true; }
   for (const r of rows) {
     if (!r.p) continue;
     const c = weighted ? cats.find((k) => k.id === r.cat) : cats[0];
-    if (c) { c.e += r.e; c.p += r.p; c.n++; }
+    if (c) { c.e += c.each ? r.e / r.p : r.e; c.p += c.each ? 1 : r.p; c.n++; }
+  }
+  // extra credit (work out of 0) goes on top of what's there
+  for (const r of gradeRows(entry)) {
+    const c = weighted ? cats.find((k) => k.id === String(r?.category_id ?? "")) : cats[0], extra = Number(r?.grade);
+    if (c && c.p > 0 && extra > 0 && !Number(r?.max_points) && !Number(r?.exception)) c.e += c.each ? extra / 100 : extra;
   }
   const counted = cats.filter((c) => c.weight > 0 && c.p > 0);
   const W = counted.reduce((s, c) => s + c.weight, 0);
@@ -946,18 +952,19 @@ async function gradebookOf(sid: string, rd: ReturnType<typeof reader>) {
   return { cats, weighted, rows, mine };
 }
 /** The class's grade with one more score in `cat` (earned of `pts`). */
-function gradeWith(cats: GCat[], cat: GCat, earned: number, pts: number): number {
-  const xs = cats.map((c) => (c === cat ? { ...c, e: c.e + earned, p: c.p + pts } : c)).filter((c) => c.weight > 0 && c.p > 0);
+export function gradeWith(cats: GCat[], cat: GCat, earned: number, pts: number): number {
+  const xs = cats.map((c) => (c === cat ? { ...c, e: c.e + (c.each ? earned / pts : earned), p: c.p + (c.each ? 1 : pts) } : c)).filter((c) => c.weight > 0 && c.p > 0);
   const W = xs.reduce((s, c) => s + c.weight, 0);
   return W ? (xs.reduce((s, c) => s + c.weight * (c.e / c.p), 0) / W) * 100 : 0;
 }
 /** What `pts` more points in `cat` must score (percent) for the class to reach `target` percent. */
-function neededIn(cats: GCat[], cat: GCat, target: number, pts: number): number {
+export function neededIn(cats: GCat[], cat: GCat, target: number, pts: number): number {
   const others = cats.filter((c) => c !== cat && c.weight > 0 && c.p > 0);
   const W = others.reduce((s, c) => s + c.weight, 0) + cat.weight;
   const rest = others.reduce((s, c) => s + c.weight * (c.e / c.p), 0);
-  const x = (((target / 100) * W - rest) / cat.weight) * (cat.p + pts) - cat.e;
-  return (x / pts) * 100;
+  const one = cat.each ? 1 : pts;
+  const x = (((target / 100) * W - rest) / cat.weight) * (cat.p + one) - cat.e;
+  return (x / one) * 100;
 }
 
 /** A number from the calculator (askMath.ts): arithmetic, powers, square roots, percents, gcd and lcm. Null when it isn't one. */
@@ -1142,7 +1149,8 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       const grades = await rd.grades();
       const flagged = new Set<string>();
       for (const g of grades) for (const r of gradeRows(g)) if (Number(r?.exception) === 3) flagged.add(`${g?.section_id ?? g?.id}/${r?.assignment_id}`);
-      const xs = (await work(list, true)).filter((x) => flagged.has(`${x.sid}/${x.aid}`) || (!x.sc && x.due !== undefined && x.due < now));
+      const extra = gradedExtra(grades);   // extra credit with its points isn't missing
+      const xs = (await work(list, true)).filter((x) => !extra.has(`${x.sid}:${x.aid}`)).filter((x) => flagged.has(`${x.sid}/${x.aid}`) || (!x.sc && x.due !== undefined && x.due < now));
       xs.sort((p, q) => (q.due ?? 0) - (p.due ?? 0));
       if (!xs.length) return none(name, a, "Nothing missing or past due. 🎉");
       return result(name, a, "Missing or past due with no grade, newest first", xs.map((x) => ({ title: x.title, kind: "assignment", href: workHref(x.sid, x.aid),
@@ -1234,7 +1242,7 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         const now_ = reported !== null ? `${c.name} is at ${c.grade} (${num(reported)}%) on Schoology` : gb.mine !== null ? `Your scores in ${c.name} come to ${num(gb.mine)}%` : `${c.name} has nothing graded yet`;
         const how = gb.weighted ? `It's weighted by category: ${catsIn.map((k) => `${k.name} ${num(k.weight)}%`).join(", ")}.` : "Every point counts the same.";
         return { ...result(name, a, `How ${c.name}'s grade is made up${gb.weighted ? "" : " (every point counts the same)"}`, catsIn.map((k) => ({ title: k.name, kind: "grade" as any, href: classHref(c.id, "#grades"),
-          sub: [gb.weighted ? `${num(k.weight)}% of the grade` : "", k.p ? `${num((k.e / k.p) * 100)}% (${num(k.e)}/${num(k.p)} over ${k.n} graded)` : "nothing graded yet"].filter(Boolean).join(" · ") })), facts, 20), answer: `${now_}. ${how}` };
+          sub: [gb.weighted ? `${num(k.weight)}% of the grade` : "", k.p ? `${num((k.e / k.p) * 100)}% (${k.each ? `the average of ${k.n} graded` : `${num(k.e)}/${num(k.p)} over ${k.n} graded`})` : "nothing graded yet"].filter(Boolean).join(" · ") })), facts, 20), answer: `${now_}. ${how}` };
       }
       const pts = Number(a.points) > 0 ? Number(a.points) : 100;
       const want = String(a.category ?? "").toLowerCase();

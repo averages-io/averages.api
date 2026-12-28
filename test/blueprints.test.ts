@@ -1,6 +1,7 @@
 // Blueprints' way to a student's grades (src/blueprints.ts), end to end through the Worker. Schoology is faked here.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/blueprints.test.ts
 import worker, { betaStudent, schoolFeature } from "../src/index.ts";
+import { adaptSchoologyGradebook } from "../src/adapt.ts";
 import { categoriesFor, cleanPoints, makePass, openKey, reportedGrade, usePass, type Grant } from "../src/blueprints.ts";
 import { resetRateLimits, ruleFor } from "../src/rateLimit.ts";
 import { sealSession, sealValue, SESSION_COOKIE, DEMO_UID } from "../src/session.ts";
@@ -195,6 +196,18 @@ check("Schoology's grade: none, a zero, the right term", [reportedGrade(undefine
   const book = { categories: [{ name: "All work", weight: 100, assignments: [w("1", "p1"), w("2", "p2"), w("3")] }, { name: "No category", weight: 0, assignments: [w("4")] }] } as any;
   check("only this term's work, and only what counts", categoriesFor(book, new Set(["p2"])).map((k) => k.a.map((a) => a.id)), [["2", "3"]]);
   check("one term: all of it", categoriesFor(book, null)[0]!.a.length, 3);
+}
+{
+  // extra credit in Schoology is work out of 0: with points it's sent, without any it isn't, and the app's own gradebook never sees it
+  const row = (assignment_id: number, grade: unknown, max_points: number, more = {}) => ({ assignment_id, grade, max_points, category_id: 9, ...more });
+  const input = {
+    categories: [{ id: 9, title: "Tests", weight: 100 }],
+    assignments: [{ id: 1, title: "Unit test", max_points: 50, grading_category: 9 }, { id: 2, title: "Corrections", max_points: 0, grading_category: 9 }, { id: 3, title: "Bonus nobody did", max_points: 0, grading_category: 9 }, { id: 5, title: "Excused bonus", max_points: "0", grading_category: 9 }],
+    gradeEntry: { period: [{ assignment: [row(1, 40, 50), row(2, 5, 0), row(3, null, 0), row(4, "2.5", 0), row(5, 3, 0, { exception: 1 })] }] },
+  };
+  const ids = (extra?: boolean) => adaptSchoologyGradebook({ ...input, ...(extra ? { extra } : {}) }).categories[0]!.assignments.map((a) => a.id).sort();
+  check("extra credit: only for Blueprints", [ids(), ids(true)], [["1"], ["1", "2", "4"]]);
+  check("  with its points, out of 0", categoriesFor(adaptSchoologyGradebook({ ...input, extra: true }), null)[0]!.a.filter((a) => a.p === 0).map((a) => [a.id, a.s]).sort(), [["2", 5], ["4", 2.5]]);
 }
 { const s = SYNC.get("5"); await s.putRecord("blueprints:5", JSON.stringify({ at: 1, cut: 0, used: [] })); check("a used pass is remembered", [await usePass(s, "5", "a"), await usePass(s, "5", "a"), await usePass(s, "5", "b")], [true, false, true]); }
 check("made for nobody without a permission", await usePass(SYNC.get("6"), "6", "a"), false);

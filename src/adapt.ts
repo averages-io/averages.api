@@ -825,7 +825,9 @@ export function adaptAssignments(
   tz = "UTC",
   now = Date.now(),
   /** The zone Schoology's due times are in (the student's account); defaults to `tz`. */
-  src = tz
+  src = tz,
+  /** Extra credit that's already graded ("<class>:<assignment>", gradedExtra): nothing left to do, so it isn't listed. */
+  skip: Set<string> = new Set()
 ): { OVERDUE: Raw[]; UPCOMING: Raw[]; TODAY: Raw[] } {
   const today = dayIn(now, tz);
 
@@ -837,6 +839,7 @@ export function adaptAssignments(
     for (const assignment of assignments) {
       const dueMs = schoologyLocalMs(assignment?.due, src);
       if (dueMs === null) continue; // undated work belongs in neither bucket
+      if (skip.has(`${courseId}:${assignment?.id}`)) continue;
 
       const item = {
         type: TYPE_MAP[String(assignment?.type ?? "").toLowerCase()] ?? "assignment",
@@ -1182,6 +1185,91 @@ export function scoreOf(row: Raw | undefined): { earned: number; possible: numbe
   return { earned, possible };
 }
 
+/** The points a row gives on top (work out of 0), or null when it isn't extra credit or has none. */
+function extraCreditOf(row: Raw | undefined, points = num(row?.max_points)): number | null {
+  const earned = num(row?.grade);
+  if (!row || points !== 0 || earned === null || earned <= 0) return null;
+  return NO_SCORE_EXCEPTIONS.has(num(row.exception) ?? 0) ? null : earned;
+}
+
+/** The extra credit (work out of 0) that has its points, in every class, as "<class>:<assignment>". */
+export function gradedExtra(grades: Raw[]): Set<string> {
+  const out = new Set<string>();
+  for (const g of asArray(grades)) for (const row of gradeRows(g)) {
+    const earned = num(row?.grade);
+    if (earned !== null && earned > 0 && !((num(row?.max_points) ?? 0) > 0) && !(num(row?.exception) ?? 0)) out.add(`${g?.section_id ?? g?.id}:${row?.assignment_id}`);
+  }
+  return out;
+}
+
+type Counted = { got: number; of: number };
+/** A category's average the way Schoology works it out. Work out of 0 is extra credit: on top, never one of the scores. */
+function averageBy(work: Counted[], each: boolean, drop: number): number | null {
+  let scores = work.filter((w) => w.of > 0);
+  if (drop && scores.length > drop) scores = [...scores].sort((a, b) => a.got / a.of - b.got / b.of).slice(drop);
+  if (!scores.length) return null;
+  const extra = work.reduce((n, w) => n + (w.of > 0 ? 0 : w.got), 0);
+  return each
+    ? (scores.reduce((n, w) => n + (w.got / w.of) * 100, 0) + extra) / scores.length
+    : ((scores.reduce((n, w) => n + w.got, 0) + extra) / scores.reduce((n, w) => n + w.of, 0)) * 100;
+}
+/**
+ * How the teacher averages each category. Schoology only tells teachers
+ * (calculation_type, drop_lowest), but it gives students every category's
+ * average per term, so the rule is the one that comes out at those numbers.
+ * When both do (everything out of the same points), it's the rule the class's
+ * other categories use, else by points.
+ */
+export function gradingRules(gradeEntry: Raw | undefined, categories: Raw[] = []): Map<string, { each: boolean; drop: number; avg: Record<string, number> }> {
+  const work = new Map<string, Counted[]>(), out = new Map<string, { each: boolean; drop: number; avg: Record<string, number> }>();
+  for (const period of asArray(gradeEntry?.period)) {
+    for (const row of asArray(period?.assignment)) {
+      const got = num(row?.grade);
+      if (got === null || got < 0 || NO_SCORE_EXCEPTIONS.has(num(row?.exception) ?? 0)) continue;
+      const key = `${String(period?.period_id ?? "")} ${String(row?.category_id ?? "")}`;
+      work.set(key, [...(work.get(key) ?? []), { got, of: num(row?.max_points) ?? 0 }]);
+    }
+  }
+  const seen = new Map<string, { term: string; avg: number }[]>();
+  for (const f of asArray(gradeEntry?.final_grade)) {
+    const term = String(f?.period_id ?? "");
+    if (term === "final") continue;
+    for (const c of asArray(f?.grading_category)) {
+      const avg = num(c?.grade), id = String(c?.category_id ?? "");
+      if (avg !== null && id) seen.set(id, [...(seen.get(id) ?? []), { term, avg }]);
+    }
+  }
+  const unsure: string[] = [];
+  let percent = 0, points = 0;
+  for (const [id, terms] of seen) {
+    const fits = (each: boolean, drop: number) => terms.every(({ term, avg }) => { const v = averageBy(work.get(`${term} ${id}`) ?? [], each, drop); return v !== null && Math.abs(v - avg) < 0.02; });
+    const rule = { each: false, drop: 0, avg: Object.fromEntries(terms.map((t) => [t.term, t.avg])) };
+    out.set(id, rule);
+    let known = false;
+    for (let drop = 0; drop <= 3 && !known; drop++) {
+      const byPercent = fits(true, drop), byPoints = fits(false, drop);
+      if (!byPercent && !byPoints) continue;
+      known = true;
+      rule.drop = drop;
+      if (byPercent && byPoints) unsure.push(id);
+      else if (byPercent) { rule.each = true; percent++; } else points++;
+    }
+    // neither fits (Schoology knows something we don't): the one that comes closer
+    if (!known) {
+      const miss = (each: boolean) => terms.reduce((n, { term, avg }) => n + Math.abs((averageBy(work.get(`${term} ${id}`) ?? [], each, 0) ?? avg) - avg), 0);
+      rule.each = miss(true) < miss(false);
+    }
+  }
+  if (percent > points) for (const id of unsure) out.get(id)!.each = true;
+  // a teacher's own answer says it outright
+  for (const c of categories) {
+    const type = num(c?.calculation_type), id = String(c?.id ?? "");
+    if (type === null || !id) continue;
+    out.set(id, { avg: out.get(id)?.avg ?? {}, each: type === 1, drop: Math.min(10, Math.max(0, Math.floor(num(c?.drop_lowest) ?? 0))) });
+  }
+  return out;
+}
+
 /** Assignment titles by id for one section's assignments list. */
 function titlesOf(assignments: Raw[] | undefined): Map<string, string> {
   const titles = new Map<string, string>();
@@ -1274,11 +1362,20 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
   return out;
 }
 
+/** Extra credit (work out of 0) that has its points, for the class page: listed, but never averaged by us. */
+export type ExtraCredit = GradebookCategory["assignments"][number] & { cat: string };
+
 /** One grading category of a class, with its graded work (the Gradebook pages and the grade calculator). */
 export interface GradebookCategory {
   name: string;
   /** Percent of the overall grade. */
   weight: number;
+  /** Every score counts the same, whatever it's out of (Schoology's "Percent"). Left out: by points ("Total Points"). */
+  each?: true;
+  /** How many of the lowest scores the teacher drops. */
+  drop?: number;
+  /** Schoology's own average for this category, by grading term ("p<period id>"). */
+  avg?: Record<string, number>;
   assignments: ({
     title: string; score?: number; points: number; graded: boolean; id: string;
     gradedAt?: number; due?: number;
@@ -1309,8 +1406,12 @@ export interface GradebookCategory {
  *
  * Unpublished work and work that doesn't count toward the grade are left
  * out; a score is shown only when it's a real one (not excused/incomplete).
+ *
+ * `extra`: also work out of 0 that has points, which is how teachers give
+ * extra credit in Schoology. Only Blueprints asks for it: the app's own pages
+ * divide by the points.
  */
-export function adaptSchoologyGradebook(input: { categories: Raw[] | null; gradeEntry: Raw | undefined; assignments: Raw[]; tz?: string }): { categories: GradebookCategory[] } {
+export function adaptSchoologyGradebook(input: { categories: Raw[] | null; gradeEntry: Raw | undefined; assignments: Raw[]; tz?: string; extra?: boolean }): { categories: GradebookCategory[]; extra?: ExtraCredit[] } {
   const scores = new Map<string, Raw>();
   const rowTerms = termsOfRows(input.gradeEntry);
   for (const row of gradeRows(input.gradeEntry)) {
@@ -1330,9 +1431,10 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
     if (gid && gid !== id) seen.add(gid);
     const graded = scores.get(id) ?? (gid ? scores.get(gid) : undefined);
     const points = num(a?.max_points) ?? num(graded?.max_points);
-    if (points === null || points <= 0) continue;
+    const bonus = input.extra && points === 0 ? extraCreditOf(graded, 0) : null;
+    if (points === null || (points <= 0 && bonus === null)) continue;
     const title = toPlainText(a?.title ?? "").slice(0, 200) || "Untitled";
-    const score = scoreOf(graded);
+    const score = bonus === null ? scoreOf(graded) : { earned: bonus, possible: 0 };
     const gp = termOf(graded ? String(graded.assignment_id ?? id) : id, rowTerms, a);
     rows.push({
       row: { ...(score ? { title, score: score.earned, points, graded: true, id } : { title, points, graded: false, id }), ...gradeExtras(graded, a, input.tz), ...(gp ? { gp } : {}) },
@@ -1344,7 +1446,8 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
   // pages): they count toward the grade, so they're listed too.
   for (const [id, row] of scores) {
     if (seen.has(id)) continue;
-    const score = scoreOf(row);
+    const bonus = input.extra ? extraCreditOf(row) : null;
+    const score = bonus === null ? scoreOf(row) : { earned: bonus, possible: 0 };
     if (!score) continue;
     rows.push({
       row: { title: "Assignment", score: score.earned, points: score.possible, graded: true, id, ...gradeExtras(row, undefined, input.tz), ...(rowTerms.get(id) ? { gp: rowTerms.get(id) } : {}) },
@@ -1354,6 +1457,16 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
   }
   rows.sort((a, b) => a.at - b.at);
   const list = (rs: Row[]) => rs.slice(-GRADEBOOK_PER_CATEGORY).map((r) => r.row);
+  // extra credit apart from the scores, for the class page: there's no "out of" to work a percent from
+  const names = new Map(asArray(input.categories ?? input.gradeEntry?.grading_category).map((c) => [String(c?.id ?? ""), toPlainText(c?.title ?? c?.name ?? "").slice(0, 80)]));
+  const extra: ExtraCredit[] = [];
+  if (!input.extra) for (const a of input.assignments) {
+    const id = String(a?.id ?? ""), row = scores.get(id) ?? scores.get(String(a?.grade_item_id ?? "")), got = num(a?.max_points) === 0 ? extraCreditOf(row, 0) : null;
+    if (got === null || !/^\d{1,20}$/.test(id) || String(a?.published ?? "1") === "0" || extra.length >= GRADEBOOK_PER_CATEGORY || extra.some((x) => x.id === id)) continue;
+    const { due, ...more } = gradeExtras(row, a, input.tz), gp = termOf(String(row?.assignment_id ?? id), rowTerms, a);
+    extra.push({ title: toPlainText(a?.title ?? "").slice(0, 200) || "Untitled", score: got, points: 0, graded: true, id, ...more, ...(due ? { due } : {}), cat: names.get(String(a?.grading_category ?? row?.category_id ?? "")) ?? "", ...(gp ? { gp } : {}) });
+  }
+  const also = extra.length ? { extra } : {};
 
   const cats: { id: string; name: string; weight: number; order: number }[] = [];
   const known = new Set<string>();
@@ -1370,11 +1483,19 @@ export function adaptSchoologyGradebook(input: { categories: Raw[] | null; grade
       order: delta ?? index,
     });
   });
-  if (!cats.some((c) => c.weight > 0)) return { categories: [{ name: "All work", weight: 100, assignments: list(rows) }] };
+  if (!cats.some((c) => c.weight > 0)) return { categories: [{ name: "All work", weight: 100, assignments: list(rows) }], ...also };
 
   cats.sort((a, b) => a.order - b.order);
-  const categories: GradebookCategory[] = cats.map((c) => ({ name: c.name, weight: c.weight, assignments: list(rows.filter((r) => r.category === c.id)) }));
+  const rules = gradingRules(input.gradeEntry, asArray(input.categories));
+  const categories: GradebookCategory[] = cats.map((c) => {
+    const rule = rules.get(c.id);
+    return {
+      name: c.name, weight: c.weight,
+      ...(rule?.each ? { each: true as const } : {}), ...(rule?.drop ? { drop: rule.drop } : {}), ...(rule && Object.keys(rule.avg).length ? { avg: rule.avg } : {}),
+      assignments: list(rows.filter((r) => r.category === c.id)),
+    };
+  });
   const other = rows.filter((r) => !known.has(r.category));
   if (other.length) categories.push({ name: "No category", weight: 0, assignments: list(other) });
-  return { categories };
+  return { categories, ...also };
 }

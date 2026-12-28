@@ -148,7 +148,7 @@ export async function studentMark(uid: string, secret: string): Promise<string> 
 
 /* ── The grades, as Blueprints draws them ───────────────────────────── */
 
-/** score null: not graded yet. at: graded, or due when it isn't (ms, 0: no date). */
+/** score null: not graded yet. p 0: extra credit, its points go on top. at: graded, or due when it isn't (ms, 0: no date). */
 export interface Work { id: string; t: string; s: number | null; p: number; at: number }
 /**
  * each: every score counts the same, whatever it's out of (Schoology's calculation_type 1, "Percent"; 2 is "Total pts").
@@ -161,16 +161,12 @@ export interface Class { id: string; n: string; per: string; pct: number | null;
 type Raw = Record<string, any>;
 
 /** One class's categories: what counts toward the grade in the term that's on, newest last. */
-export function categoriesFor(gradebook: { categories: GradebookCategory[] }, scope: Set<string> | null, rules: Raw[] | null = null): Category[] {
-  const shown = gradebook.categories.filter((k) => k.weight > 0);
-  // how each one is averaged isn't in the gradebook: the same categories, in the same order (adaptSchoologyGradebook)
-  const order = (r: Raw, i: number) => (Number.isFinite(Number(r?.delta ?? NaN)) ? Number(r.delta) : i);
-  const same = (rules ?? []).map((r, i) => ({ r, o: order(r, i) })).filter(({ r }) => Number(r?.weight) > 0).sort((a, b) => a.o - b.o).map(({ r }) => r);
-  const known = same.length === shown.length ? same : [];
-  return shown
-    .map((k, i) => ({
-      ...(Number(known[i]?.calculation_type) === 1 ? { each: true as const } : {}),
-      ...(Number(known[i]?.drop_lowest) > 0 ? { drop: Math.min(10, Math.floor(Number(known[i]!.drop_lowest))) } : {}),
+export function categoriesFor(gradebook: { categories: GradebookCategory[] }, scope: Set<string> | null): Category[] {
+  return gradebook.categories
+    .filter((k) => k.weight > 0)
+    .map((k) => ({
+      ...(k.each ? { each: true as const } : {}),
+      ...(k.drop ? { drop: k.drop } : {}),
       n: k.name,
       w: k.weight,
       a: k.assignments
@@ -210,8 +206,8 @@ export async function readGrades(session: SessionData, zoneP: Promise<string>, n
         getDiscussions(c.id, session).catch(() => []),
         getGradingCategories(c.id, session).catch(() => null),
       ]) as [Raw[], Raw[], Raw[] | null];
-      const book = adaptSchoologyGradebook({ categories: cats && cats.length ? cats : null, gradeEntry: entry, assignments: aliasWork(work.concat(discussionsAsWork(talks)), alias), tz: zone });
-      return { id: c.id, n: String(c.name).slice(0, 120), per: String(c.period ?? "").slice(0, 12), pct: reportedGrade(entry, terms.TERM), cats: categoriesFor(book, scope, cats) };
+      const book = adaptSchoologyGradebook({ categories: cats && cats.length ? cats : null, gradeEntry: entry, assignments: aliasWork(work.concat(discussionsAsWork(talks)), alias), tz: zone, extra: true });
+      return { id: c.id, n: String(c.name).slice(0, 120), per: String(c.period ?? "").slice(0, 12), pct: reportedGrade(entry, terms.TERM), cats: categoriesFor(book, scope) };
     } catch (error) {
       if ((error as { status?: number })?.status === 401) throw error;
       partial = true;   // one class Schoology wouldn't give: the others still come
