@@ -207,6 +207,10 @@ import { leaderboardRoutes, leaveAll, myBoards, type BoardStore, type ClassesSto
 import { INACTIVE_MS, forgetNoted, noteActivity, setInactivityActions, validUid, type ActivityRecord, type ActivityStoreLike } from "./inactivity.ts";
 import { storeCounter, type UsageStub } from "./askUsage.ts";
 import { isLocalRequest } from "./util.ts";
+import {
+  allowAccess, BLUEPRINTS_DEV_ORIGIN, BLUEPRINTS_ORIGIN, CALLED_BY_BLUEPRINTS, cleanPoints, endKeys, forgetAccess, loadAccess, makeKey,
+  makePass as makeBlueprintsPass, openKey, openPass as openBlueprintsPass, readGrades, stillAllowed, studentMark, usePass, type AccessStore, type Grant,
+} from "./blueprints.ts";
 
 type Bindings = {
   /** Random high-entropy string. Set with: npx wrangler secret put SESSION_SECRET */
@@ -386,6 +390,11 @@ function allowedOrigins(requestUrl: string): string[] {
 }
 
 app.use("*", async (c, next) => {
+  // Blueprints may call two routes, with its own key and never with the session cookie (no `credentials`)
+  if (CALLED_BY_BLUEPRINTS.test(c.req.path)) {
+    const from = blueprintsOrigin(c.req.url);
+    return cors({ origin: from, allowMethods: ["GET", "POST", "OPTIONS"], allowHeaders: ["Content-Type", "Authorization"], exposeHeaders: ["Retry-After"], maxAge: 600 })(c, next);
+  }
   const allowed = allowedOrigins(c.req.url);
   return cors({
     // Returning a non-matching origin for anything not on the list is the deny
@@ -400,11 +409,18 @@ app.use("*", async (c, next) => {
   })(c, next);
 });
 
+/** Blueprints' own address (the local one only while this API is local too). */
+function blueprintsOrigin(requestUrl: string): string {
+  return isLocalRequest(requestUrl) ? BLUEPRINTS_DEV_ORIGIN : BLUEPRINTS_ORIGIN;
+}
+
 const openedSessions = new WeakMap<Request, Promise<SessionData | null>>();
 /** Sessions this request opened with SESSION_SECRET_PREVIOUS: sealed again with the current secret on the way out. */
 const reseal = new WeakMap<Request, SessionData>();
 function openedSession(c: any): Promise<SessionData | null> {
   const raw: Request = c.req.raw;
+  // the routes Blueprints calls never look at the cookie, whatever a browser sends
+  if (CALLED_BY_BLUEPRINTS.test(c.req.path)) return Promise.resolve(null);
   let opened = openedSessions.get(raw);
   if (!opened) {
     const token = sessionToken(c.req.header("Cookie") ?? null);
@@ -427,7 +443,7 @@ function inactivityStore(env: Bindings, uid: string, requestUrl: string): Inacti
  * Requests that store something on our servers, all Classic-only: the 6-month clock starts with the first one. Reads
  * (and everything Incognito asks for) never start it; they only move a clock that's already there.
  */
-const STORES_DATA = /^\/(sync\/(settings|seen)|streak|ai\/perms|canva\/(edit|save|designs\/[^/]+\/open)|cloud\/[a-z]+\/(token|drafts)|email\/verify|push\/subscribe|calendar(\/touch)?\/?|media\/.+|leaderboard\/\d+(\/join)?)$/;
+const STORES_DATA = /^\/(sync\/(settings|seen)|streak|ai\/perms|canva\/(edit|save|designs\/[^/]+\/open)|cloud\/[a-z]+\/(token|drafts)|email\/verify|push\/subscribe|calendar(\/touch)?\/?|media\/.+|leaderboard\/\d+(\/join)?|blueprints\/access)$/;
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** The student is using Averages.io (src/inactivity.ts). Never in the demo, Incognito or the reviewer's sandbox. */
 function noteActive(c: any, session: SessionData, create: boolean): void {
@@ -452,7 +468,11 @@ async function openGuarded(c: any, token: string, raw: Request): Promise<Session
     session = await openSession(token, previous);
     if (session) reseal.set(raw, session);
   }
-  if (!session || !sessionAllowed(session, c.env)) return null;
+  return session ? stillGood(c, session) : null;
+}
+/** A session (from the cookie, or sealed in a Blueprints key) that still counts, with what its school turned off; else null. */
+async function stillGood(c: any, session: SessionData): Promise<SessionData | null> {
+  if (!sessionAllowed(session, c.env)) return null;
   // Every page waits for this, so both are asked at the same time.
   const open = session, [ended, ruled] = await Promise.all([
     // signed out everywhere since this sign-in (demo and the reviewer are shared, so never)
@@ -528,7 +548,7 @@ app.use("*", async (c, next) => {
   }
 });
 
-app.use("*", rateLimit({ studentOf: async (c) => (await openedSession(c))?.uid ?? null }));
+app.use("*", rateLimit({ studentOf: async (c) => (c.req.path === "/blueprints/grades" ? await blueprintsStudent(c) : (await openedSession(c))?.uid ?? null) }));
 
 app.use("*", async (c, next) => {
   await next();
@@ -798,6 +818,7 @@ app.delete("/auth/session", async (c) => {
   if (session && !isDemo(session)) c.executionCtx.waitUntil(forgetPush(c.env, session.uid, c.req.url));
   if (session && !isDemo(session)) c.executionCtx.waitUntil(forgetCalendar(c.env as any, session.uid, c.req.url));
   if (forget && session && !isDemo(session)) c.executionCtx.waitUntil(forgetConnections(c.env, session.uid, c.req.url));
+  if (session) c.executionCtx.waitUntil(endBlueprintsKeys(c, session));
   endSession(c);
   // An older Schoology session's name (see /auth/me).
   c.header("Set-Cookie", clearProfileCookie(!isLocalRequest(c.req.url)), { append: true });
@@ -826,6 +847,7 @@ app.post("/auth/signout-everywhere", requireSession, async (c) => {
   // calendar link (it holds a copy of the sign-in)
   c.executionCtx.waitUntil(forgetPush(c.env, session.uid, c.req.url));
   c.executionCtx.waitUntil(forgetCalendar(c.env as any, session.uid, c.req.url));
+  c.executionCtx.waitUntil(endBlueprintsKeys(c, session));
   endSession(c);
   return c.json({ ok: true });
 });
@@ -1927,7 +1949,7 @@ app.get("/account/export", requireSession, async (c) => {
   const nothing = isIncognito(session) && !session.schoolInc;
   const list = emailList(c.env.EMAIL_LIST, isLocalRequest(c.req.url));
   const boards = nothing ? null : leaderboardsOf(c.env, session.uid, c.req.url);
-  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak, leaderboards] = await Promise.all([
+  const [sync, push, calendar, billing, cloud, canva, driveDrafts, canvaDrafts, verifiedEmail, streak, leaderboards, blueprints] = await Promise.all([
     nothing ? Promise.resolve(null) : loadSyncRecord(syncKV(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })),
     askSelf(c, "POST", "/push/status"),
     askSelf(c, "GET", "/calendar/status"),
@@ -1940,6 +1962,7 @@ app.get("/account/export", requireSession, async (c) => {
     list ? list.get(session.uid).then((r) => (r ? { email: r.email, verifiedAt: r.verifiedAt } : null)).catch(() => ({ unavailable: true })) : Promise.resolve(null),
     !nothing && c.env.SYNC ? loadStreak(streakStore(c.env, session.uid, c.req.url), session.uid).catch(() => ({ unavailable: true })) : Promise.resolve(null),
     boards ? myBoards(...boards).catch(() => ({ unavailable: true })) : Promise.resolve([]),
+    !nothing && c.env.SYNC ? loadAccess(blueprintsStore(c.env, session.uid, c.req.url), session.uid).then((a) => (a ? { allowed: true, since: new Date(a.at).toISOString() } : { allowed: false }), () => ({ unavailable: true })) : Promise.resolve({ allowed: false }),
   ]);
   // the 6-month clock (src/inactivity.ts): the day last used, and when the data goes if not used again
   const lastUsed = !nothing && c.env.INACTIVITY ? await inactivityStore(c.env, session.uid, c.req.url).state().catch(() => null) : null;
@@ -1955,7 +1978,7 @@ app.get("/account/export", requireSession, async (c) => {
     notifications: push,
     calendarLink: calendar,
     plus: billing,
-    connectedApps: { googleDriveAndOneDrive: cloud, canva },
+    connectedApps: { googleDriveAndOneDrive: cloud, canva, blueprints },
     drafts: { googleDrive: driveDrafts, canva: canvaDrafts },
     // read from Schoology each time and never kept: said here so the download covers it (src/photos.ts)
     facultyPhotos: "Your classes' faculty profile pictures come from Schoology each time and aren't kept. To tell Schoology's built-in avatars from real photos, our server reads each picture once and keeps only the yes-or-no answer, by the picture's address, for up to 30 days. Students' Schoology pictures aren't shown.",
@@ -1979,6 +2002,7 @@ async function forgetStudentData(env: any, uid: string, requestUrl: string): Pro
     env.SYNC ? deleteSyncRecord(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
     env.SYNC ? deleteAskChoice(syncKV(env, uid, requestUrl), uid) : Promise.resolve(),
     env.SYNC ? deleteStreak(streakStore(env, uid, requestUrl), uid) : Promise.resolve(),
+    env.SYNC ? forgetAccess(blueprintsStore(env, uid, requestUrl), uid) : Promise.resolve(),
     (() => { const b = leaderboardsOf(env, uid, requestUrl); return b ? leaveAll(...b) : Promise.resolve(); })(),
     // strict: each one throws when it couldn't delete, so a partial delete answers delete_incomplete, not ok
     deleteAllMedia(env.MEDIA as unknown as MediaBucket | undefined, uid, true),
@@ -2922,9 +2946,19 @@ export function fullscreenTester(session: SessionData | null, env: { AVERAGES_SC
   const testers = ["app.schoology.com", "www.schoology.com", "schoology.com", ...String(env?.FULLSCREEN_SCHOOLS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean)];
   return testers.includes(session.sd.toLowerCase());
 }
+/**
+ * A student Schoology places in the Averages.io school, by its school id only. Unlike fullscreenTester, the address
+ * signed in through never counts: no ids set, or a sign-in without them (an API key), is nobody.
+ */
+export function averagesStudent(session: SessionData | null, env: { AVERAGES_SCHOOL_IDS?: string; UNLIMITED_ASK_SCHOOLS?: string } = {}): boolean {
+  if (!session || isDemo(session) || !Array.isArray(session.si)) return false;
+  const ids = averagesSchoolIds(env);
+  return session.si.some((id) => ids.includes(String(id)));
+}
 /** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "ai-ask", "webmcp"): on = every student; off = only the Averages.io school (fullscreenTester). */
 export function schoolFeature(env: any, key: FeatureKey, session: SessionData | null): boolean {
   if (SWITCHES.some((k) => FLAGS_OF[k].includes(key) && schoolOff(env, k))) return false;   // their school turned it off
+  if (key === "blueprints") return featureOn(env, key) || averagesStudent(session, env);
   return featureOn(env, key) || fullscreenTester(session, env);
 }
 export function serverTranslateFor(env: any, session: SessionData | null): boolean {
@@ -3807,6 +3841,136 @@ app.route("/leaderboard", leaderboardRoutes({
   // only by school id: the old rule by address would count every school on the shared app.schoology.com
   alone: (c: any) => { const ids = averagesSchoolIds(c.env), si = c.get("session").si; return Array.isArray(si) && si.some((id: unknown) => ids.includes(String(id))); },
 }) as any);
+/* ── Blueprints (src/blueprints.ts) ───────────────────────────────────────────── */
+
+/** This student's own store, for the one record about Blueprints. Same local-dev exception as syncKV. */
+function blueprintsStore(env: Bindings, uid: string, requestUrl: string): AccessStore {
+  const ns = isLocalRequest(requestUrl) ? env.SYNC : env.SYNC.jurisdiction("us" as DurableObjectJurisdiction);
+  return ns.get(ns.idFromName(uid)) as unknown as AccessStore;
+}
+/** Signing out ends Blueprints' keys too. Runs after sign-out has answered, and never throws. */
+async function endBlueprintsKeys(c: any, session: SessionData): Promise<void> {
+  if (isDemo(session) || isIncognito(session) || !c.env.SYNC) return;
+  try {
+    await endKeys(blueprintsStore(c.env, session.uid, c.req.url), session.uid);
+  } catch (err) {
+    console.error("blueprints_end_keys_failed", err instanceof Error ? err.message : String(err));
+  }
+}
+/** Why this student can't use it at all, or null. It keeps a record, so never in Incognito. */
+function blueprintsClosed(c: any, session: SessionData): Response | null {
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (!schoolFeature(c.env, "blueprints", session)) return c.json({ error: "feature_off", feature: "blueprints" }, 503);
+  if (isIncognito(session)) return c.json({ error: "incognito_mode" }, 403);
+  if (!c.env.SYNC) return c.json({ error: "not_configured" }, 503);
+  return null;
+}
+/** The key a request from Blueprints carries, opened once per request. */
+const openedKeys = new WeakMap<Request, Promise<Grant | null>>();
+function blueprintsKey(c: any): Promise<Grant | null> {
+  let g = openedKeys.get(c.req.raw);
+  if (!g) {
+    const token = /^Bearer ([A-Za-z0-9_.-]{1,6000})$/.exec(c.req.header("Authorization") ?? "")?.[1];
+    g = token && c.env.SESSION_SECRET ? openWithSecrets(c.env, (secret) => openKey(token, secret)) : Promise.resolve(null);
+    openedKeys.set(c.req.raw, g);
+  }
+  return g;
+}
+const blueprintsStudent = async (c: any): Promise<string | null> => (await blueprintsKey(c))?.session.uid ?? null;
+/** Opened with the current secret, or the one before it while sessions move over (SESSION_SECRET_PREVIOUS). */
+async function openWithSecrets(env: any, open: (secret: string) => Promise<Grant | null>): Promise<Grant | null> {
+  return (await open(env.SESSION_SECRET)) ?? (env.SESSION_SECRET_PREVIOUS ? await open(env.SESSION_SECRET_PREVIOUS) : null);
+}
+
+// Settings > Connected apps: whether it's allowed, and since when.
+app.get("/blueprints/access", requireSession, async (c) => {
+  const session = c.get("session"), closed = blueprintsClosed(c, session);
+  if (closed) return closed;
+  const a = await loadAccess(blueprintsStore(c.env, session.uid, c.req.url), session.uid);
+  return c.json({ on: !!a, since: a ? a.at : null });
+});
+app.put("/blueprints/access", requireSession, async (c) => {
+  const session = c.get("session"), foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  const closed = blueprintsClosed(c, session);
+  if (closed) return closed;
+  const a = await allowAccess(blueprintsStore(c.env, session.uid, c.req.url), session.uid);
+  return c.json({ on: true, since: a.at });
+});
+// Turning it off always works, whatever else is off. Every key stops with it.
+app.delete("/blueprints/access", requireSession, async (c) => {
+  const session = c.get("session"), foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  c.header("Cache-Control", "private, no-store");
+  if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  if (c.env.SYNC) await forgetAccess(blueprintsStore(c.env, session.uid, c.req.url), session.uid);
+  return c.json({ on: false, since: null });
+});
+app.post("/blueprints/pass", requireSession, async (c) => {
+  const session = c.get("session"), foreign = notFromOurApp(c);
+  if (foreign) return foreign;
+  const closed = blueprintsClosed(c, session);
+  if (closed) return closed;
+  const a = await loadAccess(blueprintsStore(c.env, session.uid, c.req.url), session.uid);
+  if (!a) return c.json({ error: "not_allowed" }, 403);
+  const body: any = await c.req.json().catch(() => null);
+  return c.json({ pass: await makeBlueprintsPass(session, a.at, cleanPoints(body?.points), c.env.SESSION_SECRET) });
+});
+
+/** A pass or key, checked again from the start: the sign-in, the school, the switch and the permission. */
+async function blueprintsGrant(c: any, g: Grant | null): Promise<{ session: SessionData; store: AccessStore } | Response> {
+  const session = g && await stillGood(c, g.session);
+  if (!g || !session) return c.json({ error: "expired" }, 401);
+  const closed = blueprintsClosed(c, session);
+  if (closed) return closed;
+  const store = blueprintsStore(c.env, session.uid, c.req.url);
+  const a = await loadAccess(store, session.uid);
+  if (!stillAllowed(g, a)) return c.json({ error: a && a.at === g.allowed ? "expired" : "not_allowed" }, a && a.at === g.allowed ? 401 : 403);
+  return { session, store };
+}
+/** The grades as Blueprints gets them, with whose they are only as a mark (never a name or a Schoology id). */
+async function blueprintsAnswer(c: any, g: Grant, session: SessionData, key?: string) {
+  try {
+    const zone = schoologyZone(session, studentTimeZone(c));
+    zone.catch(() => {});
+    const grades = await readGrades(session, zone);
+    return c.json({ ...(key ? { key } : {}), student: await studentMark(session.uid, c.env.SESSION_SECRET), since: g.allowed, at: Date.now(), ...(g.points ? { points: g.points } : {}), ...grades });
+  } catch (error) {
+    // Schoology no longer takes the sign-in: signing in again in the app is what fixes it
+    if (error instanceof SchoologyError) return error.status === 401 ? c.json({ error: "expired" }, 401) : c.json({ error: "schoology_error", status: error.status, ...(key ? { key } : {}) }, 502);
+    console.error("blueprints_grades_failed", error instanceof Error ? error.message : String(error));
+    return c.json({ error: "unexpected_error", ...(key ? { key } : {}) }, 500);
+  }
+}
+/** Only Blueprints itself, from its own address. */
+function notBlueprints(c: any): Response | null {
+  c.header("Cache-Control", "private, no-store");
+  return c.req.header("Origin") === blueprintsOrigin(c.req.url) ? null : c.json({ error: "forbidden_origin" }, 403);
+}
+app.post("/blueprints/open", async (c) => {
+  const foreign = notBlueprints(c);
+  if (foreign) return foreign;
+  if (!(c.req.header("Content-Type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "json_required" }, 415);
+  const body: any = await c.req.json().catch(() => null);
+  const token = typeof body?.pass === "string" && body.pass.length <= 6000 ? body.pass : "";
+  const g = token && c.env.SESSION_SECRET ? await openWithSecrets(c.env, (secret) => openBlueprintsPass(token, secret)) : null;
+  const ok = await blueprintsGrant(c, g);
+  if (ok instanceof Response) return ok;
+  if (!(await usePass(ok.store, ok.session.uid, g!.id))) return c.json({ error: "expired" }, 401);
+  noteActive(c, ok.session, false);
+  return blueprintsAnswer(c, g!, ok.session, await makeKey(g!, c.env.SESSION_SECRET));
+});
+app.get("/blueprints/grades", async (c) => {
+  const foreign = notBlueprints(c);
+  if (foreign) return foreign;
+  const g = await blueprintsKey(c);
+  const ok = await blueprintsGrant(c, g);
+  if (ok instanceof Response) return ok;
+  noteActive(c, ok.session, false);
+  return blueprintsAnswer(c, g!, ok.session);
+});
+
 app.route("/submit", submitRoutes({ requireSession, fromOurApp: notFromOurApp }));
 app.route("/comments", commentsRoutes({ requireSession, fromOurApp: notFromOurApp }));
 app.route(

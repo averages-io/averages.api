@@ -50,10 +50,15 @@ export const DEFAULTS = {
   // (src/schoolRules.ts). Off = only the Averages.io school: nobody else can open it, and no other school's switches
   // count. On = every district. Turn on in Flagship, or with FEATURES_ON="admin-panel".
   "admin-panel": false,
+  // Blueprints (blueprints.averages.app, src/blueprints.ts): the Blueprint buttons, its row in Connected apps, and the
+  // grades it asks for. Off = only the Averages.io school, by its Schoology school id and never by address
+  // (index.ts averagesStudent). On = every student. Turn on in Flagship, or with FEATURES_ON="blueprints". Stays off
+  // until the privacy policy and Your data name it, and PowerSchool has said the second address is fine.
+  blueprints: false,
 } as const;
 
 /** Switches that, while off, still answer "on" for the Averages.io school (src/index.ts schoolFeature). */
-export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "ai-ask", "webmcp"];
+export const SCHOOL_WHEN_OFF: readonly FeatureKey[] = ["server-translate", "ai-search", "ai-ask", "webmcp", "blueprints"];
 
 export type FeatureKey = keyof typeof DEFAULTS;
 export type Features = Record<FeatureKey, boolean>;

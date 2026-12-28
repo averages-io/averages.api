@@ -83,7 +83,7 @@ async function ai(env: any, session?: any) {
 }
 const a1 = await ai(PUB, school("10", "exampleusd.schoology.com")), a2 = await ai(PUB, school("11", "app.schoology.com"));
 check("ai-search off: another school no, the Averages.io school yes", [a1.on, a2.on], [false, true]);
-const a3 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search,ai-ask,windowed-themes,webmcp" }, school("12", "exampleusd.schoology.com"));
+const a3 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search,ai-ask,windowed-themes,webmcp,blueprints" }, school("12", "exampleusd.schoology.com"));
 console.log("  (all three on reads as", JSON.stringify(a3), ")");
 if (a3.on) check("all three on: every school, cached publicly", [a3.on, a3.cache], [true, "public, max-age=30"]);
 const a4 = await ai({ ...PUB, FEATURES_ON: "server-translate,ai-search" }, school("13", "exampleusd.schoology.com"));

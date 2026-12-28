@@ -50,7 +50,7 @@ check("the numbers", Object.values(RATE_RULES).map((r) => [r.name, r.limit, r.wi
   ["emailCode", 5, 600000, "student"],
   ["emailVerify", 20, 600000, "student"],
   ["translate", 20, 60000, "student"],
-  ["ask", 10, 60000, "student"],
+  ["ask", 10, 60000, "student"], ["blueprints", 10, 60000, "student"],
   ["leaderboard", 20, 60000, "student"],
   ["csp", 30, 60000, "ip"],
   ["links", 60, 60000, "student"],

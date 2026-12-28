@@ -42,6 +42,8 @@ fixed Schoology calls, so you can see exactly what is asked for.
   **Delete account** removes all of them at once.
 - **Classic mode only:** your on-time streak, as one number (not what you turned in or
   when). Switching to Incognito or deleting your account deletes it.
+- **Only if you allow Blueprints:** that you did, and when. It gets your classes and scores
+  straight from Schoology each time, with a key that can only read grades.
 - **Averages Plus:** your Stripe customer and subscription IDs and status. Card
   details stay with Stripe.
 - **Where:** everything is kept in Cloudflare's US jurisdiction, one store per student
@@ -56,7 +58,8 @@ full list is on the [Your data](https://averages.io/your-data) page.
 - **Sessions** are sealed (AES-GCM) in an httpOnly, Secure cookie that lasts 15 days.
   The Worker keeps no copy.
 - **CORS** allows only `app.averages.io` and `averages.io`. Requests that change
-  something must be JSON from one of them.
+  something must be JSON from one of them. Blueprints (`blueprints.averages.app`) can call
+  two routes, with its own read-only key and never with the session cookie.
 - **Downloads** are looked up again on your own assignment or submission. The browser
   only ever sends ids, and signed requests only ever go to `api.schoology.com`.
 - **OAuth** for Canva, Google and Microsoft uses PKCE with a one-time state, and tokens
