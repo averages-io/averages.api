@@ -38,7 +38,7 @@ to the US, so on `localhost` (only) stores open without the `us` jurisdiction.
 | `src/adapt.ts` | Schoology's answers shaped for the app, and grade predictions |
 | `src/*Store.ts` | Durable Objects (one per student, US): sync, Canva, cloud, push, billing, calendar, health. `leaderboardStore.ts` has one per class |
 | `src/schoolRules.ts`, `adminSession.ts`, `adminRoutes.ts` | The admin panel (app.averages.io/admin): what a district's admin turned off and how it reaches every request (`underSchool` in `index.ts`), the admin sign-in, and its routes. Switch: `admin-panel` |
-| `src/blueprints.ts` | How [Blueprints](https://github.com/averages-io/averages.blueprints) gets a student's grades: the permission, the pass that works once, the read-only key, and what's in the answer. Its routes are in `index.ts`. Switch: `blueprints` (off = only the Averages.io school, by its Schoology school id) |
+| `src/blueprints.ts` | How [Blueprints](https://github.com/averages-io/averages.blueprints) gets a student's grades: the permission, the pass that works once, the read-only key, and what's in the answer. Its routes are in `index.ts`. Switch: `blueprints` (off = only the beta school, whose Schoology school id is in `BETA_SCHOOL`) |
 | `src/flags.ts` | Feature switches |
 | `src/health.ts` | The 15-minute check behind the outage banner and `/status` |
 | `src/reviewSandbox.ts` | The reviewer account: a pretend Schoology inside the Worker |
@@ -58,6 +58,7 @@ Worker → Settings → Variables and Secrets (type *Secret*), or `npx wrangler 
 | `VAPID_PRIVATE_JWK` | Browser notifications: the private VAPID key as JWK JSON |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Averages Plus. Unset: checkout and the webhook answer 503 |
 | `REVIEW_KEY`, `REVIEW_SECRET` | The reviewer account (16+ characters each), typed into `app.averages.io/?keys`. Unset: off |
+| `BETA_SCHOOL` | The beta school's Schoology school id (only digits, the number in `/school/<id>`). Its students see Blueprints before everyone else. Unset: nobody |
 
 ## Variables (`wrangler.jsonc`)
 

@@ -51,9 +51,9 @@ export const DEFAULTS = {
   // count. On = every district. Turn on in Flagship, or with FEATURES_ON="admin-panel".
   "admin-panel": false,
   // Blueprints (blueprints.averages.app, src/blueprints.ts): the Blueprint buttons, its row in Connected apps, and the
-  // grades it asks for. Off = only the Averages.io school, by its Schoology school id and never by address
-  // (index.ts averagesStudent). On = every student. Turn on in Flagship, or with FEATURES_ON="blueprints". Stays off
-  // until the privacy policy and Your data name it, and PowerSchool has said the second address is fine.
+  // grades it asks for. Off = only the beta school, whose Schoology school id is in BETA_SCHOOL (index.ts betaStudent;
+  // not set = nobody). On = every student. Turn on in Flagship, or with FEATURES_ON="blueprints". Stays off until the
+  // privacy policy and Your data name it, and PowerSchool has said the second address is fine.
   blueprints: false,
 } as const;
 

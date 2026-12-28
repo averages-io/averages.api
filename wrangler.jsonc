@@ -19,6 +19,8 @@
     // comma separated. Students Schoology places in one of them have no Ask A.I. daily limit. Unset = nobody.
     // The same ids say who the Averages.io school is for the switches that stay on for it while off
     // (src/index.ts fullscreenTester); AVERAGES_SCHOOL_IDS, if set, is used for that instead.
+    // BETA_SCHOOL (set in the dashboard as a secret or a variable): the beta school's Schoology school id. Its students see
+    // Blueprints while the "blueprints" switch is off (src/index.ts betaStudent). Unset = nobody.
     // 1 = Fullscreen for everyone (while the fullscreen switch is on); 0 = only app.schoology.com sign-ins and API keys.
     "FULLSCREEN_PUBLIC": "1",
     // Schools whose students may sign in, besides the sandbox (app.schoology.com), comma-separated (src/signinSchools.ts).

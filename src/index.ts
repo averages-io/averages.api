@@ -282,6 +282,8 @@ type Bindings = {
   FULLSCREEN_PUBLIC?: string;
   /** More school addresses (comma-separated) that see Fullscreen while FULLSCREEN_PUBLIC is "0". */
   FULLSCREEN_SCHOOLS?: string;
+  /** The beta school's Schoology school id: who sees Blueprints while its switch is off (betaStudent). Unset: nobody. */
+  BETA_SCHOOL?: string;
   /** Schoology addresses (comma-separated) whose students may sign in, besides the sandbox (src/signinSchools.ts). */
   SIGNIN_SCHOOLS?: string;
   /** Another certificate of Schoology's (PEM), if they change theirs (src/schoologyLaunch.ts). */
@@ -2947,18 +2949,19 @@ export function fullscreenTester(session: SessionData | null, env: { AVERAGES_SC
   return testers.includes(session.sd.toLowerCase());
 }
 /**
- * A student Schoology places in the Averages.io school, by its school id only. Unlike fullscreenTester, the address
- * signed in through never counts: no ids set, or a sign-in without them (an API key), is nobody.
+ * A student of the beta school: who sees something new before everyone does (Blueprints). BETA_SCHOOL holds its
+ * Schoology school id (or several, comma separated), and nothing else counts: not the address signed in through, and
+ * not the ids fullscreenTester uses. Unset, or a sign-in without a school id (an API key), is nobody.
  */
-export function averagesStudent(session: SessionData | null, env: { AVERAGES_SCHOOL_IDS?: string; UNLIMITED_ASK_SCHOOLS?: string } = {}): boolean {
+export function betaStudent(session: SessionData | null, env: { BETA_SCHOOL?: string } = {}): boolean {
   if (!session || isDemo(session) || !Array.isArray(session.si)) return false;
-  const ids = averagesSchoolIds(env);
+  const ids = String(env?.BETA_SCHOOL ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d{1,20}$/.test(x));
   return session.si.some((id) => ids.includes(String(id)));
 }
 /** A SCHOOL_WHEN_OFF switch ("server-translate", "ai-search", "ai-ask", "webmcp"): on = every student; off = only the Averages.io school (fullscreenTester). */
 export function schoolFeature(env: any, key: FeatureKey, session: SessionData | null): boolean {
   if (SWITCHES.some((k) => FLAGS_OF[k].includes(key) && schoolOff(env, k))) return false;   // their school turned it off
-  if (key === "blueprints") return featureOn(env, key) || averagesStudent(session, env);
+  if (key === "blueprints") return featureOn(env, key) || betaStudent(session, env);
   return featureOn(env, key) || fullscreenTester(session, env);
 }
 export function serverTranslateFor(env: any, session: SessionData | null): boolean {

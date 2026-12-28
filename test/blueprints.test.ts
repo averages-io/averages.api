@@ -1,6 +1,6 @@
 // Blueprints' way to a student's grades (src/blueprints.ts), end to end through the Worker. Schoology is faked here.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/blueprints.test.ts
-import worker, { averagesStudent, schoolFeature } from "../src/index.ts";
+import worker, { betaStudent, schoolFeature } from "../src/index.ts";
 import { categoriesFor, cleanPoints, makePass, openKey, reportedGrade, usePass, type Grant } from "../src/blueprints.ts";
 import { resetRateLimits, ruleFor } from "../src/rateLimit.ts";
 import { sealSession, sealValue, SESSION_COOKIE, DEMO_UID } from "../src/session.ts";
@@ -51,7 +51,7 @@ const SYNC: any = { jurisdiction: () => SYNC, idFromName: (n: string) => n, get:
   swapRecord: async (k: string, was: string | null, v: string) => { if ((m.get(k) ?? null) !== was) return false; m.set(k, v); return true; } }; } };
 let endedAt = 0;
 const SESSIONS: any = { jurisdiction: () => SESSIONS, idFromName: (n: string) => n, get: () => ({ endedAt: async () => endedAt, endAll: async (t: number) => { endedAt = t; } }) };
-const ENV: any = { SESSION_SECRET: SECRET, SYNC, SESSIONS, UNLIMITED_ASK_SCHOOLS: SCHOOL, SIGNIN_SCHOOLS: "powerschool.schoology.com, elsewhere.schoology.com" };
+const ENV: any = { SESSION_SECRET: SECRET, SYNC, SESSIONS, BETA_SCHOOL: SCHOOL, SIGNIN_SCHOOLS: "powerschool.schoology.com, elsewhere.schoology.com" };
 let jobs: Promise<unknown>[] = [];
 const CTX: any = { waitUntil(p: Promise<unknown>) { jobs.push(p); }, passThroughOnException() {} };
 const settle = async () => { const j = jobs; jobs = []; await Promise.allSettled(j); };
@@ -77,12 +77,14 @@ const open = (p: unknown, o: object = {}) => call("POST", "/blueprints/open", { 
 const grades = (key: string, o: object = {}) => call("GET", "/blueprints/grades", { cookie: null, origin: BP, key, ...o });
 
 console.log("who gets it while the switch is off: the school's id, never the address");
-check("a student of the school", averagesStudent(who(), ENV));
-check("the same address, another school", averagesStudent(who({ si: ["999"] }), ENV), false);
-check("any address, the school's id", averagesStudent(who({ sd: "elsewhere.schoology.com" }), ENV));
-check("a sign-in with no school id (an API key, or an old one)", [averagesStudent(who({ si: undefined, sd: undefined }), ENV), averagesStudent(who({ si: undefined }), ENV)], [false, false]);
-check("no ids set: nobody", averagesStudent(who(), {}), false);
-check("the demo: never", averagesStudent({ uid: DEMO_UID, si: [SCHOOL] } as any, ENV), false);
+check("a student of the school", betaStudent(who(), ENV));
+check("the same address, another school", betaStudent(who({ si: ["999"] }), ENV), false);
+check("any address, the school's id", betaStudent(who({ sd: "elsewhere.schoology.com" }), ENV));
+check("a sign-in with no school id (an API key, or an old one)", [betaStudent(who({ si: undefined, sd: undefined }), ENV), betaStudent(who({ si: undefined }), ENV)], [false, false]);
+check("BETA_SCHOOL not set: nobody", [betaStudent(who(), {}), betaStudent(who(), { BETA_SCHOOL: "" })], [false, false]);
+check("the other lists of schools don't count", betaStudent(who(), { UNLIMITED_ASK_SCHOOLS: SCHOOL, AVERAGES_SCHOOL_IDS: SCHOOL, FULLSCREEN_SCHOOLS: "app.schoology.com" } as any), false);
+check("spaces, several, and a typo that isn't an id", [betaStudent(who(), { BETA_SCHOOL: ` ${SCHOOL} ` }), betaStudent(who(), { BETA_SCHOOL: `5, ${SCHOOL}` }), betaStudent(who(), { BETA_SCHOOL: "app.schoology.com" })], [true, true, false]);
+check("the demo: never", betaStudent({ uid: DEMO_UID, si: [SCHOOL] } as any, ENV), false);
 check("switch on: everyone", schoolFeature({ ...ENV, FEATURES_ON: "blueprints" }, "blueprints", who({ si: ["999"] })));
 {
   const other = await cookieFor({ si: ["999"], uid: "78" });
@@ -154,7 +156,7 @@ console.log("\nstopping");
   await new Promise((r) => setTimeout(r, 3));
   const k2 = (await open(await pass())).data.key, p2 = await pass();
   check("a new one works", (await grades(k2)).status, 200);
-  check("another school's rule or the switch off: stops", (await grades(k2, { env: { UNLIMITED_ASK_SCHOOLS: "5" } })).status, 503);
+  check("another school's rule or the switch off: stops", (await grades(k2, { env: { BETA_SCHOOL: "5" } })).status, 503);
   check("can't be turned off from another site", (await call("DELETE", "/blueprints/access", { origin: BP })).status, 403);
   check("turned off in Settings", (await call("DELETE", "/blueprints/access")).data, { on: false, since: null });
   check("  the key and an unused pass stop", [(await grades(k2)).status, (await grades(k2)).data.error, (await open(p2)).status], [403, "not_allowed", 403]);
@@ -162,7 +164,7 @@ console.log("\nstopping");
   await new Promise((r) => setTimeout(r, 3));
   await allow();
   check("  allowed again: old keys stay dead", (await grades(k2)).status, 403);
-  check("turning it off works while the switch is off", (await call("DELETE", "/blueprints/access", { env: { UNLIMITED_ASK_SCHOOLS: "" } })).status, 200);
+  check("turning it off works while the switch is off", (await call("DELETE", "/blueprints/access", { env: { BETA_SCHOOL: "" } })).status, 200);
   await allow();
   const k3 = (await open(await pass())).data.key;
   endedAt = Math.floor(Date.now() / 1000) + 5;
