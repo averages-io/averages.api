@@ -633,6 +633,8 @@ function get(path: string[], url: URL, now: number): Response {
     return json(200, { users: { search_result: [...hits.map((p) => ({ ...p, picture_url: "", school: SCHOOL_NAME, school_id: SCHOOL_ID })), ...far.map((p) => ({ ...p, picture_url: "" }))], total: hits.length + far.length } });
   }
 
+  if (realm === "schools" && path.length === 2) return id === String(SCHOOL_ID) ? json(200, { id: SCHOOL_ID, title: SCHOOL_NAME }) : notFound();
+
   if (realm === "users") {
     // Teachers, classmates and the two staff from search answer as themselves, with Schoology's send_message
     // (1: this student may message them; classmates 0, as with student-to-student messaging off). Any other uid
@@ -642,8 +644,10 @@ function get(path: string[], url: URL, now: number): Response {
       const staff = id === "8300000001" ? "Ms. Alvarez (Librarian)" : id === "8300000002" ? "Mr. Chen (Counselor)" : "";
       // teachers and staff show their school email (as Schoology shows a teacher's to a student); classmates' is empty
       const mail = (n: string) => n.replace(/\(.*\)/g, "").replace(/^(dr|mr|mrs|ms|sra|coach)\.?\s+/i, "").trim().toLowerCase().replace(/[^a-z]+/g, ".").replace(/^\.|\.$/g, "") + "@sample.example.org";
-      if (t || staff) return json(200, { uid: id, id: Number(id) || id, school_id: SCHOOL_ID, name_display: t ? t.name : staff, primary_email: mail(t ? t.name : staff), send_message: 1 });
-      if (m) return json(200, { uid: id, id: Number(id) || id, school_id: SCHOOL_ID, name_display: `${m.first} ${m.last}`, primary_email: "", send_message: 0 });
+      if (t || staff) return json(200, { uid: id, id: Number(id) || id, school_id: SCHOOL_ID, name_display: t ? t.name : staff, primary_email: mail(t ? t.name : staff), send_message: 1,
+        position: t === TEACHERS[0] ? "Science Department Chair, Track Coach" : id === "8300000001" ? "Librarian" : "",
+        ...(url.searchParams.get("extended") && t === TEACHERS[0] ? { profile_info: { position: "Science Department Chair, Track Coach", department: "0", subjects_taught: "AP Chemistry, Chemistry", grades_taught: "10, 11, 12", bio: "I've taught here since 2012. Tutoring is at lunch on Tuesdays and Thursdays in Room 214.", interests: "Trail running, baking", activities: "Track and field", phone: "(555) 010-0142", website: "https://sample.example.org/park", address: "1 Sample Street", birthday_date: "1984-04-02 00:00:00", birthday: "April 2" } } : {}) });
+      if (m) return json(200, { uid: id, id: Number(id) || id, school_id: SCHOOL_ID, name_display: `${m.first} ${m.last}`, primary_email: "", send_message: 0, ...(url.searchParams.get("extended") ? { profile_info: { bio: "", phone: "555-0100", birthday_date: "2010-01-01 00:00:00", interests: "Chess", activities: "" } } : {}) });
       return json(200, me());
     }
     if (path.length !== 3) return notFound();

@@ -106,6 +106,71 @@ export async function canMessage(creds: Credentials, ids: string[]): Promise<{ c
   return { can, email };
 }
 
+/** A Schoology role in one word: "School Admin" is Admin, and a school's own role ("Counselor") keeps its name. */
+export function roleWord(role: Raw | null): string {
+  const title = clip(toPlainText(role?.title ?? ""), 60).trim();
+  const known = [[/\badmin(istrator)?s?\b/i, "Admin"], [/\bteachers?\b/i, "Teacher"], [/\bstudents?\b/i, "Student"], [/\b(parents?|guardians?)\b/i, "Parent"]] as const;
+  for (const [re, word] of known) if (re.test(title)) return word;
+  return title || (String(role?.faculty ?? "") === "1" ? "Teacher" : "");
+}
+
+/** What someone wrote on their Schoology profile ("About"), as text. Lists come as one line. */
+export interface Profile {
+  position?: string; role?: string;
+  department?: string; subjects?: string; grades?: string; bio?: string; interests?: string; activities?: string;
+  phone?: string; website?: string; school?: string;
+}
+const wrote = (v: unknown, max = 300): string => {
+  const list = Array.isArray(v) ? v : [v];
+  return clip(list.filter((x) => typeof x === "string" || typeof x === "number").map((x) => toPlainText(String(x)).trim()).filter(Boolean).join(", "), max).trim();
+};
+/**
+ * Who someone is: the Position on their Schoology profile ("HS Athletic Director"), else their role (GET /roles/{id};
+ * Schoology leaves role_id out when a student asks about someone else, and with a student's key often the position and
+ * profile_info too), else their school, for the line under their name
+ * in a conversation. With `about` (their contact card), the rest of their profile too. Only what Schoology shows this
+ * student, and nothing is kept. A phone or website only for staff, and never anyone's birthday, gender or address.
+ */
+export async function whoAre(creds: Credentials, ids: string[], about = false): Promise<Record<string, Profile>> {
+  const list = [...new Set(ids.map(String).filter((id) => ID_RE.test(id)))].slice(0, 10);
+  const once = <T>(m: Map<string, Promise<T>>, id: string, make: () => Promise<T>) => { if (!m.has(id)) m.set(id, make()); return m.get(id)!; };
+  const roles = new Map<string, Promise<Raw | null>>(), schools = new Map<string, Promise<string>>(), out: Record<string, Profile> = {};
+  await Promise.all(list.map(async (id) => {
+    // extended: the About part of their profile (profile_info), where Schoology shows it to whoever asks
+    const got: any = await schoologyGet(`/users/${id}`, creds, { extended: "TRUE" }).catch(() => null);
+    if (!got || String(got.uid ?? got.id ?? "") !== id) return;
+    const u: any = { ...got, ...(isObject(got.profile_info) ? got.profile_info : {}), position: got.profile_info?.position || got.position };
+    const p: Profile = {}, position = wrote(u.position, 160).replace(/\s+/g, " ");
+    if (position) p.position = position;
+    let raw: Raw | null = null;
+    if ((about || !position) && ID_RE.test(String(u.role_id ?? ""))) raw = await once(roles, String(u.role_id), () => schoologyGet<Raw>(`/roles/${u.role_id}`, creds).catch(() => null));
+    const role = roleWord(raw);
+    if (role) p.role = role;
+    if (about) {
+      const put = (k: keyof Profile, v: string) => { if (v) p[k] = v; };
+      put("bio", wrote(u.bio, 1500));
+      put("interests", wrote(u.interests));
+      put("activities", wrote(u.activities));
+      if (String(u.department ?? "0") !== "0") put("department", wrote(u.department));   // "0": not filled in
+      const subjects = wrote(u.subjects_taught);
+      if (!/^[\d,\s]+$/.test(subjects)) put("subjects", subjects);   // Schoology's own codes say nothing to a person
+      put("grades", wrote(u.grades_taught));
+      // Schoology doesn't tell a student anyone's role, so someone counts as staff when it does, or when a job is filled in
+      if (role !== "Student" && role !== "Parent" && (String(raw?.faculty ?? "") === "1" || p.position || p.department || p.subjects || p.grades)) {
+        put("phone", wrote(u.phone, 60));
+        put("website", webAddress(u.website));
+      }
+    }
+    // their school's name: on a contact card, and for the line under a name that has no position or role to show
+    if (about || !Object.keys(p).length) for (const sid of [u.building_id, u.school_id].map((x) => String(x ?? "")).filter((x) => ID_RE.test(x) && x !== "0")) {
+      const name = await once(schools, sid, () => schoologyGet<Raw>(`/schools/${sid}`, creds).then((x) => wrote(x?.title, 120), () => ""));
+      if (name) { p.school = name; break; }
+    }
+    if (Object.keys(p).length) out[id] = p;
+  }));
+  return out;
+}
+
 function personName(row: Raw): string {
   const full = row.name ?? row.name_display ?? `${row.name_first ?? ""} ${row.name_last ?? ""}`;
   return clip(toPlainText(full), 120);

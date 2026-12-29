@@ -1,6 +1,7 @@
 // The routes, end to end through the Worker with the review sandbox's account (no Schoology): classmates, join by code.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/account.test.ts
 import worker from "../src/index.ts";
+import { roleWord } from "../src/messages.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { REVIEW_UID, SANDBOX_KEY, SANDBOX_SECRET } from "../src/reviewSandbox.ts";
 import { readCookie, sealSession, SESSION_COOKIE } from "../src/session.ts";
@@ -158,6 +159,18 @@ console.log("\ndelete your account: everything, or it says so");
   check("no ids", (await call("/messages/can?ids=")).res.status, 400);
   check("too many", (await call("/messages/can?ids=" + Array.from({ length: 26 }, (_, i) => 1000 + i).join(","))).res.status, 400);
   check("signed out", (await call("/messages/can?ids=8300000001", { cookie: null })).res.status, 401);
+  // the line under someone's name in a conversation: their Position, else their role
+  const w = await call("/messages/who?ids=8300000001,8300000002,8200000001,123");
+  check("position first, then the school", w.data.who, { "8300000001": { position: "Librarian" }, "8300000002": { school: w.data.who["8300000002"].school }, "8200000001": { school: w.data.who["8300000002"].school } });
+  check("no position or role: their school's own name", !!w.data.who["8300000002"].school && !/schoology/i.test(w.data.who["8300000002"].school), true);
+  const [t0] = ((await call("/data/people")).data.CONTACTS || []).filter((x: any) => x.name === "Dr. Park"), a = (await call(`/messages/who?ids=${t0.id},8200000001&about=1`)).data.who;
+  check("a teacher's profile", [a[t0.id].position, a[t0.id].department ?? null, a[t0.id].subjects, a[t0.id].grades, a[t0.id].phone, a[t0.id].website, !!a[t0.id].bio, !!a[t0.id].school], ["Science Department Chair, Track Coach", null, "AP Chemistry, Chemistry", "10, 11, 12", "(555) 010-0142", "https://sample.example.org/park", true, true]);
+  check("never a birthday, gender or address", /1984|April|Sample Street|2010/.test(JSON.stringify(a)), false);
+  check("a classmate's phone stays out", a["8200000001"], { interests: "Chess", school: a[t0.id].school });
+  check("who: no ids", (await call("/messages/who?ids=x")).res.status, 400);
+  check("who: too many", (await call("/messages/who?ids=" + Array.from({ length: 11 }, (_, i) => 1000 + i).join(","))).res.status, 400);
+  check("who: signed out", (await call("/messages/who?ids=8300000001", { cookie: null })).res.status, 401);
+  check("roles in one word", [{ title: "School Admin", faculty: 1 }, { title: "System Administrator" }, { title: "HS Teacher" }, { title: "Student" }, { title: "Parent" }, { title: "Counselor", faculty: 1 }, { title: "Administrative Assistant", faculty: 1 }, { faculty: 1 }, {}, null].map(roleWord), ["Admin", "Admin", "Teacher", "Student", "Parent", "Counselor", "Administrative Assistant", "Teacher", "", ""]);
   const all = await call("/messages/people?q=chen");
   check("search covers everyone on Schoology", (all.data.people || []).map((p: any) => p.name), ["Maya Chen", "Mr. Chen (Counselor)", "Ms. Chen (Other School)"]);
   const s = await call("/messages/people?q=chen&scope=school");

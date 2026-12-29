@@ -15,7 +15,7 @@ import {
   refused,
   SCHOOLOGY_ID_RE,
 } from "./extras.ts";
-import { canMessage, searchPeople, setThreadStatus,
+import { canMessage, searchPeople, whoAre, setThreadStatus,
   adaptRecipients,
   adaptThread,
   deleteThread,
@@ -234,6 +234,19 @@ export function messagesRoutes(deps: ExtrasDeps) {
     c.header("Cache-Control", "private, no-store");
     try {
       return c.json(await canMessage(session, ids));
+    } catch (error) {
+      return schoologyFailure(c, error);
+    }
+  });
+
+  // Who someone is (GET /messages/who?ids=1,2): their Position, else their role. &about=1: their profile, for a contact card
+  app.get("/who", deps.requireSession, guard, async (c: any) => {
+    const session = c.get("session");
+    const ids = String(c.req.query("ids") ?? "").split(",").map((x) => x.trim()).filter((x) => ID_RE.test(x));
+    if (!ids.length || ids.length > 10) return c.json({ error: "bad_request" }, 400);
+    c.header("Cache-Control", "private, no-store");
+    try {
+      return c.json({ who: await whoAre(session, ids, c.req.query("about") === "1") });
     } catch (error) {
       return schoologyFailure(c, error);
     }
