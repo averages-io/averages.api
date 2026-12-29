@@ -1370,7 +1370,7 @@ function gradeExtras(graded: Raw | undefined, assignment: Raw | undefined, src?:
   // the due time is a clock time in the student's Schoology zone (`src`); without one it was read as UTC, as before
   const due = assignment ? (src ? schoologyLocalMs(assignment.due, src) : schoologyTime(assignment.due)) : null;
   if (due) out.due = due;
-  const comment = graded && String(graded.comment_status ?? "1") !== "0" ? clip(toPlainText(graded.comment ?? ""), 400).trim() : "";
+  const comment = graded && String(graded.comment_status ?? "1") !== "0" ? clip(namesToEmoji(toPlainText(graded.comment ?? "")), 400).trim() : "";
   if (comment) out.comment = comment;
   if (graded && num(graded.exception) === 3) out.missing = true;
   // exception 1 = excused (Schoology's grade docs): the teacher let the student off, so it's never overdue

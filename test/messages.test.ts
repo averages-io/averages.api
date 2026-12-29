@@ -137,9 +137,11 @@ check("what Averages sent before, as codes", messageText("I don&#39;t get &quot;
 check("a code someone typed next to an apostrophe stays", messageText("what's &lt; mean"), "what's &lt; mean");
 check("emoji go as names, which Schoology can keep", messageBody("Nice \u{1F604}\u{1F44D}\u{1F3FD} \u{1F1FA}\u{1F1F8} <3"), "Nice :smile::thumbsup_tone3: :flag_us: <3");
 check("and come back as emoji", messageText("Nice :smile::thumbsup_tone3: :flag_us: <3"), "Nice \u{1F604}\u{1F44D}\u{1F3FD} \u{1F1FA}\u{1F1F8} <3");
-check("older emoji go as they are", messageBody("\u2764\ufe0f \u2705"), "\u2764\ufe0f \u2705");
+check("hearts, check marks and the rest of U+2600 to U+27BF go as names too: Schoology takes them out", messageBody("\u2764\ufe0f \u2705 \u2728 \u274c \u2713 I \u2764 it"), ":heart: :white_check_mark: :sparkles: :cross_mark: :heavy_check_mark: I :heart: it");
+check("and come back", messageText(":heart: :white_check_mark: :sparkles:"), "\u2764\ufe0f \u2705 \u2728");
+check("the few old ones it keeps go as they are", messageBody("\u2b50 \u23f0 \u2122 1\ufe0f\u20e3 \u2192"), "\u2b50 \u23f0 \u2122 1\ufe0f\u20e3 \u2192");
 check("times, ratios, web addresses and unknown names stay as typed", messageText("a:b:c 1:100:5 5:30:45 :nope: https://a.co/:smile:/x"), "a:b:c 1:100:5 5:30:45 :nope: https://a.co/:smile:/x");
-check("nothing Schoology would cut the message at is ever sent", /[\u{10000}-\u{10FFFF}]/u.test(messageBody("\u{1F468}\u{1F3FB}\u200d\u{1F680} \u{1FAE9} \u{1D4F1}i \u{1F3FB} \u{10FFFF}")), false);
+check("nothing Schoology would cut the message at is ever sent", /[\u2600-\u27bf\u{10000}-\u{10FFFF}]/u.test(messageBody("\u2620 \u26a7 \u2706 \u{1F468}\u{1F3FB}\u200d\u{1F680} \u{1FAE9} \u{1D4F1}i \u{1F3FB} \u{10FFFF}")), false);
 check("a link stays plain text", messageBody("https://example.com/a?b=1&c=2"), "https://example.com/a?b=1&c=2");
 
 console.log("\nchecking a new message");

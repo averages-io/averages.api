@@ -4,7 +4,7 @@
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
 import { boxesFor, endPass, keepSchoolDates, makePass, makeToolToken, mayUse, noteRead, noteUse, openPass, openToolToken, outputData } from "../src/aiPass.ts";
-import { forgetAllReads, gatedCreds, READS, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
+import { forgetAllReads, freshReads, gatedCreds, READS, schoologyGet, schoologyRequest, type TraceEntry } from "../src/schoology.ts";
 import { traceLines } from "../src/askTools.ts";
 import { cmd, parseLine, readCmd, toolCmd } from "../src/shellCmd.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
@@ -181,6 +181,11 @@ console.log("\nAsk A.I.'s reads are never kept");
     t += 5_000;
     await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
     check("a page's own read is still kept 30 seconds", fetched.length, 3);
+    check("a page opened from a notification (?fresh=1) forgets them", freshReads(page as any, t), true);
+    await schoologyGet("/sections/9001/assignments", page as any, { start: 0, limit: 200, with_attachments: "true" });
+    check("so it reads Schoology again", fetched.length, 4);
+    check("once for all of the page's requests together", freshReads(page as any, t + 500), false);
+    check("and again 2 seconds later", freshReads(page as any, t + 2_000), true);
   } finally { Date.now = realNow; READS.on = was; forgetAllReads(); }
 }
 

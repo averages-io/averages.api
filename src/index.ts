@@ -32,6 +32,7 @@ import {
 } from "./session.ts";
 import { photoAddress } from "./photos.ts";
 import {
+  freshReads,
   downloadAttachment,
   getAssignment,
   getAssignmentsWithAttachments,
@@ -639,6 +640,7 @@ async function requireSession(c: any, next: any) {
     return c.json({ error: "session_expired" }, 401);
   }
   c.set("session", session);
+  if (c.req.method === "GET" && c.req.query("fresh") === "1") freshReads(session);
   noteActive(c, session, !READS.has(c.req.method) && STORES_DATA.test(c.req.path));
   await next();
 }

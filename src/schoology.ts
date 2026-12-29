@@ -105,6 +105,21 @@ export function forgetReads(creds: Credentials): void {
 }
 export function forgetAllReads(): void {
   shared.clear();
+  askedFresh.clear();
+}
+
+/**
+ * `?fresh=1`: the page was opened from a notification, so what it's about is newer than the shared reads. They're
+ * forgotten once for the page's requests together (at most every 2 seconds for a student), not for each of them.
+ */
+const askedFresh = new Map<string, number>();
+export function freshReads(creds: Credentials, now = Date.now()): boolean {
+  const who = whoOf(creds);
+  if (now - (askedFresh.get(who) ?? 0) < 2000) return false;
+  if (askedFresh.size >= READS.max) askedFresh.clear();
+  askedFresh.set(who, now);
+  forgetReads(creds);
+  return true;
 }
 
 /**

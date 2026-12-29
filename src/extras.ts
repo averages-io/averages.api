@@ -1,7 +1,7 @@
 // Per-page extras: what some pages need beyond GET /data/bundle.
 
 import { adaptCourses, adaptSchoologyGradebook, clip, discussionsAsWork, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
-import { emojiToNames } from "./emoji.ts";
+import { emojiToNames, namesToEmoji } from "./emoji.ts";
 import type { GradebookCategory } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
 import { photoAddress, realPhoto } from "./photos.ts";
@@ -395,7 +395,7 @@ export function schoologyEvent(e: Raw, source: string): CalendarEvent | null {
   if (!SCHOOLOGY_ID_RE.test(id)) return null;
   const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(String(e?.start ?? ""));
   if (!m || dayNumber(m[1]) === null) return null;
-  const title = clip(toPlainText(e?.title ?? ""), 200) || "Untitled";
+  const title = clip(namesToEmoji(toPlainText(e?.title ?? "")), 200) || "Untitled";
   const allDay = ["1", "true"].includes(String(e?.all_day ?? "").toLowerCase()) || !m[2];
   let type = SCHOOLOGY_EVENT_TYPE[String(e?.type ?? "").toLowerCase()] ?? "teacher";
   if (type === "assignment") type = itemType(title);
@@ -409,7 +409,7 @@ export function schoologyEvent(e: Raw, source: string): CalendarEvent | null {
     allDay,
     source,
     type,
-    desc: clip(toPlainText(String(e?.description ?? "").slice(0, 4000)), 400),
+    desc: clip(namesToEmoji(toPlainText(String(e?.description ?? "").slice(0, 4000))), 400),
     createdBy: "",
   };
   if (source === "school" && String(e?.realm ?? "").toLowerCase() === "user") event.mine = true;

@@ -1,6 +1,6 @@
 // Emoji in messages and comments. Schoology can't keep them: it takes them out when it saves, so a
 // message that was only an emoji came back blank, on Schoology's own site too. So they're sent as names (":smile:", the
-// ones Discord uses) and turned back into emoji when Averages reads them. ❤️ ✅ ⭐ and other old ones are safe as they are.
+// ones Discord uses) and turned back into emoji when Averages reads them. A few old ones (⭐ ⏰ ™ 1️⃣) are safe as they are.
 // The names: emojibase-data 18 (MIT) for the emoji Twemoji 17 draws, one emoji a line, the name it's sent as first.
 
 let toEmoji: Map<string, string> | null = null;
@@ -18,19 +18,25 @@ function names(): Map<string, string> {
   return toEmoji;
 }
 
-/** The characters Schoology can't keep: everything past U+FFFF, which is most emoji. */
-const BIG = /[\u{10000}-\u{10FFFF}]/u;
+/**
+ * The characters Schoology takes out (checked on a real account, Dec 29, 2026): everything past U+FFFF, which is most
+ * emoji, and U+2600 to U+27BF (❤ ✅ ❌ ✨ ☀ ✓).
+ */
+const GONE = /[\u2600-\u27bf\u{10000}-\u{10FFFF}]/u;
+/** Marks from there that aren't emoji, as the emoji they mean. */
+const MARKS: Record<string, string> = { "✓": "✔", "✗": "❌", "✘": "❌", "☐": "⬜", "♫": "🎵", "♪": "🎵", "★": "⭐", "☆": "⭐" };
 /** One whole emoji: a flag, or a picture with its skin tone and anything joined to it. */
 const ONE = /[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0020}-\u{E007F}]+|\p{Extended_Pictographic}[\ufe0f\u{1F3FB}-\u{1F3FF}]*(?:\u200d\p{Extended_Pictographic}[\ufe0f\u{1F3FB}-\u{1F3FF}]*)*/gu;
 
 /** "Nice 😄" → "Nice :smile:". One without a name goes as its pieces, so the words after it always survive. */
 export function emojiToNames(text: string): string {
-  if (!BIG.test(text)) return text;
+  if (!GONE.test(text)) return text;
   names();
   const named = (e: string) => { const n = toName.get(plain(e)); return n ? `:${n}:` : ""; };
   return text
-    .replace(ONE, (e) => (BIG.test(e) ? named(e) || Array.from(plain(e)).map((c) => (BIG.test(c) ? named(c) : c === "\u200d" ? "" : c)).join("") || "[emoji]" : e))
-    .replace(/[\u{10000}-\u{10FFFF}]/gu, (c) => { const k = c.normalize("NFKC"); return BIG.test(k) ? "" : k; });   // fancy letters to plain ones
+    .replace(/[✓✗✘☐♫♪★☆]/g, (c) => MARKS[c])
+    .replace(ONE, (e) => (GONE.test(e) ? named(e) || Array.from(plain(e)).map((c) => (GONE.test(c) ? named(c) : c === "\u200d" ? "" : c)).join("") || "[emoji]" : e))
+    .replace(/[\u2600-\u27bf\u{10000}-\u{10FFFF}]\ufe0f?/gu, (c) => { const k = c.normalize("NFKC"); return GONE.test(k) ? "" : k; });   // fancy letters to plain ones
 }
 
 /** "Nice :smile:" → "Nice 😄". Web addresses and any ":word:" that isn't an emoji's name stay as they are. */
