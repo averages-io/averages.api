@@ -2,6 +2,7 @@
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { isDemoSession, type SessionData } from "./session.ts";
+import { emojiToNames } from "./emoji.ts";
 import { listOf, schoologyGet, SchoologyError } from "./schoology.ts";
 import { safeTimeZone } from "./timeZone.ts";
 import { cleanDescription, commentText, epochMs, formatWhen, ID_RE, schoologyPostJson } from "./submit.ts";
@@ -79,7 +80,7 @@ export async function getClassComments(creds: SessionData, section: string, assi
 }
 
 export async function postClassComment(creds: SessionData, section: string, assignment: string, text: string, parent: string): Promise<any> {
-  const { json } = await schoologyPostJson(`/sections/${section}/assignments/${assignment}/comments`, creds, { comment: text, ...(parent ? { parent_id: parent } : {}) });
+  const { json } = await schoologyPostJson(`/sections/${section}/assignments/${assignment}/comments`, creds, { comment: emojiToNames(text), ...(parent ? { parent_id: parent } : {}) });
   return json;
 }
 

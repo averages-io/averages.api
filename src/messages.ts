@@ -1,6 +1,7 @@
 // Schoology private messages for the Messages page: the inbox and sent threads, one thread at a time.
 
-import { clip, decodeEntities, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
+import { emojiToNames, namesToEmoji } from "./emoji.ts";
+import { clip, decodeEntities, relativeTime, schoologyTime, toPlainText, typedText } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
 import { getMessages, getSections, listOf, SchoologyError, schoologyGet, schoologyPost, schoologyRequest } from "./schoology.ts";
 import { getAdminEnrollments, schoolEmail, teacherRows } from "./extras.ts";
@@ -224,7 +225,7 @@ export function threadParticipants(rows: Raw[], me: string): string[] {
 /** A thread's subject as plain text (the first message that has one). */
 export function threadSubject(rows: Raw[]): string {
   for (const row of rows) {
-    const subject = clip(toPlainText(row?.subject ?? ""), MAX_SUBJECT);
+    const subject = clip(namesToEmoji(typedText(row?.subject ?? "").replace(/\s+/g, " ").trim()), MAX_SUBJECT);
     if (subject) return subject;
   }
   return "";
@@ -285,38 +286,28 @@ export function findMessageFile(rows: Raw[], fileId: string): { name: string; do
   return null;
 }
 
-export function messageText(html: unknown, max = MAX_MESSAGE): string {
-  const withBreaks = String(html ?? "")
-    .slice(0, 100_000)
-    .replace(/\r\n?/g, "\n")
-    .replace(/<\s*br\b[^<>]*>/gi, "\n")
-    .replace(/<\s*\/\s*(p|div|li|h[1-6]|blockquote)\s*>/gi, "\n")
-    .replace(/<a\b[^<>]*?\bhref\s*=\s*["']([^"'<>]{1,2000})["'][^<>]*>([^<]{0,500})<\s*\/\s*a\s*>/gi, (_m, href: string, label: string) => {
+export function messageText(body: unknown, max = MAX_MESSAGE): string {
+  // a link in HTML keeps its address: "label (address)"
+  const withLinks = String(body ?? "").slice(0, 100_000)
+    .replace(/<a\b[^<>]*?\bhref\s*=\s*["']([^"'<>]{1,2000})["'][^<>]*>([^<]{0,500})<\s*\/\s*a\s*>/gi, (whole, href: string, label: string) => {
       const url = webAddress(decodeEntities(href));
       const text = label.trim();
-      if (!url) return label;
-      if (!text) return url;
-      return decodeEntities(text).replace(/\/$/, "") === url.replace(/\/$/, "") ? label : `${label} (${url})`;
+      const said = !url ? label : !text ? url : decodeEntities(text).replace(/\/$/, "") === url.replace(/\/$/, "") ? label : `${label} (${url})`;
+      return whole.slice(0, whole.indexOf(">") + 1) + said + "</a>";
     });
-  const text = decodeEntities(withBreaks.replace(/<[^<>]*>/g, ""))
+  const text = typedText(withLinks)
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .split("\n")
-    .map((line) => line.replace(/[ \t ]+/g, " ").trim())
+    .map((line) => line.replace(/[ \t\u00a0]+/g, " ").trim())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return clip(text, max);
+  return clip(namesToEmoji(text), max);
 }
 
-/** What the student typed, as the HTML Schoology stores message bodies in: escaped, line breaks kept. */
-export function messageHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-    .replace(/\n/g, "<br />");
+/** What the student typed, as Schoology keeps it: plain text, shown exactly as sent (a code like "&#39;" would show as a code). Emoji go as names (emoji.ts). */
+export function messageBody(text: string): string {
+  return emojiToNames(text);
 }
 
 const TIME_FORMATS = new Map<string, Intl.DateTimeFormat>();
@@ -389,8 +380,8 @@ export function adaptConversations(input: {
     if (at > entry.conv.at) {
       entry.conv.at = at;
       // a message that's only a file has no words: say so, not nothing
-      const files = clip(toPlainText(row?.message ?? ""), 140) ? [] : messageFiles(row);
-      entry.conv.preview = clip(toPlainText(row?.message ?? ""), 140) || (files.length ? clip(`📎 ${files.map((f) => f.name).join(", ")}`, 140) : "");
+      const files = typedText(row?.message ?? "").trim() ? [] : messageFiles(row);
+      entry.conv.preview = clip(namesToEmoji(typedText(row?.message ?? "").replace(/\s+/g, " ").trim()), 140) || (files.length ? clip(`📎 ${files.map((f) => f.name).join(", ")}`, 140) : "");
       entry.conv.time = at ? relativeTime(String(Math.floor(at / 1000)), now) : "";
       entry.latestAuthor = ID_RE.test(author) ? author : entry.latestAuthor;
     }
@@ -646,8 +637,8 @@ export async function sendNewMessage(creds: Credentials & { uid?: string }, inpu
   let answer: Raw | null;
   try {
     answer = await schoologyPost<Raw>("/messages", creds, {
-      subject: input.subject,
-      message: messageHtml(input.message),
+      subject: emojiToNames(input.subject),
+      message: messageBody(input.message),
       recipient_ids: input.recipientIds.join(","),
       ...(input.fileIds && input.fileIds.length ? { "file-attachment": { id: input.fileIds } } : {}),
     });
@@ -678,8 +669,8 @@ export async function sendReply(creds: Credentials, me: string, input: { id: str
   const { can } = await canMessage(creds, recipients);
   if (recipients.every((id) => can[id] === false)) return { ok: false, error: "replies_off" };
   await schoologyPost(`/messages/${input.id}`, creds, {
-    subject: threadSubject(rows) || "No subject",
-    message: messageHtml(input.message),
+    subject: emojiToNames(threadSubject(rows)) || "No subject",
+    message: messageBody(input.message),
     recipient_ids: recipients.join(","),
     ...(input.fileIds && input.fileIds.length ? { "file-attachment": { id: input.fileIds } } : {}),
   });

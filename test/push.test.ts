@@ -292,23 +292,23 @@ section("Privacy: a stored snapshot holds hashes only");
 section("The notification");
 {
   const one = (type: keyof NotifyTypes, count: number) => notificationFor([{ type, count }]);
-  check("grade", one("grades", 1), { title: "Averages", body: "A new grade was posted.", url: "/grades", tag: "averages-grades" });
+  check("grade", one("grades", 1), { title: "Averages", body: "A new grade was posted.", url: "/grades?alert=grades", tag: "averages-grades" });
   check("grades", one("grades", 3)!.body, "3 new grades were posted.");
-  check("assignment", one("assignments", 1), { title: "Averages", body: "A new assignment was posted.", url: "/assignments", tag: "averages-assignments" });
+  check("assignment", one("assignments", 1), { title: "Averages", body: "A new assignment was posted.", url: "/assignments?alert=assignments", tag: "averages-assignments" });
   check("assignments", one("assignments", 2)!.body, "2 new assignments were posted.");
-  check("due", one("due", 1), { title: "Averages", body: "An assignment is due within a day.", url: "/assignments", tag: "averages-due" });
+  check("due", one("due", 1), { title: "Averages", body: "An assignment is due within a day.", url: "/assignments?alert=due", tag: "averages-due" });
   check("due (several)", one("due", 4)!.body, "4 assignments are due within a day.");
-  check("message", one("messages", 1), { title: "Averages", body: "You have a new message.", url: "/messages", tag: "averages-messages" });
+  check("message", one("messages", 1), { title: "Averages", body: "You have a new message.", url: "/messages?alert=messages", tag: "averages-messages" });
   check("messages", one("messages", 2)!.body, "You have 2 new messages.");
-  check("announcement", one("announcements", 1), { title: "Averages", body: "Your teacher posted an update.", url: "/home", tag: "averages-announcements" });
+  check("announcement", one("announcements", 1), { title: "Averages", body: "Your teacher posted an update.", url: "/home?alert=announcements", tag: "averages-announcements" });
   check("announcements", one("announcements", 5)!.body, "5 new class updates were posted.");
-  check("two kinds", notificationFor([{ type: "messages", count: 1 }, { type: "grades", count: 2 }]), { title: "Averages", body: "New grades and messages. Open Averages to see them.", url: "/home", tag: "averages-updates" });
+  check("two kinds", notificationFor([{ type: "messages", count: 1 }, { type: "grades", count: 2 }]), { title: "Averages", body: "New grades and messages. Open Averages to see them.", url: "/home?alert=updates", tag: "averages-updates" });
   check(
     "all kinds",
     notificationFor(NOTIFY_TYPES.map((type) => ({ type, count: 1 })))!.body,
     "New grades, assignments, due date reminders, messages and class updates. Open Averages to see them.",
   );
-  check("assignments and due go to Assignments", notificationFor([{ type: "due", count: 1 }, { type: "assignments", count: 1 }])!.url, "/assignments");
+  check("assignments and due go to Assignments", notificationFor([{ type: "due", count: 1 }, { type: "assignments", count: 1 }])!.url, "/assignments?alert=assignments");
   check("nothing changed: no notification", [notificationFor([]), notificationFor([{ type: "grades", count: 0 }])], [null, null]);
   const everyText = [
     ...NOTIFY_TYPES.flatMap((t) => [one(t, 1)!.body, one(t, 9)!.body]),
@@ -591,7 +591,7 @@ section("PushStore: Schoology checks");
   world.grades = sGrades(sGrade(1, 18), sGrade(2, 19));
   await quiet(() => store.alarm());
   check("a new grade: one notification per browser", world.sent.map((s) => s.endpoint.split("/").pop()).sort(), ["laptop", "phone"]);
-  check("what the phone shows", await lastShown(phone), { title: "Averages", body: "A new grade was posted.", url: "/grades", tag: "averages-grades" });
+  check("what the phone shows", await lastShown(phone), { title: "Averages", body: "A new grade was posted.", url: "/grades?alert=grades", tag: "averages-grades" });
   check("what the laptop shows", (await lastShown(laptop)).body, "A new grade was posted.");
   const h = world.sent[0].headers;
   check("push headers", [h["content-encoding"], h["ttl"], h["urgency"], h["topic"], h["authorization"].startsWith("vapid t=")], ["aes128gcm", "43200", "normal", "averages-grades", true]);
@@ -603,7 +603,7 @@ section("PushStore: Schoology checks");
   check("several kinds: one combined notification", await lastShown(phone), {
     title: "Averages",
     body: "New assignments, due date reminders and messages. Open Averages to see them.",
-    url: "/home",
+    url: "/home?alert=updates",
     tag: "averages-updates",
   });
 
@@ -803,7 +803,7 @@ section("PushStore: the retry queue (2026-10-16)");
   const phoneKey = await endpointKey(phone.subscription.endpoint);
   check("push service down for the phone: one retry queued, the laptop got it", [queued.length, world.sent.length], [1, 2]);
   const q = queued[0];
-  check("the message: store id, endpoint hash, generic text, a minute's wait", [q.body.k, q.body.obj, q.body.ep, q.body.note, q.opts.delaySeconds], ["push", OBJ, phoneKey, { title: "Averages", body: "A new grade was posted.", url: "/grades", tag: "averages-grades" }, 60]);
+  check("the message: store id, endpoint hash, generic text, a minute's wait", [q.body.k, q.body.obj, q.body.ep, q.body.note, q.opts.delaySeconds], ["push", OBJ, phoneKey, { title: "Averages", body: "A new grade was posted.", url: "/grades?alert=grades", tag: "averages-grades" }, 60]);
   check("nothing personal in it (uid, endpoint, keys, creds)", /1001|fcm\.googleapis|fcm\/send|p256dh|consumer|-key-|-secret-/.test(JSON.stringify({ k: q.body.k, obj: q.body.obj, ep: q.body.ep })), false);
   check("a retry isn't a failed check", (storage.data.get("meta") as any).failures ?? 0, 0);
 

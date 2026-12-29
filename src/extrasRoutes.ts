@@ -5,6 +5,10 @@ import { Hono } from "hono";
 import { schoologyZone } from "./sourceZone.ts";
 import { facultyPhotosOn } from "./photos.ts";
 import {
+  addOwnEvents,
+  parseOwnEvents,
+  removeOwnEvents,
+  MAX_ADDED_EVENTS,
   fetchSchoologyClassmates,
   fetchSchoologyEvents,
   fetchSchoologyFolders,
@@ -130,6 +134,33 @@ export function dataExtrasRoutes(deps: ExtrasDeps) {
     if (course !== undefined && !SCHOOLOGY_ID_RE.test(course)) return c.json({ error: "bad_request" }, 400);
     try {
       return c.json(await fetchSchoologyEvents(session.uid, session, range, course ?? null));
+    } catch (error) {
+      return schoologyFailure(c, error);
+    }
+  });
+
+  // Dates from an imported school calendar, put on the student's own Schoology calendar too, and taken off again
+  app.post("/events/mine", deps.requireSession, guard, async (c: any) => {
+    const foreign = deps.fromOurApp(c);
+    if (foreign) return foreign;
+    const session = c.get("session");
+    const events = parseOwnEvents(((await jsonBody(c)) as { events?: unknown } | null)?.events);
+    if (!events) return c.json({ error: "bad_request" }, 400);
+    try {
+      const ids = await addOwnEvents(session.uid, session, events);
+      return ids ? c.json({ ids }) : c.json({ error: "not_allowed" }, 403);
+    } catch (error) {
+      return schoologyFailure(c, error);
+    }
+  });
+  app.post("/events/mine/remove", deps.requireSession, guard, async (c: any) => {
+    const foreign = deps.fromOurApp(c);
+    if (foreign) return foreign;
+    const session = c.get("session");
+    const ids = ((await jsonBody(c)) as { ids?: unknown } | null)?.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_ADDED_EVENTS || !ids.every((id) => SCHOOLOGY_ID_RE.test(String(id)))) return c.json({ error: "bad_request" }, 400);
+    try {
+      return c.json({ removed: await removeOwnEvents(session.uid, session, [...new Set(ids.map(String))]) });
     } catch (error) {
       return schoologyFailure(c, error);
     }

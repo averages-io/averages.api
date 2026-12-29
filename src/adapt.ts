@@ -15,6 +15,7 @@
  * the whole page.
  */
 
+import { namesToEmoji } from "./emoji.ts";
 import { periodNumber, termScope, type Term } from "./terms.ts";
 import { asArray, extOf } from "./util.ts";
 
@@ -884,6 +885,20 @@ export function toPlainText(html: unknown): string {
   return decodeEntities(noTags).replace(/\s+/g, " ").trim();
 }
 
+/**
+ * What someone wrote in a message or its subject, lines kept. Schoology keeps these as plain text and shows
+ * them exactly as typed, so "is a<b and 5>3?" stays whole: "<b and 5>" isn't a tag there. Two kinds do get read as HTML:
+ * one that starts with a tag or has a link in it, and what Averages itself sent before Dec 29, 2026, when it wrote
+ * apostrophes, quotes, & and < as codes (told by having no bare one of those anywhere).
+ */
+export function typedText(body: unknown): string {
+  const text = String(body ?? "").slice(0, 100_000).replace(/\r\n?/g, "\n");
+  const coded = !/[<>"']|&(?!(?:#\d+|#x[0-9a-f]+|[a-z]+);)/i.test(text.replace(/<br ?\/?>/gi, ""));
+  if (!coded && !/^\s*<[a-z][a-z0-9]*\b[^<>]*>/i.test(text) && !/<a\s[^<>]*\bhref\s*=/i.test(text)) return text;
+  const lines = text.replace(/<\s*br\b[^<>]*>/gi, "\n").replace(/<\s*\/\s*(p|div|li|h[1-6]|blockquote)\s*>/gi, "\n");
+  return decodeEntities(lines.replace(/<[^<>]*>/g, ""));
+}
+
 /** HTML entities to characters, exactly one level (see toPlainText). Run only on text whose tags are already gone. */
 export function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
@@ -894,6 +909,14 @@ export function decodeEntities(text: string): string {
     const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
     return Object.prototype.hasOwnProperty.call(named, code.toLowerCase()) ? named[code.toLowerCase()] : whole;
   });
+}
+
+/**
+ * Emoji as HTML codes ("😀" → "&#128512;"), for a written answer, which is a web page: Schoology can't store the
+ * characters themselves (see emoji.ts).
+ */
+export function emojiCodes(html: string): string {
+  return html.replace(/[\u{10000}-\u{10FFFF}]/gu, (ch) => `&#${ch.codePointAt(0)};`);
 }
 
 /** The first `max` characters (never half an emoji). */
@@ -911,9 +934,9 @@ export function adaptMessages(messages: Raw[], names?: Map<string, string>): Raw
     courseId: "",
     // Flattened before truncating, so the 140 characters are visible text and
     // a long opening tag can't use them all up.
-    preview: toPlainText(message?.message ?? message?.subject ?? "").slice(0, 140),
+    preview: clip(namesToEmoji(typedText(message?.message ?? message?.subject ?? "").replace(/\s+/g, " ").trim()), 140),
     time: relativeTime(message?.last_updated ?? message?.created),
-    subject: toPlainText(message?.subject ?? ""),
+    subject: namesToEmoji(typedText(message?.subject ?? "").replace(/\s+/g, " ").trim()),
     unread: String(message?.message_status ?? "").toLowerCase() === "unread",
     id: String(message?.id ?? ""),
     authorId: /^\d{1,20}$/.test(String(message?.author_id ?? "")) ? String(message.author_id) : "",

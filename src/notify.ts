@@ -507,7 +507,10 @@ const NOUN: Record<NotifyType, string> = {
   messages: "messages",
   announcements: "class updates",
 };
-/** Where a click lands (the app's own pages, same origin; the service worker re-checks). */
+/**
+ * Where a click lands (the app's own pages, same origin; the service worker re-checks). `?alert=<type>` makes the page
+ * ask Schoology again instead of showing this tab's copy, and open what's new (averages-fs-data.js).
+ */
 const PAGE: Record<NotifyType, string> = {
   grades: "/grades",
   assignments: "/assignments",
@@ -525,7 +528,7 @@ export function notificationFor(changes: Change[]): NotificationPayload | null {
   if (list.length === 0) return null;
   if (list.length === 1) {
     const { type, count } = list[0];
-    return { title: "Averages", body: ONE[type](Math.floor(count)), url: PAGE[type], tag: `averages-${type}` };
+    return { title: "Averages", body: ONE[type](Math.floor(count)), url: `${PAGE[type]}?alert=${type}`, tag: `averages-${type}` };
   }
   const nouns = list.map((c) => NOUN[c.type]);
   const joined = nouns.length === 2 ? `${nouns[0]} and ${nouns[1]}` : `${nouns.slice(0, -1).join(", ")} and ${nouns[nouns.length - 1]}`;
@@ -533,7 +536,7 @@ export function notificationFor(changes: Change[]): NotificationPayload | null {
   return {
     title: "Averages",
     body: `New ${joined}. Open Averages to see them.`,
-    url: pages.size === 1 ? [...pages][0] : "/home",
+    url: pages.size === 1 ? `${[...pages][0]}?alert=${list[0].type}` : "/home?alert=updates",
     tag: "averages-updates",
   };
 }

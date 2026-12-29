@@ -1,10 +1,11 @@
 // Per-page extras: what some pages need beyond GET /data/bundle.
 
 import { adaptCourses, adaptSchoologyGradebook, clip, discussionsAsWork, relativeTime, schoologyTime, toPlainText } from "./adapt.ts";
+import { emojiToNames } from "./emoji.ts";
 import type { GradebookCategory } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
 import { photoAddress, realPhoto } from "./photos.ts";
-import { getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet } from "./schoology.ts";
+import { getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet, schoologyPost, schoologyRequest } from "./schoology.ts";
 
 type Raw = Record<string, any>;
 
@@ -330,6 +331,8 @@ export interface CalendarEvent {
   points?: number;
   desc: string;
   createdBy: string;
+  /** On the student's own Schoology calendar: they added it, or a calendar import did. */
+  mine?: true;
   assignmentId?: string;
   assignmentTitle?: string;
 }
@@ -409,6 +412,7 @@ export function schoologyEvent(e: Raw, source: string): CalendarEvent | null {
     desc: clip(toPlainText(String(e?.description ?? "").slice(0, 4000)), 400),
     createdBy: "",
   };
+  if (source === "school" && String(e?.realm ?? "").toLowerCase() === "user") event.mine = true;
   if (!allDay) event.time = clock(Number(m[2]), Number(m[3]));
   if (gradable && Number.isFinite(points) && points > 0) event.points = points;
   if (gradable && SCHOOLOGY_ID_RE.test(assignmentId)) {
@@ -499,6 +503,66 @@ export async function fetchSchoologyEvents(uid: string, creds: Credentials, rang
   }
   await runPool(tasks, SCHOOLOGY_CONCURRENCY, (task) => task());
   return adaptSchoologyEvents({ bySection, user, courses, range });
+}
+
+/** The most dates one request adds to the student's Schoology calendar (each is a call to Schoology). */
+export const MAX_ADDED_EVENTS = 30;
+export interface OwnEvent {
+  title: string;
+  desc: string;
+  /** First and last day, "YYYY-MM-DD" (the same day for one day). */
+  start: string;
+  end: string;
+}
+
+/** The dates to add from a request, or null when any of it isn't well formed. */
+export function parseOwnEvents(value: unknown): OwnEvent[] | null {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_ADDED_EVENTS) return null;
+  const out: OwnEvent[] = [];
+  for (const v of value) {
+    const title = typeof v?.title === "string" ? v.title.trim() : "", start = String(v?.start ?? ""), end = String(v?.end ?? start), a = dayNumber(start), b = dayNumber(end);
+    if (!title || title.length > 200 || a === null || b === null || b < a || b - a > 120) return null;
+    out.push({ title, desc: typeof v?.desc === "string" ? v.desc.trim().slice(0, 400) : "", start, end });
+  }
+  return out;
+}
+
+/**
+ * Adds all-day events to the student's own Schoology calendar (POST /users/{uid}/events): each one's id, "" for one
+ * that didn't go in. Null when Schoology doesn't let them add events at all. The app's own saved dates stay the real
+ * copy: a day off is only an event with a name to Schoology.
+ */
+export async function addOwnEvents(uid: string, creds: Credentials, events: OwnEvent[]): Promise<string[] | null> {
+  const ids = events.map(() => "");
+  let no = false;
+  await runPool(events.map((e, i) => async () => {
+    if (no) return;
+    const several = e.end !== e.start;
+    try {
+      const made = await schoologyPost<Raw>(`/users/${uid}/events`, creds, { title: emojiToNames(e.title), description: emojiToNames(e.desc), start: `${e.start} 00:00:00`, has_end: several ? 1 : 0, ...(several ? { end: `${e.end} 00:00:00` } : {}), all_day: 1, type: "event", rsvp: 0, comments_enabled: 0 });
+      const id = String(made?.id ?? "");
+      if (SCHOOLOGY_ID_RE.test(id)) ids[i] = id;
+    } catch (error) {
+      if (refused(error)) no = true;
+      else console.error("own_event_failed", error instanceof SchoologyError ? error.status : "error");
+    }
+  }), 3, (task) => task());
+  return no && ids.every((id) => !id) ? null : ids;
+}
+
+/** Takes events off the student's own Schoology calendar. One already gone counts as removed. */
+export async function removeOwnEvents(uid: string, creds: Credentials, ids: string[]): Promise<number> {
+  let gone = 0;
+  await runPool(ids.map((id) => async () => {
+    try {
+      await schoologyRequest("DELETE", `/users/${uid}/events/${id}`, creds);
+      gone++;
+    } catch (error) {
+      if (error instanceof SchoologyError && error.status === 404) gone++;
+      else console.error("own_event_remove_failed", error instanceof SchoologyError ? error.status : "error");
+    }
+  }), 3, (task) => task());
+  return gone;
 }
 
 /* ── Folders ───────────────────────────────────────────────────────────── */

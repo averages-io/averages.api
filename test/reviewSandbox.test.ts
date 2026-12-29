@@ -64,7 +64,7 @@ type Init = { method?: string; cookie?: string; json?: unknown; body?: BodyInit;
 async function call(path: string, init: Init = {}) {
   const headers = new Headers(init.headers);
   headers.set("CF-Connecting-IP", "203.0.113.9");
-  headers.set("Origin", "https://app.averages.io");
+  if (!headers.has("Origin")) headers.set("Origin", "https://app.averages.io");
   if (init.cookie) headers.set("Cookie", init.cookie);
   let body = init.body;
   if (init.json !== undefined) {
@@ -261,6 +261,18 @@ console.log("\nper-page extras");
   check("the range is respected", narrow.data.EVENTS.map((e: any) => e.title), ["Unit 2 Quiz"]);
   const one = await call(`/data/events?start=${zoneDay(-7)}&end=${zoneDay(30)}&course=${CHEM}`, { cookie });
   check("one class's calendar", [...new Set(one.data.EVENTS.map((e: any) => e.source))], [CHEM]);
+  check("the school's events aren't the student's own", [school.mine, quiz.mine], [undefined, undefined]);
+  // an imported school calendar, on the student's own Schoology calendar too
+  const add = await call("/data/events/mine", { cookie, json: { events: [{ title: "Winter Recess \u2744\ufe0f\u{1F384}", start: zoneDay(3), end: zoneDay(9) }, { title: "End of quarter", start: zoneDay(12) }] } });
+  check("dates added: an id each", [add.res.status, add.data.ids.length, add.data.ids.every((id: string) => /^\d+$/.test(id))], [200, 2, true]);
+  const now2 = await call(`/data/events?start=${zoneDay(-7)}&end=${zoneDay(30)}`, { cookie });
+  check("they come back as the student's own", now2.data.EVENTS.filter((e: any) => e.mine).map((e: any) => [e.date, e.allDay, e.source]), [[zoneDay(3), true, "school"], [zoneDay(12), true, "school"]]);
+  const gone = await call("/data/events/mine/remove", { cookie, json: { ids: [add.data.ids[0], "7999999999"] } });
+  check("removed; one that's already gone is fine", [gone.res.status, gone.data.removed], [200, 2]);
+  check("only that one", (await call(`/data/events?start=${zoneDay(-7)}&end=${zoneDay(30)}`, { cookie })).data.EVENTS.filter((e: any) => e.mine).length, 1);
+  for (const [n, events] of [["no title", [{ start: zoneDay(1) }]], ["a bad day", [{ title: "x", start: "2026-13-40" }]], ["ending before it starts", [{ title: "x", start: zoneDay(5), end: zoneDay(1) }]], ["too many", Array.from({ length: 31 }, () => ({ title: "x", start: zoneDay(1) }))], ["none", []]] as const)
+    check(`not added: ${n}`, (await call("/data/events/mine", { cookie, json: { events } })).res.status, 400);
+  check("another site can't add one", (await call("/data/events/mine", { cookie, json: { events: [{ title: "x", start: zoneDay(1) }] }, headers: { Origin: "https://evil.example" } })).res.status >= 400, true);
 }
 {
   const { res, data } = await call(`/data/folders?course=${CHEM}`, { cookie });

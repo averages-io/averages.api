@@ -72,6 +72,9 @@ const state = {
   classComments: [] as { section: string; assignment: string; id: number; comment: string; parent: string; created: number }[],
   /** Turned-in revisions, oldest first. */
   revisions: [] as { section: string; assignment: string; raw: Raw }[],
+  /** Events the reviewer put on their own calendar (an imported school calendar), oldest first. */
+  events: [] as Raw[],
+  nextEvent: 7990000100,
   nextThread: 7800000100,
   nextFile: 7900000100,
   nextRevision: 7950000100,
@@ -89,6 +92,7 @@ export function resetSandbox(): void {
   state.read.clear();
   state.uploads.clear();
   state.revisions = [];
+  state.events = [];
   state.comments = [];
   state.classComments = [];
 }
@@ -660,6 +664,7 @@ function get(path: string[], url: URL, now: number): Response {
     if (sub === "events") {
       const events = [
         ...SCHOOL_EVENTS.map((e) => ({ id: e.id, title: e.title, description: e.description, start: wall(e.start, now), has_end: 0, all_day: e.allDay ? 1 : 0, type: "event", realm: "school", school_id: SCHOOL_ID })),
+        ...state.events,
         ...SECTIONS.flatMap((s) => sectionEvents(s, now)),
       ].filter((e) => inRange(e.start, url));
       return json(200, { event: events, total: events.length });
@@ -766,6 +771,13 @@ function get(path: string[], url: URL, now: number): Response {
 
 function post(path: string[], body: unknown, now: number): Response {
   const parsed = bodyJson(body);
+  if (path[0] === "users" && path[1] === REVIEW_UID && path[2] === "events" && path.length === 3) {
+    if (!parsed || typeof parsed.title !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(parsed.start))) return json(400, { error: "Title and start required" });
+    const event = { ...parsed, id: String(state.nextEvent++), realm: "user", user_id: REVIEW_UID };
+    state.events.push(event);
+    if (state.events.length > 200) state.events.shift();
+    return json(201, event);
+  }
   if (path[0] === "messages" && (path.length === 1 || (path.length === 2 && /^\d+$/.test(path[1])))) return sendMessage(path, parsed, now);
   if (path[0] === "upload" && path.length === 1) return startUpload(parsed, now);
   if (path[0] === "sections" && path[1] === "accesscode" && path.length === 2) {
@@ -834,6 +846,12 @@ export async function sandboxFetch(method: string, url: string, body?: unknown):
         if (path[0] === "upload" && path[1] === "sandbox" && path.length === 3) return putUpload(path[2], body);
         if (path[0] === "messages" && path[1] === "inbox" && path.length === 3) return putStatus(path[2], body, now);
         return notFound();
+      case "DELETE": {
+        const at = path[0] === "users" && path[1] === REVIEW_UID && path[2] === "events" && path.length === 4 ? state.events.findIndex((e) => e.id === path[3]) : -1;
+        if (at < 0) return path[2] === "events" ? notFound() : json(405, { error: "Method not allowed" });
+        state.events.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
       default:
         return json(405, { error: "Method not allowed" });
     }

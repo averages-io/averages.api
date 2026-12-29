@@ -7,7 +7,7 @@ import {
   adaptThread,
   formatMessageTime,
   MAX_MESSAGE,
-  messageHtml,
+  messageBody,
   messageText,
   findMessageFile,
   messageFiles,
@@ -131,8 +131,16 @@ console.log("\nmessage text both ways");
 check("tags out, entities one level, lines kept", messageText("<div>Hi &amp; bye</div><div>&amp;lt;b&amp;gt;</div><script>x</script>"), "Hi & bye\n&lt;b&gt;\nx");
 check("blank lines collapse to one", messageText("a<br><br><br><br>b"), "a\n\nb");
 check("capped", messageText("x".repeat(MAX_MESSAGE + 50)).length, MAX_MESSAGE);
-check("what the student types is escaped, line breaks kept", messageHtml('Hi <b>Mr.</b> "Cho" & co\nThanks'), "Hi &lt;b&gt;Mr.&lt;/b&gt; &quot;Cho&quot; &amp; co<br />Thanks");
-check("a link stays plain text", messageHtml("https://example.com/a?b=1&c=2"), "https://example.com/a?b=1&amp;c=2");
+check("what the student types goes exactly as typed: Schoology shows it as is", messageBody('I don\'t get <b>"part b"</b> & c, is 3 < 5?\nThanks'), 'I don\'t get <b>"part b"</b> & c, is 3 < 5?\nThanks');
+check("and reads back the same", messageText('I don\'t get "part b" & c, is a<b and 5>3?\nWhat does <div> do?'), 'I don\'t get "part b" & c, is a<b and 5>3?\nWhat does <div> do?');
+check("what Averages sent before, as codes", messageText("I don&#39;t get &quot;part b&quot; &amp; c, is 3 &lt; 5?<br />What does &lt;div&gt; do?"), 'I don\'t get "part b" & c, is 3 < 5?\nWhat does <div> do?');
+check("a code someone typed next to an apostrophe stays", messageText("what's &lt; mean"), "what's &lt; mean");
+check("emoji go as names, which Schoology can keep", messageBody("Nice \u{1F604}\u{1F44D}\u{1F3FD} \u{1F1FA}\u{1F1F8} <3"), "Nice :smile::thumbsup_tone3: :flag_us: <3");
+check("and come back as emoji", messageText("Nice :smile::thumbsup_tone3: :flag_us: <3"), "Nice \u{1F604}\u{1F44D}\u{1F3FD} \u{1F1FA}\u{1F1F8} <3");
+check("older emoji go as they are", messageBody("\u2764\ufe0f \u2705"), "\u2764\ufe0f \u2705");
+check("times, ratios, web addresses and unknown names stay as typed", messageText("a:b:c 1:100:5 5:30:45 :nope: https://a.co/:smile:/x"), "a:b:c 1:100:5 5:30:45 :nope: https://a.co/:smile:/x");
+check("nothing Schoology would cut the message at is ever sent", /[\u{10000}-\u{10FFFF}]/u.test(messageBody("\u{1F468}\u{1F3FB}\u200d\u{1F680} \u{1FAE9} \u{1D4F1}i \u{1F3FB} \u{10FFFF}")), false);
+check("a link stays plain text", messageBody("https://example.com/a?b=1&c=2"), "https://example.com/a?b=1&c=2");
 
 console.log("\nchecking a new message");
 {

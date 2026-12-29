@@ -471,7 +471,7 @@ resetRateLimits();
   freshCalls();
   const sent = await call("/messages", { method: "POST", cookie: schoologySession, json: { recipientIds: ["5001"], subject: "Lab", message: "Hi <b>there</b>\nThanks" } });
   check("sent", [sent.status, await json(sent)], [200, { ok: true, id: "120" }]);
-  check("Schoology got the subject, escaped text and the ids", world.posted, [{ path: "/messages", body: { subject: "Lab", message: "Hi &lt;b&gt;there&lt;/b&gt;<br />Thanks", recipient_ids: "5001" } }]);
+  check("Schoology got the subject, the text as typed and the ids", world.posted, [{ path: "/messages", body: { subject: "Lab", message: "Hi <b>there</b>\nThanks", recipient_ids: "5001" } }]);
   const post = calls.find((x) => x.method === "POST")!;
   check("a JSON POST", [post.contentType, post.url], ["application/json", "https://api.schoology.com/v1/messages"]);
   // The OAuth signature covers method, URL and query only (not a JSON body); recompute it.

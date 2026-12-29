@@ -3,7 +3,8 @@
 import { buildAuthHeader, type Credentials } from "./oauth.ts";
 import { forgetReads, isSchoologyApiUrl, listOf, schoologyGet, SchoologyError, SCHOOLOGY_BASE, UPSTREAM_TIMEOUT_MS } from "./schoology.ts";
 import { isSandboxCreds, sandboxFetch } from "./reviewSandbox.ts";
-import { findAttachment, isOutsideTool, toPlainText } from "./adapt.ts";
+import { emojiToNames, namesToEmoji } from "./emoji.ts";
+import { emojiCodes, findAttachment, isOutsideTool, toPlainText } from "./adapt.ts";
 import { openValue, sealValue } from "./session.ts";
 import { extOf } from "./util.ts";
 
@@ -276,7 +277,7 @@ export function cleanDescription(value: unknown): string | null {
  * in, the description isn't", never as a failed turn-in.
  */
 export async function commentOnSubmission(creds: Credentials, section: string, assignment: string, uid: string, text: string): Promise<any> {
-  const { json } = await schoologyPostJson(`/sections/${section}/submissions/${assignment}/${uid}/comments`, creds, { comment: text });
+  const { json } = await schoologyPostJson(`/sections/${section}/submissions/${assignment}/${uid}/comments`, creds, { comment: emojiToNames(text) });
   return json;
 }
 
@@ -306,7 +307,7 @@ export interface SubmissionComment {
 /** A comment as plain text with its line breaks kept (Schoology may send plain text or a little HTML). */
 export function commentText(value: unknown): string {
   const html = String(value ?? "").slice(0, 100_000).replace(/\r\n?/g, "\n").replace(/<\s*(br|\/p|\/div|\/li)\b[^<>]*>/gi, "\n");
-  return decodeEntities(html.replace(/<[^<>]*>/g, ""))
+  return namesToEmoji(decodeEntities(html.replace(/<[^<>]*>/g, "")))
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
     .split("\n").map((l) => l.replace(/\s+/g, " ").trim()).join("\n")
     .replace(/\n{3,}/g, "\n\n").trim();
@@ -351,7 +352,7 @@ export async function attachFiles(creds: Credentials, section: string, assignmen
 /** A text answer, already cleaned. Never a draft: this is turning it in. */
 export async function submitText(creds: Credentials, section: string, assignment: string, html: string): Promise<any> {
   const { json } = await schoologyPostJson(`/sections/${section}/submissions/${assignment}/create`, creds, {
-    body: html,
+    body: emojiCodes(html),
     draft: 0,
   });
   return json;
