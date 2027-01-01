@@ -55,7 +55,7 @@ full list is on the [Your data](https://averages.io/your-data) page.
 
 ## Security
 
-- **Sessions** are sealed (AES-GCM) in an httpOnly, Secure cookie that lasts 15 days.
+- **Sessions** are sealed (AES-GCM) in an httpOnly, Secure cookie that lasts 15 days, or 30 when the student ticks "Stay signed in for 30 days".
   The Worker keeps no copy.
 - **CORS** allows only `app.averages.io` and `averages.io`. Requests that change
   something must be JSON from one of them. Blueprints (`blueprints.averages.app`) can call

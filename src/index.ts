@@ -25,6 +25,7 @@ import {
   SESSION_COOKIE,
   OLD_SESSION_COOKIES,
   resealSession,
+  sessionTtl,
   sessionCookies,
   clearSessionCookies,
   profileChecked,
@@ -219,7 +220,7 @@ type Bindings = {
   /**
    * The secret before the last change: sessions sealed with it still open, and are sealed again with
    * SESSION_SECRET on their next request, so changing the secret doesn't sign everyone out. Canva / Google Drive /
-   * OneDrive sign-ins stored with it still open too. Remove it once 15 days have passed.
+   * OneDrive sign-ins stored with it still open too. Remove it once 30 days have passed.
    *   npx wrangler secret put SESSION_SECRET_PREVIOUS   (the old value)   then   npx wrangler secret put SESSION_SECRET
    */
   SESSION_SECRET_PREVIOUS?: string;
@@ -558,7 +559,7 @@ app.use("*", async (c, next) => {
   // Opened with the previous secret: the same session (same end), sealed with the current one.
   const moved = reseal.get(c.req.raw);
   if (moved && !(c.res.headers.get("Set-Cookie") ?? "").includes(`${SESSION_COOKIE}=`)) {
-    try { c.res.headers.append("Set-Cookie", sessionCookie(await resealSession(moved, c.env.SESSION_SECRET))); } catch { /* next request */ }
+    try { c.res.headers.append("Set-Cookie", sessionCookie(await resealSession(moved, c.env.SESSION_SECRET), sessionTtl(moved))); } catch { /* next request */ }
   }
 });
 
@@ -619,8 +620,8 @@ app.use("*", async (c, next) => {
 });
 
 /** A new session on this browser: the __Host- token, the front door's hint, and any old-name cookie gone. */
-function setSession(c: any, token: string): void {
-  for (const h of sessionCookies(token, COOKIE_DOMAIN)) c.header("Set-Cookie", h, { append: true });
+function setSession(c: any, token: string, ttl?: number): void {
+  for (const h of sessionCookies(token, COOKIE_DOMAIN, ttl)) c.header("Set-Cookie", h, { append: true });
 }
 /** The session ended here: every cookie that could carry it, and the hint. */
 function endSession(c: any): void {
@@ -943,7 +944,8 @@ async function toSchoology(c: any, consumer: Consumer, domain: string, launchedA
   try {
     const req = await requestToken(consumer, sandbox ? (url) => sandboxTokens(url) : undefined);
     const secure = !isLocalRequest(c.req.url);
-    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13: c.req.query("under13") === "1", ...(launchedAs ? { l: launchedAs } : {}), ...(admin ? { a: admin } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
+    const u13 = c.req.query("under13") === "1";
+    const sealed = await sealValue({ t: req.token, s: req.secret, d: domain, u13, ...(!u13 && c.req.query("stay") === "30" ? { lg: true } : {}), ...(launchedAs ? { l: launchedAs } : {}), ...(admin ? { a: admin } : {}) }, c.env.SESSION_SECRET, OAUTH_PURPOSE, OAUTH_TTL_SECONDS);
     c.header("Set-Cookie", pendingCookie(sealed, secure));
     c.header("Cache-Control", "no-store");
     const callback = sandbox ? `${new URL(c.req.url).origin}/auth/schoology/callback` : `${appOrigin(c.req.url)}/auth/schoology/callback`;
@@ -1104,8 +1106,9 @@ app.get("/auth/schoology/callback", async (c) => {
     const si = schoolIdsOf(me);
     // on the website, only the Averages.io school and the reviewers: anyone else opens it from their own Schoology
     if (!sandbox && !pending.l && !websiteSchool(pending.d, si, averagesSchoolIds(c.env as any), c.env)) return c.redirect(schoologyHome(pending.d), 302);
-    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...(si.length ? { si } : {}), ...(pending.l ? { la: true as const } : {}), ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
-    setSession(c, session);
+    const long = pending.lg === true && !pending.u13 ? { lg: true as const } : {};
+    const session = await sealSession({ ...creds, uid, p, sd: pending.d, ...long, ...(si.length ? { si } : {}), ...(pending.l ? { la: true as const } : {}), ...(pending.u13 ? { inc: true as const } : {}) }, c.env.SESSION_SECRET);
+    setSession(c, session, sessionTtl(long));
     if (pending.l) c.header("Set-Cookie", launchCookie("", secure), { append: true });
     console.log(JSON.stringify({ event: "schoology_signin_ok", ...(pending.l ? { launch: true } : {}) }));
     return c.redirect(`${appOrigin(c.req.url)}/?signin=schoology#schoology`, 302);

@@ -5,6 +5,8 @@ import type { Credentials } from "./oauth.ts";
 import { photoAddress, realPhoto } from "./photos.ts";
 
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 15; // 15 days
+/** "Stay signed in for 30 days", ticked on the sign-in page. */
+export const LONG_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
 /** Sessions sealed while sign-ins lasted 30 days carry no `v`. */
 const OLD_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
 /** Stamped on every session sealed since the change to 15 days. */
@@ -18,6 +20,8 @@ export interface SessionData extends Credentials {
   /** 2 = sealed with the 15-day lifetime. Missing on older (30-day) sessions. */
   v?: number;
   inc?: true;
+  /** Signed in for 30 days rather than 15. */
+  lg?: true;
   /** The school's Schoology address signed in through (Sign in with Schoology only). */
   sd?: string;
   /**
@@ -146,11 +150,13 @@ async function aesKey(secret: string): Promise<CryptoKey> {
   ]);
 }
 
+export const sessionTtl = (session: { lg?: unknown }): number => (session.lg === true ? LONG_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS);
+
 export async function sealSession(
   data: Omit<SessionData, "exp">,
   secret: string
 ): Promise<string> {
-  return seal({ ...data, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS, v: SESSION_VERSION } as SessionData, secret);
+  return seal({ ...data, exp: Math.floor(Date.now() / 1000) + sessionTtl(data), v: SESSION_VERSION } as SessionData, secret);
 }
 
 async function seal(payload: SessionData, secret: string): Promise<string> {
@@ -168,9 +174,9 @@ async function purposeKey(secret: string, purpose: string): Promise<CryptoKey> {
   return aesKey(`${purpose}\u0000${secret}`);
 }
 
-/** When this session was signed in (unix seconds): its end, less the 15 days every session lasts. */
-export function sessionIssuedAt(session: { exp: number }): number {
-  return session.exp - SESSION_TTL_SECONDS;
+/** When this session was signed in (unix seconds): its end, less how long it lasts. */
+export function sessionIssuedAt(session: { exp: number; lg?: unknown }): number {
+  return session.exp - sessionTtl(session);
 }
 
 /**
@@ -286,15 +292,15 @@ export function sessionToken(header: string | null): string | null {
 }
 
 /** The Set-Cookie headers for a new session: the token (this host only) and the signed-in hint (all averages.io). */
-export function sessionCookies(token: string, domain: string): string[] {
+export function sessionCookies(token: string, domain: string, ttl: number = SESSION_TTL_SECONDS): string[] {
   return [
-    sessionCookie(token),
-    [`${SIGNED_IN_COOKIE}=1`, "Path=/", `Domain=${domain}`, "HttpOnly", "Secure", "SameSite=Lax", `Max-Age=${SESSION_TTL_SECONDS}`].join("; "),
+    sessionCookie(token, ttl),
+    [`${SIGNED_IN_COOKIE}=1`, "Path=/", `Domain=${domain}`, "HttpOnly", "Secure", "SameSite=Lax", `Max-Age=${ttl}`].join("; "),
     ...OLD_SESSION_COOKIES.map((name) => clearSessionCookie(domain, name)),
   ];
 }
 
-export function sessionCookie(token: string): string {
+export function sessionCookie(token: string, ttl: number = SESSION_TTL_SECONDS): string {
   return [
     `${SESSION_COOKIE}=${token}`,
     "Path=/",
@@ -303,7 +309,7 @@ export function sessionCookie(token: string): string {
     // Lax works because app.averages.io and api.averages.io share the
     // averages.io registrable domain, so this is same-site, not cross-site.
     "SameSite=Lax",
-    `Max-Age=${SESSION_TTL_SECONDS}`,
+    `Max-Age=${ttl}`,
   ].join("; ");
 }
 

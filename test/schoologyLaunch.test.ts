@@ -112,6 +112,20 @@ me = { uid: 4001, name_display: "Sam Rivera", school_id: 555 };
   check("under 13: Incognito", (await openSession(got(await go("/auth/schoology/callback?oauth_token=REQ1", { cookie: p }), SESSION_COOKIE), SECRET))?.inc, true);
 }
 {
+  const days = async (query: string) => {
+    const c = `${LAUNCH_COOKIE}=${got(await open(N.schoologyLib), LAUNCH_COOKIE)}`;
+    const p = `${OAUTH_COOKIE}=${got(await go("/auth/schoology/continue?" + query, { cookie: c }), OAUTH_COOKIE)}`;
+    const r = await go("/auth/schoology/callback?oauth_token=REQ1", { cookie: p });
+    const s = await openSession(got(r, SESSION_COOKIE), SECRET);
+    const kept = [SESSION_COOKIE, "averages_signed_in"].map((n) => Number(/Max-Age=(\d+)/.exec(cookies(r).find((x) => x.startsWith(n + "=") && !x.startsWith(n + "=;")) ?? "")?.[1]) / 86400);
+    return [Math.round((s!.exp - NOW / 1000) / 86400), ...kept, s?.inc ?? null];
+  };
+  check("Stay signed in for 30 days: the session and both cookies", await days("under13=0&stay=30"), [30, 30, 30, null]);
+  check("not ticked: 15", await days("under13=0"), [15, 15, 15, null]);
+  check("any other number: 15", [await days("under13=0&stay=365"), await days("under13=0&stay=")], [[15, 15, 15, null], [15, 15, 15, null]]);
+  check("under 13 never gets 30", await days("under13=1&stay=30"), [15, 15, 15, true]);
+}
+{
   const c1 = `${LAUNCH_COOKIE}=${got(await open(N.schoologyLib), LAUNCH_COOKIE)}`, back: (string | null)[] = [];
   for (const [step, cookie] of [["users/me", c1], ["access_token", c1]]) {
     const p = `${OAUTH_COOKIE}=${got(await go("/auth/schoology/continue", { cookie }), OAUTH_COOKIE)}`;

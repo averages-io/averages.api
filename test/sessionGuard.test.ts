@@ -1,7 +1,7 @@
 // "Sign out everywhere" and changing SESSION_SECRET without signing everyone out.
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/sessionGuard.test.ts
 import app from "../src/index.ts";
-import { openSession, sealSession, SESSION_COOKIE, SESSION_TTL_SECONDS, sessionIssuedAt, DEMO_UID } from "../src/session.ts";
+import { LONG_SESSION_TTL_SECONDS, openSession, sealSession, SESSION_COOKIE, SESSION_TTL_SECONDS, sessionIssuedAt, DEMO_UID } from "../src/session.ts";
 import { forgetGuards, sessionEnded } from "../src/sessionGuard.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
 
@@ -72,6 +72,21 @@ console.log("\nsign out everywhere");
   check("another Worker copy (nothing remembered) asks the store: still signed out", (await call("GET", "/auth/me", { token: phone })).status, 401);
 }
 
+console.log("\nsigned in for 30 days");
+{
+  forgetGuards();
+  const long = (uid: string, secret = SECRET) => sealSession({ token: "acc-token", tokenSecret: "acc-secret", key: "ck", secret: "cs", uid, lg: true } as any, secret);
+  const DAY = 86400_000, t = await long("3030"), short = await live("3131");
+  check("its start is right", Math.abs(sessionIssuedAt((await openSession(t, SECRET))!) - Math.floor(Date.now() / 1000)) <= 1, true);
+  check("day 16 and 29: still in; day 31: out", [await later(16 * DAY, () => openSession(t, SECRET)) !== null, await later(29 * DAY, () => openSession(t, SECRET)) !== null, await later(31 * DAY, () => openSession(t, SECRET))], [true, true, null]);
+  check("a 15-day one is out on day 16", await later(16 * DAY, () => openSession(short, SECRET)), null);
+  await call("POST", "/auth/signout-everywhere", { token: await live("3030"), origin: APP });
+  check("Sign out everywhere ends it, right away and on day 20", [(await call("GET", "/auth/me", { token: t })).status, await later(20 * DAY, async () => { forgetGuards(); return (await call("GET", "/auth/me", { token: t })).status; })], [401, 401]);
+  forgetGuards();
+  const moved = setCookies(await call("GET", "/auth/me", { token: await long("3232", OLD), env: { SESSION_SECRET_PREVIOUS: OLD } })).find((x) => x.startsWith(`${SESSION_COOKIE}=`) && !x.startsWith(`${SESSION_COOKIE}=;`)) ?? "";
+  check("moved to a new secret: still 30", [/Max-Age=2592000/.test(moved), (await openSession(moved.split(";")[0].slice(SESSION_COOKIE.length + 1), SECRET))?.lg], [true, true]);
+}
+
 console.log("\nwhen the store can't answer");
 {
   forgetGuards();
@@ -93,8 +108,8 @@ console.log("\nnot for the shared accounts, nor without the store");
 console.log("\nthe store lives as long as a session can");
 {
   const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("../src/sessionGuard.ts", import.meta.url), "utf8"));
-  check("deletes itself 15 days (and an hour) after", /setAlarm\(Date\.now\(\) \+ \(SESSION_TTL_SECONDS \+ 3600\) \* 1000\)/.test(src) && /deleteAll\(\)/.test(src), true);
-  check("15 days", SESSION_TTL_SECONDS, 15 * 86400);
+  check("deletes itself 30 days (and an hour) after", /setAlarm\(Date\.now\(\) \+ \(LONG_SESSION_TTL_SECONDS \+ 3600\) \* 1000\)/.test(src) && /deleteAll\(\)/.test(src), true);
+  check("15 days, or 30", [SESSION_TTL_SECONDS, LONG_SESSION_TTL_SECONDS], [15 * 86400, 30 * 86400]);
   const s = await openSession(await live("9"), SECRET);
   check("a guard set before this sign-in doesn't end it", await sessionEnded(s!, () => ({ endedAt: async () => sessionIssuedAt(s!) - 5, endAll: async () => {} })), false);
 }

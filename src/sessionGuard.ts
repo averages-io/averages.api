@@ -1,10 +1,10 @@
 // "Sign out everywhere". Sessions are sealed cookies with nothing on the server, so on
-// their own they can't be ended early: a copied cookie kept working for its 15 days. One small Durable Object per
+// their own they can't be ended early: a copied cookie kept working until it ran out. One small Durable Object per
 // student now holds a single time, "every sign-in before this has ended", set by POST /auth/signout-everywhere.
-// It holds nothing else, and deletes itself once no session from before that time can still be alive (15 days).
+// It holds nothing else, and deletes itself once no session from before that time can still be alive (30 days).
 
 import { DurableObject } from "cloudflare:workers";
-import { SESSION_TTL_SECONDS, sessionIssuedAt, type SessionData } from "./session.ts";
+import { LONG_SESSION_TTL_SECONDS, sessionIssuedAt, type SessionData } from "./session.ts";
 
 export class SessionGuard extends DurableObject {
   /** Unix seconds: sign-ins at or before this have ended (0: none). */
@@ -15,7 +15,7 @@ export class SessionGuard extends DurableObject {
   async endAll(at: number): Promise<void> {
     await this.ctx.storage.put("t", at);
     // gone when the last session it could stop would have run out anyway
-    await this.ctx.storage.setAlarm(Date.now() + (SESSION_TTL_SECONDS + 3600) * 1000);
+    await this.ctx.storage.setAlarm(Date.now() + (LONG_SESSION_TTL_SECONDS + 3600) * 1000);
   }
 
   async alarm(): Promise<void> {

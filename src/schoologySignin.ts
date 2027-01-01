@@ -119,6 +119,7 @@ export interface PendingSignIn {
   s: string; // request token secret
   d: string; // school domain
   u13: boolean; // under 13: Incognito only
+  lg?: true; // stay signed in for 30 days
   l?: string; // opened from inside Schoology: the student's id in its note, who has to be the one who signs in
   a?: { n: string; t: string; r: string; k: string }; // the admin panel (src/adminSession.ts): what the note said, and the tab's fingerprint
 }
