@@ -10,7 +10,7 @@ type Raw = Record<string, any>;
 
 export const MAX_SUBJECT = 200;
 export const MAX_MESSAGE = 10000;
-export const MAX_RECIPIENTS = 20;
+export const MAX_RECIPIENTS = 100;
 export const MAX_CONVERSATIONS = 50;
 /** Most participants a reply goes to (Schoology's own thread; a sanity cap, not a policy). */
 export const MAX_REPLY_RECIPIENTS = 100;
@@ -89,11 +89,11 @@ export async function searchPeople(creds: Credentials & { uid?: string }, query:
 
 /**
  * Whether this student may message each person, by Schoology's own answer: GET /users/{id} carries send_message
- * (1 or 0) for whoever asks. null when Schoology didn't say. Up to 25 people, ids digits only. Plus their school
+ * (1 or 0) for whoever asks. null when Schoology didn't say. Up to 100 people, ids digits only. Plus their school
  * email when Schoology shows it.
  */
 export async function canMessage(creds: Credentials, ids: string[]): Promise<{ can: Record<string, boolean | null>; email: Record<string, string> }> {
-  const list = [...new Set(ids.map(String).filter((id) => ID_RE.test(id)))].slice(0, 25);
+  const list = [...new Set(ids.map(String).filter((id) => ID_RE.test(id)))].slice(0, MAX_RECIPIENTS);
   const can: Record<string, boolean | null> = {}, email: Record<string, string> = {};
   await Promise.all(list.map(async (id) => {
     const u: any = await schoologyGet(`/users/${id}`, creds).catch(() => null);
@@ -566,7 +566,7 @@ function parseText(value: unknown): Parsed<{ message: string }> {
 
 /**
  * POST /messages's body: `{ recipientIds: ["123"], subject, message }`.
- * 1 to 20 recipients, ids digits only (the student's own id is dropped),
+ * 1 to 100 recipients (a whole class), ids digits only (the student's own id is dropped),
  * a subject of 1 to 200 characters and a message of up to 10000.
  */
 export function parseNewMessage(body: unknown, me: string): Parsed<{ recipientIds: string[]; subject: string; message: string; fileIds: string[] }> {
@@ -621,9 +621,9 @@ async function allowedRecipients(creds: Credentials & { uid?: string }, wanted: 
     const rows = await getAdminEnrollments(id, creds).catch(() => []);
     for (const t of teacherRows(rows, creds.uid!)) allowed.add(t.id);
   }));
-  // someone they found with Add contacts: Schoology still shows them their profile (GET /users/{id}); Schoology has
+  // classmates, and someone they found with Add contacts: Schoology shows them their profile (GET /users/{id}); Schoology has
   // the last word on the send itself
-  const rest = wanted.filter((id) => !allowed.has(id) && ID_RE.test(id)).slice(0, 5);
+  const rest = wanted.filter((id) => !allowed.has(id) && ID_RE.test(id)).slice(0, MAX_RECIPIENTS);
   await Promise.all(rest.map(async (id) => {
     const u: any = await schoologyGet(`/users/${id}`, creds).catch(() => null);
     if (u && String(u.uid ?? u.id ?? "") === id) allowed.add(id);

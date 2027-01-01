@@ -157,7 +157,7 @@ console.log("\ndelete your account: everything, or it says so");
   check("librarian yes", r.data.can?.["8300000001"], true);
   check("not a person here: unknown", r.data.can?.["123"] ?? null, null);
   check("no ids", (await call("/messages/can?ids=")).res.status, 400);
-  check("too many", (await call("/messages/can?ids=" + Array.from({ length: 26 }, (_, i) => 1000 + i).join(","))).res.status, 400);
+  check("too many", (await call("/messages/can?ids=" + Array.from({ length: 101 }, (_, i) => 1000 + i).join(","))).res.status, 400);
   check("signed out", (await call("/messages/can?ids=8300000001", { cookie: null })).res.status, 401);
   // the line under someone's name in a conversation: their Position, else their role
   const w = await call("/messages/who?ids=8300000001,8300000002,8200000001,123");

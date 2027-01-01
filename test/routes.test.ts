@@ -480,6 +480,16 @@ resetRateLimits();
   const expected = await hmacSha1(`${percentEncode("consumer-secret-xyz")}&${percentEncode("acc-secret")}`, buildBaseString("POST", new URL(post.url), oauth));
   check("signed as POST with the app's key and the student's access token", [oauth.oauth_consumer_key, oauth.oauth_token, sig === expected], ["consumer-key-xyz", "acc-token", true]);
 
+  {
+    // a whole class: everyone Schoology shows this student
+    const ids = Array.from({ length: 30 }, (_, i) => String(8000 + i));
+    (world as any).users = Object.fromEntries(ids.map((id) => [id, { uid: id, send_message: 1 }]));
+    world.posted = [];
+    const all = await call("/messages", { method: "POST", cookie: schoologySession, json: { recipientIds: ids, subject: "Study group", message: "x" } });
+    check("a whole class of 30: one message to all of them", [all.status, ...world.posted.filter((x: any) => x.path === "/messages").map((x: any) => x.body.recipient_ids.split(",").length)], [200, 30]);
+    (world as any).users = undefined;
+  }
+
   world.posted = [];
   const stranger = await call("/messages", { method: "POST", cookie: schoologySession, json: { recipientIds: ["5001", "9999"], subject: "Hi", message: "x" } });
   check("someone not in the student's recipients: 403, nothing sent", [stranger.status, (await json(stranger)).error, world.posted.length], [403, "recipient_not_allowed", 0]);
@@ -499,7 +509,7 @@ resetRateLimits();
   check("validation", [
     await bad({ recipientIds: ["5001"], subject: "s".repeat(201), message: "m" }),
     await bad({ recipientIds: ["5001"], subject: "s", message: "m".repeat(10001) }),
-    await bad({ recipientIds: Array.from({ length: 21 }, (_, i) => String(5000 + i)), subject: "s", message: "m" }),
+    await bad({ recipientIds: Array.from({ length: 101 }, (_, i) => String(5000 + i)), subject: "s", message: "m" }),
     await bad({ recipientIds: ["50a1"], subject: "s", message: "m" }),
     await bad({ recipientIds: ["5001"], subject: "", message: "m" }),
   ], [[400, "subject_too_long"], [400, "message_too_long"], [400, "bad_recipients"], [400, "bad_recipients"], [400, "empty_subject"]]);

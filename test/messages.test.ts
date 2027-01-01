@@ -160,14 +160,14 @@ console.log("\nchecking a new message");
     bad({ recipientIds: ["5001; DROP"], subject: "s", message: "m" }),
     bad({ recipientIds: ["../users/1"], subject: "s", message: "m" }),
     bad({ recipientIds: [ME], subject: "s", message: "m" }),
-    bad({ recipientIds: Array.from({ length: 21 }, (_, i) => String(5000 + i)), subject: "s", message: "m" }),
+    bad({ recipientIds: Array.from({ length: 101 }, (_, i) => String(5000 + i)), subject: "s", message: "m" }),
     bad({ recipientIds: ["5001"], subject: "   ", message: "m" }),
     bad({ recipientIds: ["5001"], subject: "s".repeat(201), message: "m" }),
     bad({ recipientIds: ["5001"], subject: "s", message: "  \n " }),
     bad({ recipientIds: ["5001"], subject: "s", message: "m".repeat(10001) }),
     bad({ recipientIds: ["5001"], subject: 5, message: "m" }),
   ], ["invalid_body", "invalid_body", "bad_recipients", "bad_recipients", "bad_recipients", "bad_recipients", "bad_recipients", "bad_recipients", "empty_subject", "subject_too_long", "empty_message", "message_too_long", "empty_subject"]);
-  check("limits are inclusive: 20 recipients, 200 and 10000 characters", parseNewMessage({ recipientIds: Array.from({ length: 20 }, (_, i) => String(5000 + i)), subject: "s".repeat(200), message: "m".repeat(10000) }, ME).ok, true);
+  check("limits are inclusive: 100 recipients, 200 and 10000 characters", parseNewMessage({ recipientIds: Array.from({ length: 100 }, (_, i) => String(5000 + i)), subject: "s".repeat(200), message: "m".repeat(10000) }, ME).ok, true);
 }
 
 console.log("\nchecking a reply");

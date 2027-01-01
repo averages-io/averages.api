@@ -774,6 +774,17 @@ function targetIn(q: string): string | null {
   return m ? m[1].replace(/\s+/g, "").toUpperCase() : null;
 }
 
+/** The time a question about graded work names: { when } or { days }, or nothing. */
+export function gradedWhen(q: string): { when?: string; days?: number } {
+  const n = Number(q.match(/\b(?:last|past) (\d{1,3}) days?\b/i)?.[1]);
+  if (n) return { days: n };
+  const is = (re: RegExp) => re.test(q);
+  const when = is(/\b(today|tonight|hoy|aujourd'hui|heute|hoje)\b|今天/i) ? "today" : is(/\b(yesterday|last night|ayer|hier|gestern|ontem)\b|昨天/i) ? "yesterday"
+    : is(/\b(last week|la semana pasada|la semaine dernière|letzte woche|semana passada)\b|上周/i) ? "last_week" : is(/\b((?:this|past) week|esta semana|cette semaine|diese woche|nesta semana)\b|这周|本周|这个星期/i) ? "this_week"
+    : is(/\b((?:this|last|past) month|este mes|ce mois|diesen monat|este mês)\b|这个月|本月/i) ? "past_month" : "";
+  return when ? { when } : {};
+}
+
 /**
  * What the question's own words settle, whatever the model picked: a class it names (a follow-up "and in Biology?"
  * keeps the lookup and changes the class), the tool its words call for, and no lookup nobody asked for.
@@ -1195,6 +1206,9 @@ export function fixCalls(calls: Call[], q: string, history: AskTurn[], classes: 
     if (k) c.args.kind = k; else delete c.args.kind;
     const one = /\b(?:most recent|latest|last|newest)\s+(?:[\p{L}\d.]+\s+){0,3}?(?:grade|score|mark|test|quiz|exam|midterm|essay|lab|project|assignment|homework)(?![\p{L}])/iu.test(q) && !/\b(?:grades|scores|marks|tests|quizzes|exams|essays|labs|projects|assignments)\b/i.test(q) && !/\b(?:last|past) (?:\d+|few|couple|week|month)\b/i.test(q);
     if (one) { c.args.about = "last"; delete c.args.count; } else if (c.args.count === 1) delete c.args.count;
+    // "what got graded this week": only from then
+    delete c.args.when; delete c.args.days;
+    if (!one) Object.assign(c.args, gradedWhen(q));
   }
   // the same lookup twice is once
   for (let i = calls.length - 1; i > 0; i--) if (calls.slice(0, i).some((c) => c.name === calls[i].name && JSON.stringify(c.args) === JSON.stringify(calls[i].args))) calls.splice(i, 1);

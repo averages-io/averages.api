@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --import ./test/cf-loader.mjs test/translate.test.ts
 import worker from "../src/index.ts";
 import { resetRateLimits } from "../src/rateLimit.ts";
-import { checkTranslateBody, translateAll, MAX_TEXTS, TRANSLATE_MODEL } from "../src/translate.ts";
+import { checkTranslateBody, plausible, readAnswer, translateAll, MAX_TEXTS, TRANSLATE_MODEL } from "../src/translate.ts";
 import { sealSession, SESSION_COOKIE } from "../src/session.ts";
 
 let passed = 0;
@@ -16,7 +16,14 @@ function check(name: string, actual: unknown, expected: unknown) {
 globalThis.fetch = (async (input: RequestInfo | URL) => { throw new Error(`unexpected call: ${String(input)}`); }) as typeof fetch;
 
 const calls: any[] = [];
-const AI = { async run(model: string, input: any) { calls.push({ model, input }); if (input.text === "boom") throw new Error("model error"); return { translated_text: `[${input.target_lang}] ${input.text}` }; } };
+// answers the way the model does: the numbered texts back as JSON
+const AI = { async run(model: string, input: any) {
+  calls.push({ model, input });
+  const to = /into ([A-Za-z ]+): class names/.exec(input.messages[0].content)![1];
+  const texts = JSON.parse(input.messages[1].content) as Record<string, string>;
+  if (Object.values(texts).includes("boom")) throw new Error("model error");
+  return { choices: [{ message: { content: "```json\n" + JSON.stringify(Object.fromEntries(Object.entries(texts).map(([n, t]) => [n, `[${to}] ${t}`]))) + "\n```" } }] };
+} };
 const SECRET = "translate-test-session-secret";
 const ENV: any = { SESSION_SECRET: SECRET, AI, FEATURES_ON: "server-translate", SIGNIN_SCHOOLS: "district.schoology.com" };
 const CTX: any = { waitUntil() {}, passThroughOnException() {} };
@@ -38,22 +45,30 @@ check("not a language code", checkTranslateBody({ to: "__proto__", texts: ["x"] 
 check("no texts", checkTranslateBody({ to: "es", texts: [] }), { error: "no_texts" });
 check("too many", checkTranslateBody({ to: "es", texts: Array(MAX_TEXTS + 1).fill("a") }), { error: "too_many_texts" });
 check("not text", checkTranslateBody({ to: "es", texts: [5] }), { error: "invalid_text" });
-check("one too long", checkTranslateBody({ to: "es", texts: ["a".repeat(1001)] }), { error: "text_too_long" });
+check("one too long", checkTranslateBody({ to: "es", texts: ["a".repeat(2001)] }), { error: "text_too_long" });
 check("too much in all", checkTranslateBody({ to: "es", texts: Array(13).fill("a".repeat(1000)) }), { error: "too_much_text" });
 
 console.log("\ntranslating");
 calls.length = 0;
-check("in order, a failure comes back blank", await translateAll(AI, "fr", ["Lab report", "boom", "  ", "Quiz"]), ["[french] Lab report", "", "", "[french] Quiz"]);
+check("in order, a blank one stays blank", await translateAll(AI, "fr", ["Lab report", "  ", "Quiz"]), ["[French] Lab report", "", "[French] Quiz"]);
+check("one request, to Gemma, blanks not sent", [calls.length, calls[0].model, JSON.parse(calls[0].input.messages[1].content)], [1, TRANSLATE_MODEL, { 1: "Lab report", 2: "Quiz" }]);
+check("a model error comes back blank", await translateAll(AI, "fr", ["boom"]), [""]);
 calls.length = 0;
-check("each from its own language; one already in the target isn't sent", await translateAll(AI, "en", ["Examen", "Quiz"], ["es", "en"]), ["[english] Examen", ""]);
-check("Spanish to English", [calls.length, calls[0].input.source_lang, calls[0].input.target_lang], [1, "spanish", "english"]);
-calls.length = 0; await translateAll(AI, "fr", ["Lab report", "boom", "  ", "Quiz"]);
-check("the m2m100 model, English to the language's name, blanks not sent", [calls.length, calls[0].model, calls[0].input.source_lang, calls[0].input.target_lang], [3, TRANSLATE_MODEL, "english", "french"]);
+check("one already in the target isn't sent", await translateAll(AI, "en", ["Examen", "Quiz"], ["es", "en"]), ["[English] Examen", ""]);
+calls.length = 0;
+const many = Array.from({ length: 24 }, (_, i) => `Essay ${i}`);
+check("24 texts go in groups of 10 at most, still in order", [await translateAll(AI, "es", many), calls.length], [many.map((t) => `[Spanish] ${t}`), 3]);
+check("half an answer gives the half that came", readAnswer({ response: '{"1": "Uno", "2": "Dos", "3": "Tr' }), { 1: "Uno", 2: "Dos" });
+check("thinking before the answer is skipped", readAnswer({ response: 'Plan: 1. "Lab" is a lab.\n{"1": "Labor"}' }), { 1: "Labor" });
+check("an answer already parsed", readAnswer({ response: { 1: "Uno" } }), { 1: "Uno" });
+check("nothing useful", [readAnswer(null), readAnswer({ response: "Sorry" })], [{}, {}]);
+check("a title that lost its number is dropped", [plausible("HW 5.5", "Tarea"), plausible("HW 5.5", "Tarea 5.5")], [false, true]);
+check("one that repeats itself is dropped", plausible("AP Human Geog A", "用你的东西,用你的东西"), false);
 
 console.log("\nPOST /translate");
 const cookie = await cookieFor("5001");
 const ok = await call({ to: "zh", texts: ["Unit 3 test", "Chapter 5 quiz"] }, cookie);
-check("translates, not cached", [ok.status, ok.data, ok.cache], [200, { texts: ["[chinese] Unit 3 test", "[chinese] Chapter 5 quiz"] }, "private, no-store"]);
+check("translates, not cached", [ok.status, ok.data, ok.cache], [200, { texts: ["[Simplified Chinese] Unit 3 test", "[Simplified Chinese] Chapter 5 quiz"] }, "private, no-store"]);
 check("signed out: 401", (await call({ to: "es", texts: ["x"] }, "")).status, 401);
 check("from another site: refused", (await call({ to: "es", texts: ["x"] }, cookie, ENV, "https://evil.example")).status >= 400, true);
 check("bad request: 400", [(await call({ to: "xx", texts: ["x"] }, cookie)).data?.error], ["unknown_language"]);
@@ -64,7 +79,7 @@ const otherSchool = await cookieFor("5002", "district.schoology.com");
 calls.length = 0;
 const off = await call({ to: "es", texts: ["x"] }, otherSchool, OFF);
 check("switch off, another school: 503 feature_off, the model isn't asked", [off.status, off.data?.error, off.data?.feature, calls.length], [503, "feature_off", "server-translate", 0]);
-check("switch off, the Averages.io school: translated", [(await call({ to: "es", texts: ["x"] }, await cookieFor("5003", "app.schoology.com"), OFF)).data?.texts], [["[spanish] x"]]);
+check("switch off, the Averages.io school: translated", [(await call({ to: "es", texts: ["x"] }, await cookieFor("5003", "app.schoology.com"), OFF)).data?.texts], [["[Spanish] x"]]);
 check("switch off, API-key sign-in (no school): translated", [(await call({ to: "es", texts: ["x"] }, cookie, OFF)).status], [200]);
 check("switch off, a school in FULLSCREEN_SCHOOLS: translated", [(await call({ to: "es", texts: ["x"] }, otherSchool, { ...OFF, FULLSCREEN_SCHOOLS: "district.schoology.com" })).status], [200]);
 check("switch on: every school", [(await call({ to: "es", texts: ["x"] }, otherSchool)).status], [200]);
@@ -73,7 +88,7 @@ const BILLING_ON = { ...ENV, FEATURES_ON: "billing,server-translate", STRIPE_SEC
 const noPlus = await call({ to: "es", texts: ["x"] }, cookie, { ...BILLING_ON, BILLING: storeSays("canceled") });
 check("billing on, no Plus: 403 plus_required, model not asked", [noPlus.status, noPlus.data?.error], [403, "plus_required"]);
 const withPlus = await call({ to: "es", texts: ["x"] }, cookie, { ...BILLING_ON, BILLING: storeSays("active") });
-check("billing on, with Plus: translated", [withPlus.status, withPlus.data?.texts], [200, ["[spanish] x"]]);
+check("billing on, with Plus: translated", [withPlus.status, withPlus.data?.texts], [200, ["[Spanish] x"]]);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

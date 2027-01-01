@@ -684,6 +684,8 @@ console.log("\nrows from the app's on-device search");
     check(`result: not one thing, so no assignment is guessed: ${q}`, go(q).some((c) => c.name === "open_item"), false);
   for (const [q, args] of [["what is my most recent quiz grade?", { kind: "quiz", about: "last" }], ["how did I do on my last test?", { kind: "test", about: "last" }], ["what's my latest grade", { about: "last" }], ["what are my most recent grades", {}], ["my last 3 quiz scores", { kind: "quiz" }]] as const)
     check(`newest: ${q}`, go(q, "recent_grades"), [{ name: "recent_grades", args }]);
+  for (const [q, args] of [["what got graded this week?", { when: "this_week" }], ["what got graded today", { when: "today" }], ["what got graded in the last 3 days", { days: 3 }], ["any new grades from last week", { when: "last_week" }], ["what got graded?", {}]] as const)
+    check(`graded when: ${q}`, go(q, "recent_grades"), [{ name: "recent_grades", args }]);
   check("files: for one assignment", go("what files do I have for the lab report?", "find_files"), [{ name: "find_files", args: { name: "lab report" } }]);
   check("files: for a class stays that class", go("what files do I have for chemistry", "find_files")[0].args.name, undefined);
   // these ran no lookup at all before: the question was read as a study question, and the model made a grade up

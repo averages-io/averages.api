@@ -14,6 +14,7 @@ import type { Credentials } from "./oauth.ts";
 import { ACCESS_DENIED, readCmd } from "./shellCmd.ts";
 import { subjectClasses } from "./subjects.ts";
 import { mathEval, tidyExpr } from "./askMath.ts";
+import { wallClock } from "./timeZone.ts";
 
 type Raw = Record<string, any>;
 const DAY = 86_400_000;
@@ -149,7 +150,7 @@ const SPECS: Record<ToolName, { description: string; properties: Record<string, 
   ask_back: { description: "Ask the student a short question back, only when the question can't be answered without knowing something (which class, which assignment).", properties: {
     question: { type: "string" } } },
   recent_grades: { description: "The newest grades the student got, most recently graded first. For: most recent grade, latest scores, what got graded, new grades.", properties: {
-    class: CLASS, kind: { type: "string", enum: ["any", "test", "quiz", "homework", "project", "essay", "lab"], description: "Only this kind, when the question names one (my last quiz)" }, count: { type: "number" } } },
+    class: CLASS, kind: { type: "string", enum: ["any", "test", "quiz", "homework", "project", "essay", "lab"], description: "Only this kind, when the question names one (my last quiz)" }, when: { type: "string", enum: ["today", "yesterday", "this_week", "last_week", "past_month"] }, count: { type: "number" } } },
   missing_work: { description: "Work that is missing or past due with no grade.", properties: { class: CLASS } },
   upcoming_tests: { description: "Tests and quizzes coming up, soonest first.", properties: {
     class: CLASS, when: { type: "string", enum: ["this_week", "next_week", "upcoming"] } } },
@@ -1120,13 +1121,18 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
         for (const r of gradeRows(g)) {
           const sc = scoreOf(r), aid = String(r?.assignment_id ?? "");
           if (!sc || !isKind(`${sid}/${aid}`)) continue;
-          const at = (Number(r?.timestamp) || 0) * 1000;
+          const ts = (Number(r?.timestamp) || 0) * 1000, at = ts && ctx.zone ? wallClock(ts, ctx.zone) : ts;
           rows.push({ at, due: 0, ref: { title: titles.get(`${sid}/${aid}`) ?? "Graded work", kind: "assignment", href: workHref(sid, aid),
             sub: [cname(sid, all), scoreTxt(sc), at ? `graded ${fromNow(at, now)}` : ""].filter(Boolean).join(" · ") } });
         }
       }
       // graded time when Schoology gives one; else the due date stands in (and the heading says so)
       const timed = rows.some((r) => r.at);
+      const today = now - (now % DAY), sunday = today - new Date(now).getUTCDay() * DAY, days = Number(a.days) || 0;
+      const SPAN: Record<string, [number, number, string]> = { today: [today, today + DAY, "today"], yesterday: [today - DAY, today, "yesterday"], this_week: [today - 6 * DAY, today + DAY, "the last 7 days"],
+        last_week: [sunday - 7 * DAY, sunday, "last week"], past_month: [today - 29 * DAY, today + DAY, "the last 30 days"] };
+      const span = !timed ? undefined : days ? [today - (days - 1) * DAY, today + DAY, `the last ${days} days`] as [number, number, string] : SPAN[String(a.when)];
+      if (span) rows.splice(0, rows.length, ...rows.filter((r) => r.at >= span[0] && r.at < span[1]));
       if (!timed) {
         const dues = new Map<string, number>();
         await Promise.all(list.map(async (c) => { for (const x of (await rd.assignments(c.id).catch(() => [])) ?? []) { const d = dueMs(x?.due); if (d) dues.set(workHref(c.id, String(x?.id)), d); } }));
@@ -1134,13 +1140,14 @@ async function runMore(name: ToolName, a: Record<string, unknown>, ctx: ToolCont
       }
       rows.sort((x, y) => (timed ? y.at - x.at : y.due - x.due));
       const inOne = list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : "";
+      if (!rows.length && span) return none(name, a, `No ${kindName ? `${kindName} ` : ""}grades from ${span[2]}${inOne}.`);
       if (!rows.length) return none(name, a, kindName ? `No ${kindName} grades yet${inOne}.` : `No grades yet${inOne}.`);
       // "what's my most recent quiz grade": that one, said by our code
       if (a.about === "last") {
         const x = rows[0].ref, sc = String(x.sub).split(" · ").find((p) => /^[\d.]+(?:\/| points)/.test(p)) ?? "";
         return { name, args: a, head: `Your most recent ${kindName ? `${kindName} ` : ""}grade${inOne}`, items: [x], more: 0, facts: [], answer: `Your most recent ${kindName ? `${kindName} ` : ""}grade${inOne} is ${sc} on ${x.title}.${timed ? "" : " (Schoology didn't say when each was graded, so this goes by due date.)"}` };
       }
-      return result(name, a, `${timed ? `Your newest ${kindName ? `${kindName} ` : ""}grades, most recently graded first` : "Your graded work, latest due first (Schoology didn't say when each was graded)"}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, rows.map((r) => r.ref), [], Math.min(15, Math.max(1, Number(a.count) || 10)));
+      return result(name, a, `${span ? `${kindName ? `${kindName[0].toUpperCase()}${kindName.slice(1)} grades` : "Grades"} from ${span[2]}, newest first` : timed ? `Your newest ${kindName ? `${kindName} ` : ""}grades, most recently graded first` : "Your graded work, latest due first (Schoology didn't say when each was graded)"}${list.length < all.length && showNames ? ` in ${list.map((c) => c.name).join(", ")}` : ""}`, rows.map((r) => r.ref), [], Math.min(15, Math.max(1, Number(a.count) || 10)));
     }
 
     case "missing_work": {

@@ -20,12 +20,13 @@ const WORK: Record<string, [string, string, number | null, number, number][]> = 
 };
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const seen: string[] = [];
+const gradedAt: Record<string, string> = {};   // by title: when it was graded
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const u = new URL(String(input instanceof Request ? input.url : input));
   seen.push(u.pathname);
   if (u.pathname === `/v1/users/${UID}/sections`) return json({ section: CLASSES.map(([id, name]) => ({ id, course_title: name, section_title: "S1" })) });
   if (u.pathname === `/v1/users/${UID}/grades`) return json({ section: CLASSES.map(([id, , pct]) => ({ section_id: id, final_grade: pct === null ? [] : [{ period_id: "p1", grade: pct }],
-    period: [{ period_id: "p1", assignment: WORK[id].filter((w) => w[2] !== null).map(([, , got, of], i) => ({ assignment_id: `${id}0${WORK[id].findIndex((x) => x[2] === got)}`, grade: got, max_points: of })) }] })) });
+    period: [{ period_id: "p1", assignment: WORK[id].filter((w) => w[2] !== null).map(([, , got, of], i) => ({ assignment_id: `${id}0${WORK[id].findIndex((x) => x[2] === got)}`, grade: got, max_points: of, ...(gradedAt[WORK[id].find((x) => x[2] === got)![0]] ? { timestamp: Date.parse(gradedAt[WORK[id].find((x) => x[2] === got)![0]]) / 1000 } : {}) })) }] })) });
   const m = u.pathname.match(/^\/v1\/sections\/(\d+)\/assignments$/);
   if (m) return json({ total: WORK[m[1]].length, assignment: WORK[m[1]].map(([title, due, , of, att], i) => ({ id: `${m[1]}0${i}`, title, due: `${due} 23:59:00`, max_points: of,
     attachments: att ? { files: { file: Array.from({ length: att }, (_, k) => ({ id: `${m[1]}${i}${k}`, title: `sheet${k}.pdf` })) } } : undefined })) });
@@ -163,6 +164,19 @@ console.log("\nthe agent's tools");
   check("next due: with days left", (await run("next_due", {})).items[0].sub, "Spanish 2A · Due Sat, Dec 5 · 11:59 PM (tomorrow) · 20 pts");
   check("missing: nothing", (await run("missing_work", {})).head, "Nothing missing or past due. 🎉");
   check("recent grades: by due date when Schoology gives no graded time", titles(await run("recent_grades", {})), ["Quiz 4A", "HW 4.2", "Unit 2 Exam", "Prueba: Preterite", "FRQ: Map Projections"]);
+  {
+    // the student's Friday Dec 4, midnight, in Los Angeles
+    Object.assign(gradedAt, { "Quiz 4A": "2026-12-04T05:30:00Z", "HW 4.2": "2026-12-04T09:00:00Z", "Unit 2 Exam": "2026-11-29T20:00:00Z", "Prueba: Preterite": "2026-11-25T20:00:00Z", "FRQ: Map Projections": "2026-10-20T20:00:00Z" });
+    const at = async (args: Record<string, unknown>) => { const { ctx, rd } = mk(); return runTool("recent_grades" as any, args, { ...ctx, zone: "America/Los_Angeles" } as any, rd); };
+    const week = await at({ when: "this_week" });
+    check("graded this week: only the last 7 days", [titles(week), week.head], [["HW 4.2", "Quiz 4A", "Unit 2 Exam"], "Grades from the last 7 days, newest first (3)"]);
+    check("graded at 9:30 last night, their time: yesterday, not today", [titles(await at({ when: "yesterday" })), titles(await at({ when: "today" }))], [["Quiz 4A"], ["HW 4.2"]]);
+    check("last week, 30 days, 2 days", [titles(await at({ when: "last_week" })), titles(await at({ when: "past_month" })).length, titles(await at({ days: 2 }))], [["Prueba: Preterite"], 4, ["HW 4.2", "Quiz 4A"]]);
+    check("no time named: all of them", titles(await at({})).length, 5);
+    gradedAt["HW 4.2"] = "2026-10-01T20:00:00Z";
+    check("nothing then: says so", (await at({ when: "today" })).head, "No grades from today.");
+    for (const k of Object.keys(gradedAt)) delete gradedAt[k];
+  }
   check("recent grades need both ticks", (await run("recent_grades", {}, ["grades"])).head.includes('"Read your assignments" is off'), true);
   check("ls /", titles(await run("ls", { path: "/" })), ["/classes"]);
   check("ls a class's assignments", titles(await run("ls", { path: "/classes/Algebra/assignments" })), ["Quiz 4A", "HW 4.2"]);

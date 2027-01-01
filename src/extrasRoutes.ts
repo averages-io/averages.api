@@ -27,6 +27,7 @@ import { canMessage, searchPeople, whoAre, setThreadStatus,
   getThread,
   ID_RE,
   loadConversations,
+  MAX_RECIPIENTS,
   parseNewMessage,
   parseReply,
   sendNewMessage,
@@ -261,7 +262,7 @@ export function messagesRoutes(deps: ExtrasDeps) {
   app.get("/can", deps.requireSession, guard, async (c: any) => {
     const session = c.get("session");
     const ids = String(c.req.query("ids") ?? "").split(",").map((x) => x.trim()).filter((x) => ID_RE.test(x));
-    if (!ids.length || ids.length > 25) return c.json({ error: "bad_request" }, 400);
+    if (!ids.length || ids.length > MAX_RECIPIENTS) return c.json({ error: "bad_request" }, 400);
     c.header("Cache-Control", "private, no-store");
     try {
       return c.json(await canMessage(session, ids));
