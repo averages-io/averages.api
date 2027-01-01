@@ -5,7 +5,7 @@ import { emojiToNames, namesToEmoji } from "./emoji.ts";
 import type { GradebookCategory } from "./adapt.ts";
 import type { Credentials } from "./oauth.ts";
 import { photoAddress, realPhoto } from "./photos.ts";
-import { getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet, schoologyPost, schoologyRequest } from "./schoology.ts";
+import { GROUP_SIZE, getAssignments, getDiscussions, getSections, listOf, SchoologyError, schoologyGet, schoologyPost, schoologyRequest } from "./schoology.ts";
 
 type Raw = Record<string, any>;
 
@@ -150,7 +150,7 @@ export async function sectionTeacherIds(sectionId: string, creds: Credentials & 
 export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts: { emails?: boolean; photos?: boolean } = {}): Promise<PeopleAnswer> {
   const courses = await schoologyCourses(uid, creds);
   const byCourse: Record<string, Teacher[] | null> = {};
-  await runPool(courses, SCHOOLOGY_CONCURRENCY, async (course) => {
+  await runPool(courses, GROUP_SIZE, async (course) => {
     try {
       byCourse[course.id] = teacherRows(await getAdminEnrollments(course.id, creds), uid);
     } catch (error) {
@@ -167,7 +167,7 @@ export async function fetchSchoologyPeople(uid: string, creds: Credentials, opts
   // Teachers' school emails: Schoology shows a student their teachers' primary email on the profile (GET /users/{id}),
   // when the teacher's privacy allows it. Only what Schoology already shows them; empty otherwise. (Ask A.I. skips these
   // reads unless the question asks how to reach a teacher.)
-  if (opts.emails !== false) await runPool(answer.CONTACTS.slice(0, 12), SCHOOLOGY_CONCURRENCY, async (c) => {
+  if (opts.emails !== false) await runPool(answer.CONTACTS.slice(0, 12), GROUP_SIZE, async (c) => {
     try {
       const u: any = await schoologyGet(`/users/${c.id}`, creds);
       if (String(u?.uid ?? u?.id ?? "") === c.id) c.email = schoolEmail(u?.primary_email);
@@ -226,7 +226,7 @@ export async function fetchSchoologyClassmates(uid: string, creds: Credentials):
   const courses = await schoologyCourses(uid, creds);
   const CLASSMATES: Record<string, Classmate[]> = {};
   let partial = false;
-  await runPool(courses, SCHOOLOGY_CONCURRENCY, async (course) => {
+  await runPool(courses, GROUP_SIZE, async (course) => {
     try {
       CLASSMATES[course.id] = classmateRows(await getMemberEnrollments(course.id, creds), uid);
     } catch (error) {
@@ -298,7 +298,7 @@ export function adaptUpdates(
 export async function fetchSchoologyUpdates(uid: string, creds: Credentials, now = Date.now()) {
   const courses = await schoologyCourses(uid, creds);
   const updates: Record<string, Raw[] | null> = {};
-  await runPool(courses, SCHOOLOGY_CONCURRENCY, async (course) => {
+  await runPool(courses, GROUP_SIZE, async (course) => {
     try {
       updates[course.id] = await getSectionUpdates(course.id, creds);
     } catch (error) {
@@ -308,7 +308,7 @@ export async function fetchSchoologyUpdates(uid: string, creds: Credentials, now
   // The teachers' names, only for classes with a post that doesn't carry one.
   const needNames = courses.filter((c) => (updates[c.id] ?? []).some((u) => !toPlainText(u?.display_name ?? "")));
   const admins: Record<string, Teacher[] | null> = {};
-  await runPool(needNames, SCHOOLOGY_CONCURRENCY, async (course) => {
+  await runPool(needNames, GROUP_SIZE, async (course) => {
     try {
       admins[course.id] = teacherRows(await getAdminEnrollments(course.id, creds), uid);
     } catch {

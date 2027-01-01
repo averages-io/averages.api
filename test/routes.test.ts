@@ -344,13 +344,13 @@ freshCalls();
   check("a class that errors: partial", (await json(await call("/data/people", { cookie: schoologySession }))).partial, true);
 }
 {
-  // 14 classes: only the first 12 are read, never more than 3 Schoology calls at once.
+  // 14 classes: only the first 12 are read, asked for together.
   world.sections = Array.from({ length: 14 }, (_, i) => ({ id: String(200 + i), course_title: `Class ${i}` }));
   world.enrollments = {};
   freshCalls();
   await call("/data/people", { cookie: schoologySession });
   const enrollmentCalls = schoologyCalls().filter((x) => x.path.endsWith("/enrollments"));
-  check("at most 12 classes, at most 3 calls in flight", [enrollmentCalls.length, maxInFlight <= 3], [12, true]);
+  check("at most 12 classes, at most 12 calls in flight", [enrollmentCalls.length, maxInFlight <= 12], [12, true]);
 }
 check("an old Google Classroom sign-in: signed out", (await call("/data/people", { cookie: googleBasic })).status, 401);
 

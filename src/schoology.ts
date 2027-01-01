@@ -6,7 +6,7 @@
  * index.ts that has already resolved a valid session.
  */
 
-import { noteSchoology, noteReused, noteWait } from "./timing.ts";
+import { noteSchoology, noteReused, noteWait, timing } from "./timing.ts";
 import { buildAuthHeader, type Credentials } from "./oauth.ts";
 import { isSandboxCreds, sandboxFetch } from "./reviewSandbox.ts";
 import { readCmd } from "./shellCmd.ts";
@@ -178,7 +178,7 @@ export async function schoologyGet<T = unknown>(
 
 /**
  * A read through the API: the command it shows is the one sent. Schoology's "slow down" (a 429 the API passes back)
- * is waited out here, as long as it said (at most 6 s), and sent again: at most 3 tries, each its own entry.
+ * is waited out here and sent again: at most 3 tries, each its own entry.
  */
 async function gatedGet<T>(path: string, creds: GatedCreds, query: Record<string, string | number | undefined>): Promise<T> {
   const pq = pathWithQuery(path, query);
@@ -214,7 +214,7 @@ async function gatedSend<T>(path: string, pq: string, creds: GatedCreds): Promis
     if (res.status !== 429) throw err;
     err.retryAfterMs = retryAfterMs(res.headers.get("Retry-After"));
     if (i >= 2) throw err;
-    const ms = Math.min(6000, Math.max(100, err.retryAfterMs ?? RATE_LIMIT_WAITS_MS[i]));
+    const ms = Math.min(RATE_LIMIT_WAITS_MS[i], Math.max(100, err.retryAfterMs ?? RATE_LIMIT_WAITS_MS[i]));
     entry.waitedMs = ms;
     creds.onWait?.(ms);
     await sleep(ms);
@@ -248,6 +248,8 @@ async function schoologyGetFresh<T = unknown>(
 ): Promise<T> {
   const url = schoologyUrl(path, query);
 
+  const grouped = await inGroup<T>(url, path, creds);
+  if (grouped) return grouped.value;
   const response = await signedGet(url, path, creds);
 
   if (!response.ok) throw await failure(response, path);
@@ -255,7 +257,65 @@ async function schoologyGetFresh<T = unknown>(
   return (await response.json()) as T;
 }
 
-export const RATE_LIMIT_WAITS_MS = [1200, 2500, 4500];
+/* ── Multi-Get: reads a request makes in the same moment, sent to Schoology as one call ── */
+
+export const GROUP_SIZE = 12;
+/** A Multi-Get counts as 3 of Schoology's 50 calls whatever its size, so a smaller group costs more than it saves. */
+const GROUP_MIN = 4;
+/** Up to this many, a student's assignment and discussion lists go one by one: a group answers a little later. */
+const WORK_LISTS_APART = 12;
+const WORK_LIST = /^\/sections\/\d+\/(assignments|discussions)$/;
+const GROUPABLE = /^\/(sections\/\d+\/(assignments|discussions|enrollments|updates)|users\/\d+)$/;
+
+interface Waiting { url: URL; path: string; answer: (r: { value: any } | null) => void; fail: (error: unknown) => void }
+const waiting = new WeakMap<object, Map<string, Waiting[]>>();
+
+/** This read's answer from a Multi-Get, or null when it has to be asked for by itself. */
+function inGroup<T>(url: URL, path: string, creds: Credentials): Promise<{ value: T } | null> {
+  const request = timing(), { trace, noShare, noWait } = creds as Traced;
+  if (!request || trace || noShare || noWait || !GROUPABLE.test(path) || isSandboxCreds(creds)) return Promise.resolve(null);
+  const mine = waiting.get(request) ?? new Map<string, Waiting[]>();
+  waiting.set(request, mine);
+  return new Promise((answer, fail) => {
+    const who = whoOf(creds), list = mine.get(who);
+    if (list) return void list.push({ url, path, answer, fail });
+    const reads: Waiting[] = [{ url, path, answer, fail }];
+    mine.set(who, reads);
+    setTimeout(() => {
+      mine.delete(who);
+      const work = reads.filter((r) => WORK_LIST.test(r.path)), apart = work.length <= WORK_LISTS_APART ? work : [];
+      for (const r of apart) r.answer(null);
+      const rest = reads.filter((r) => !apart.includes(r)), groups = Math.ceil(rest.length / GROUP_SIZE);
+      for (let g = 0; g < groups; g++) void sendGroup(rest.filter((_, i) => i % groups === g), creds);
+    }, 0);
+  });
+}
+
+async function sendGroup(reads: Waiting[], creds: Credentials): Promise<void> {
+  const apart = (r: Waiting) => r.answer(null);
+  if (reads.length < GROUP_MIN) return reads.forEach(apart);
+  try {
+    const body = JSON.stringify({ request: reads.map((r) => r.url.pathname + r.url.search) });
+    const response = await untilAllowed(() => signedFetch("POST", schoologyUrl("/multiget", {}), "/multiget", creds, { body, redirect: "manual" }), creds);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return reads.forEach(apart);
+    }
+    const answers: any[] = ((await response.json()) as any)?.response ?? [];
+    reads.forEach((r, i) => {
+      const a = answers[i], code = Number(a?.response_code);
+      if (!a || !String(a.location ?? "").includes(r.url.pathname)) return apart(r);
+      if (code === 401 || code === 403) return r.fail(new SchoologyError(`Schoology returned ${code} for ${r.path}`, code));
+      if (code !== 200) return apart(r);
+      r.answer({ value: typeof a.body === "string" ? JSON.parse(a.body) : a.body });
+    });
+  } catch {
+    reads.forEach(apart);
+  }
+}
+
+// Schoology's Retry-After always says 10 s, but its 50 calls are back about 3 s after the first of them.
+export const RATE_LIMIT_WAITS_MS = [1000, 1000, 1500, 2000, 3000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -270,18 +330,20 @@ export function retryAfterMs(header: string | null, now = Date.now()): number | 
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
-async function signedGet(url: URL, path: string, creds: Credentials): Promise<Response> {
+function signedGet(url: URL, path: string, creds: Credentials): Promise<Response> {
+  return untilAllowed(() => signedGetOnce(url, path, creds), creds, path);
+}
+
+async function untilAllowed(send: () => Promise<Response>, creds: Credentials, path = ""): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
-    const res = await signedGetOnce(url, path, creds);
+    const res = await send();
     const fallback = RATE_LIMIT_WAITS_MS[attempt];
     if (res.status !== 429 || fallback === undefined || (creds as Traced).noWait) return res;
     await res.body?.cancel().catch(() => {});
-    // Schoology's own "try again in": exactly when the calls refill, instead of a guess. Between
-    // 0.1 and 6 s; the old guesses (1.2, 2.5, 4.5 s) when it doesn't say.
     const told = retryAfterMs(res.headers.get("Retry-After"));
-    const wait = told === null ? fallback : Math.min(6000, Math.max(100, told));
+    const wait = told === null ? fallback : Math.min(fallback, Math.max(100, told));
     // A little jitter, so the calls that were refused together don't all come back together.
-    const ms = wait + Math.floor(Math.random() * (told === null ? 400 : 250));
+    const ms = wait + Math.floor(Math.random() * 250);
     noteWait(ms);
     const trace = (creds as Traced).trace;
     if (trace) { const last = trace.filter((t) => t.path.startsWith(`/v1${path}`)).pop(); if (last) last.waitedMs = (last.waitedMs ?? 0) + ms; }
