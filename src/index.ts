@@ -410,6 +410,7 @@ app.use("*", async (c, next) => {
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", TAB_HEADER],
     exposeHeaders: ["Retry-After", "Content-Disposition", "X-Media-Version", FP_HEADER],
+    maxAge: 7200,
   })(c, next);
 });
 
