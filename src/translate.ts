@@ -96,6 +96,8 @@ export async function translateAll(ai: AiBinding, to: string, texts: string[], f
     const last = groups[groups.length - 1];
     if (!last || last.length >= GROUP_TEXTS || chars + t.length > GROUP_CHARS) { groups.push([i]); chars = t.length; } else { last.push(i); chars += t.length; }
   });
+  const why: Record<string, number> = {}; // what went wrong, for the log. Never the text, or whose it is
+  const miss = (reason: string, n = 1) => { why[reason] = (why[reason] ?? 0) + n; };
   let next = 0;
   async function worker(): Promise<void> {
     while (next < groups.length) {
@@ -105,12 +107,17 @@ export async function translateAll(ai: AiBinding, to: string, texts: string[], f
           messages: [{ role: "system", content: RULES(to) }, { role: "user", content: JSON.stringify(Object.fromEntries(g.map((i, n) => [n + 1, texts[i].trim()]))) }],
           temperature: 0, max_completion_tokens: 2000 + g.reduce((n, i) => n + texts[i].length, 0) * 2, chat_template_kwargs: { enable_thinking: false },
         }));
-        g.forEach((i, n) => { const t = texts[i].includes("*") ? said[String(n + 1)] : said[String(n + 1)]?.replace(/\*+/g, ""); if (t && plausible(texts[i].trim(), t)) out[i] = t; });
-      } catch {
-        // these stay untranslated
+        g.forEach((i, n) => { const t = texts[i].includes("*") ? said[String(n + 1)] : said[String(n + 1)]?.replace(/\*+/g, ""); if (!t) miss("no_answer"); else if (plausible(texts[i].trim(), t)) out[i] = t; else miss("bad_translation"); });
+      } catch (err) {
+        // these stay untranslated. Only the number of the error: its words could repeat what was sent
+        const code = /^(?:\w*Error:?\s*)?(\d{4})\b/.exec(String((err as Error)?.message ?? ""))?.[1];
+        miss(`model_error${code ? `_${code}` : ""}`, g.length);
       }
     }
   }
+  const began = Date.now();
   await Promise.all(Array.from({ length: Math.min(concurrency, groups.length) }, worker));
+  const failed = Object.values(why).reduce((a, b) => a + b, 0);
+  if (failed) console.warn(JSON.stringify({ event: "translate_failed", to, failed, of: groups.reduce((n, g) => n + g.length, 0), why, ms: Date.now() - began }));
   return out;
 }

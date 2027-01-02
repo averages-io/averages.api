@@ -65,6 +65,20 @@ check("nothing useful", [readAnswer(null), readAnswer({ response: "Sorry" })], [
 check("a title that lost its number is dropped", [plausible("HW 5.5", "Tarea"), plausible("HW 5.5", "Tarea 5.5")], [false, true]);
 check("one that repeats itself is dropped", plausible("AP Human Geog A", "用你的东西,用你的东西"), false);
 
+console.log("\nthe log");
+{
+  const lines: string[] = [], warn = console.warn;
+  console.warn = (...a: unknown[]) => { lines.push(a.join(" ")); };
+  const said = (content: string) => ({ run: async () => ({ choices: [{ message: { content } }] }) });
+  const logged = async (ai: any, texts: string[]) => { lines.length = 0; await translateAll(ai, "es", texts); return lines.map((l) => { const { ms, ...rest } = JSON.parse(l); return { ...rest, timed: typeof ms === "number" }; }); };
+  const line = (failed: number, of: number, why: object) => [{ event: "translate_failed", to: "es", failed, of, why, timed: true }];
+  check("nothing when it works", await logged(said('{"1": "Prueba 3", "2": "Tarea"}'), ["Quiz 3", "Homework"]), []);
+  check("one left out, one that lost its number", await logged(said('{"1": "Prueba"}'), ["Quiz 3", "Homework"]), line(2, 2, { bad_translation: 1, no_answer: 1 }));
+  check("the model is down: its error number", await logged({ run: async () => { throw new Error("3040: Capacity temporarily exceeded"); } }, ["Quiz 3"]), line(1, 1, { model_error_3040: 1 }));
+  check("an error that repeats the text: not in the log", [await logged({ run: async () => { throw new Error("bad input: Sam Rivera essay 2041"); } }, ["Sam Rivera essay 2041"]), /Sam|2041/.test(lines.join())], [line(1, 1, { model_error: 1 }), false]);
+  console.warn = warn;
+}
+
 console.log("\nPOST /translate");
 const cookie = await cookieFor("5001");
 const ok = await call({ to: "zh", texts: ["Unit 3 test", "Chapter 5 quiz"] }, cookie);
