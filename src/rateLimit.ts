@@ -97,6 +97,7 @@ export function ruleFor(method: string, path: string): RateRule | null {
   // a pass is good once, so opening it is only limited per address: a whole class can do it at the same time
   if (path === "/blueprints/open") return RATE_RULES.launch;
   if (path === "/blueprints/grades" || path === "/blueprints/pass") return RATE_RULES.blueprints;
+  if (path === "/blueprints/translate") return RATE_RULES.translate;
   if (under(path, "/blueprints")) return RATE_RULES.data;
   if (under(path, "/leaderboard")) return RATE_RULES.leaderboard;
   if (under(path, "/calendar")) return method === "GET" && path.endsWith(".ics") ? null : RATE_RULES.billing;

@@ -394,7 +394,7 @@ function allowedOrigins(requestUrl: string): string[] {
 }
 
 app.use("*", async (c, next) => {
-  // Blueprints may call two routes, with its own key and never with the session cookie (no `credentials`)
+  // Blueprints may call a few routes, with its own key and never with the session cookie (no `credentials`)
   if (CALLED_BY_BLUEPRINTS.test(c.req.path)) {
     const from = blueprintsOrigin(c.req.url);
     return cors({ origin: from, allowMethods: ["GET", "POST", "OPTIONS"], allowHeaders: ["Content-Type", "Authorization"], exposeHeaders: ["Retry-After"], maxAge: 600 })(c, next);
@@ -553,7 +553,7 @@ app.use("*", async (c, next) => {
   }
 });
 
-app.use("*", rateLimit({ studentOf: async (c) => (c.req.path === "/blueprints/grades" ? await blueprintsStudent(c) : (await openedSession(c))?.uid ?? null) }));
+app.use("*", rateLimit({ studentOf: async (c) => (c.req.path === "/blueprints/grades" || c.req.path === "/blueprints/translate" ? await blueprintsStudent(c) : (await openedSession(c))?.uid ?? null) }));
 
 app.use("*", async (c, next) => {
   await next();
@@ -1347,6 +1347,10 @@ app.post("/translate", requireSession, async (c) => {
   const foreign = notFromOurApp(c);
   if (foreign) return foreign;
   if (isDemo(session)) return c.json({ error: "not_available_in_demo" }, 403);
+  return translateFor(c, session);
+});
+/** For /translate and /blueprints/translate, once each has checked who's asking. */
+async function translateFor(c: any, session: SessionData): Promise<Response> {
   c.header("Cache-Control", "private, no-store");
   // Switch off: only the Averages.io school; on: everyone.
   if (!serverTranslateFor(c.env, session)) return c.json({ error: "feature_off", feature: "server-translate" }, 503);
@@ -1361,7 +1365,7 @@ app.post("/translate", requireSession, async (c) => {
   const req = checkTranslateBody(body);
   if ("error" in req) return c.json({ error: req.error }, 400);
   return c.json({ texts: await translateAll(c.env.AI, req.to, req.texts, req.from) });
-});
+}
 
 /** How much of one reply from the API a step carries: the whole of nearly every one (a long assignment list can be more). */
 const REPLY_MAX = 64_000;
@@ -3980,6 +3984,13 @@ app.get("/blueprints/grades", async (c) => {
   if (ok instanceof Response) return ok;
   noteActive(c, ok.session, false);
   return blueprintsAnswer(c, g!, ok.session);
+});
+app.post("/blueprints/translate", async (c) => {
+  const foreign = notBlueprints(c);
+  if (foreign) return foreign;
+  if (!(c.req.header("Content-Type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "json_required" }, 415);
+  const ok = await blueprintsGrant(c, await blueprintsKey(c));
+  return ok instanceof Response ? ok : translateFor(c, ok.session);
 });
 
 app.route("/submit", submitRoutes({ requireSession, fromOurApp: notFromOurApp }));

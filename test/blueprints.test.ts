@@ -141,7 +141,7 @@ console.log("\nCORS");
 {
   const pre = (path: string, origin: string) => worker.fetch(new Request(API + path, { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" } }), ENV, CTX) as Promise<Response>;
   const a = await pre("/blueprints/grades", BP), b = await pre("/data/bundle", BP), e = await pre("/blueprints/grades", "https://evil.example");
-  check("Blueprints may call its two routes, without cookies", [a.headers.get("Access-Control-Allow-Origin"), a.headers.get("Access-Control-Allow-Credentials")], [BP, null]);
+  check("Blueprints may call its own routes, without cookies", [a.headers.get("Access-Control-Allow-Origin"), a.headers.get("Access-Control-Allow-Credentials")], [BP, null]);
   check("and no other route", b.headers.get("Access-Control-Allow-Origin"), APP);
   check("another site isn't let in", e.headers.get("Access-Control-Allow-Origin") === "https://evil.example", false);
   check("localhost isn't either, on the real API", (await grades(D.key, { origin: "http://localhost:8790" })).status, 403);
@@ -178,6 +178,21 @@ console.log("\nstopping");
   schoologyStatus = 200;
   check("a new SESSION_SECRET: keys from before still open", (await grades(k3, { env: { SESSION_SECRET: "the-next-secret", SESSION_SECRET_PREVIOUS: SECRET } })).status, 200);
   check("in the data download", (await call("GET", "/account/export")).data.connectedApps.blueprints.allowed);
+}
+
+console.log("\ntranslated names");
+{
+  const AI = { run: async (_m: string, input: any) => ({ response: Object.fromEntries(Object.entries(JSON.parse(input.messages[1].content)).map(([n, t]) => [n, `es:${t}`])) }) };
+  const key = (await open(await pass())).data.key;
+  const names = (o: object = {}) => call("POST", "/blueprints/translate", { cookie: null, origin: BP, key, json: { to: "es", texts: ["Logs quiz"] }, env: { AI }, ...o });
+  const ok = await names();
+  check("with the key: translated, not cached", [ok.status, ok.data, ok.res.headers.get("Cache-Control")], [200, { texts: ["es:Logs quiz"] }, "private, no-store"]);
+  check("no key, a cookie instead: refused", (await names({ key: undefined, cookie: SAM })).status, 401);
+  check("from the app or another site: refused", [(await names({ origin: APP })).status, (await names({ origin: "https://evil.example" })).status], [403, 403]);
+  const BILLING: any = { idFromName: (n: string) => n, get: () => ({ status: async () => ({ status: "canceled" }) }), jurisdiction: () => BILLING };
+  const noPlus = await names({ env: { AI, BILLING, FEATURES_ON: "billing,server-translate", STRIPE_SECRET_KEY: "sk_test_" + "x".repeat(24) } });
+  check("billing on, no Plus: refused", [noPlus.status, noPlus.data.error], [403, "plus_required"]);
+  check("the same limit as in the app", ruleFor("POST", "/blueprints/translate")?.name, "translate");
 }
 
 console.log("\nthe parts");

@@ -8,6 +8,8 @@
 //      at most 8 hours, in that tab. The Schoology sign-in is sealed inside it, like in the session cookie, and only
 //      this API can open it.
 //   4. The grades again later: GET /blueprints/grades with the key. They come from Schoology each time.
+//   5. With "Translate on our server" on in the app: POST /blueprints/translate with the key, for names on the page
+//      (the same rules as /translate; nothing is kept).
 //
 // A key stops early when the student turns Blueprints off, signs out, or signs out everywhere, when their school or
 // ours turns it off, and when Schoology no longer takes the sign-in. The session cookie is never read on the routes
@@ -24,8 +26,8 @@ import { asArray } from "./util.ts";
 export const BLUEPRINTS_ORIGIN = "https://blueprints.averages.app";
 /** Only while this API itself runs on localhost. */
 export const BLUEPRINTS_DEV_ORIGIN = "http://localhost:8790";
-/** The two routes Blueprints itself calls. Everything else belongs to the app. */
-export const CALLED_BY_BLUEPRINTS = /^\/blueprints\/(open|grades)$/;
+/** The routes Blueprints itself calls. Everything else belongs to the app. */
+export const CALLED_BY_BLUEPRINTS = /^\/blueprints\/(open|grades|translate)$/;
 
 const PASS_TTL_S = 60;
 const KEY_TTL_S = 8 * 60 * 60;
